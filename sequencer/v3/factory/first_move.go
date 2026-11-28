@@ -136,7 +136,8 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 			break
 		}
 		// the withholding policy: a branch bringing in what the others could not see is passed over,
-		// and so is a milestone built on one
+		// and so is a milestone built on one. From the shared part of a branch's score such content adds
+		// nothing to the branch, and the policy is off.
 		br := endorse
 		if !endorse.IsBranchTransaction() {
 			if id, ok := endorse.BaselineBranch(); ok {
@@ -145,9 +146,11 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 				}
 			}
 		}
-		if withheld, reason := withheldBranch(br); withheld {
-			f.Tracef(TraceTagFirstMove, "first move: passing over branch %s: %s", endorse.IDShortString, reason)
-			continue
+		if br.Slot() < attacher.SharedScoreActivationSlot {
+			if withheld, reason := withheldBranch(br); withheld {
+				f.Tracef(TraceTagFirstMove, "first move: passing over branch %s: %s", endorse.IDShortString, reason)
+				continue
+			}
 		}
 		if head != nil {
 			add(*head, endorse)

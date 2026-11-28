@@ -897,11 +897,20 @@ func (a *attacher) finalScore(ts base.LedgerTime, deltaShift uint64, rank bool) 
 	if bl == nil || !ts.After(bl.Timestamp()) {
 		return 0, 0, false
 	}
-	delta, ok = a.pastCone.AdjustedCoverageDeltaRaw(ts)
+	var capital map[base.ChainID]uint64
+	if ts.IsSlotBoundary() && ts.Slot >= SharedScoreActivationSlot {
+		if capital, ok = a.Branches().ActiveCapital(*bl); !ok {
+			return 0, 0, false
+		}
+	}
+	delta, counted, ok := a.pastCone.AdjustedCoverageDeltaRaw(ts, capital)
 	if !ok {
 		return 0, 0, false
 	}
-	delta += a.scoreBonusAdjustment()
+	if capital == nil {
+		counted = nil
+	}
+	delta += a.scoreBonusAdjustment(counted)
 	delta >>= deltaShift
 
 	var inherited uint64
@@ -975,6 +984,13 @@ func (a *attacher) coverageDeltaAdjustment() uint64 {
 	return 0
 }
 
+// SharedScoreActivationSlot is the first slot whose branches count their delta in the score over its
+// shared part only (kb/dag_semantics.md, shared part of a branch's delta): content not held by chains
+// with most of the active capital adds nothing, so withheld or private content cannot win a branch.
+// A constant of the node release, every node switching at the same slot; a variable only so that
+// tests and rehearsals can set it.
+var SharedScoreActivationSlot uint32 = 373000
+
 // BonusTermActivationSlot is the slot from which a baseline branch of library upgrade 7 contributes
 // the tie-break term to the score instead of its bonus: 0, together with the upgrade, unless set to
 // a later slot when the upgrade is listed.
@@ -984,8 +1000,10 @@ var BonusTermActivationSlot uint32
 // library upgrade 7 it is coverageDeltaAdjustment, the bonus counted for its issuer. From it, for a
 // baseline branch of its slot, it is the tie-break term sigma x u - B, the bonus counted against its
 // issuer whether its sequencer output is consumed or not (ledger.TieBreakScoreTerm); classical
-// coverage keeps the bonus as the tokens it is.
-func (a *attacher) scoreBonusAdjustment() uint64 {
+// coverage keeps the bonus as the tokens it is. With counted, the bonus is taken back only when the
+// sequencer output's weight entered the delta: over the shared part of a branch's delta a consumed
+// output counts only when its consumer is shared.
+func (a *attacher) scoreBonusAdjustment(counted func(vertex.WrappedOutput) bool) uint64 {
 	bl := a.pastCone.GetBaseline()
 	a.Assertf(bl != nil, "baseline != nil")
 	lib := ledger.L(bl.Slot())
@@ -995,7 +1013,11 @@ func (a *attacher) scoreBonusAdjustment() uint64 {
 	draw, bonus, found := a.Branches().TieBreakData(*bl)
 	a.Assertf(found, "can't find branch data for baseline %s", bl.StringShort)
 	seqOutID, _ := a.Branches().SequencerOutputID(*bl)
-	consumed := a.pastCone.IsConsumed(AttachOutputID(seqOutID, a))
+	wOut := AttachOutputID(seqOutID, a)
+	consumed := a.pastCone.IsConsumed(wOut)
+	if counted != nil {
+		consumed = counted(wOut)
+	}
 	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, draw, bonus, consumed)
 }
 

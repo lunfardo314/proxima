@@ -237,6 +237,23 @@ func (mut *Mutations) FindAddedOutput(oid base.OutputID) (*ledger.Output, bool) 
 	return nil, false
 }
 
+// ForEachOutputMutation calls fun for every added output, with the output, and every deleted one,
+// with nil, until fun returns false.
+func (mut *Mutations) ForEachOutputMutation(fun func(oid base.OutputID, added *ledger.Output) bool) {
+	for _, m := range mut.mut {
+		switch m := m.(type) {
+		case *mutationAddOutput:
+			if !fun(m.ID, m.Output) {
+				return
+			}
+		case *mutationDelOutput:
+			if !fun(m.ID, nil) {
+				return
+			}
+		}
+	}
+}
+
 // HasDeletedOutput checks if an output was deleted (consumed) in these mutations.
 func (mut *Mutations) HasDeletedOutput(oid base.OutputID) bool {
 	for _, m := range mut.mut {
