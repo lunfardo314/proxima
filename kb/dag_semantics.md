@@ -270,6 +270,20 @@ Definitions, all read from transactions:
   `T` on `B`: the score of `B`, decayed exactly as classical coverage decays, plus
   `Δb(T)`. Only the latest branch's delta is adjusted; older history enters through
   the classical coverage of `P`.
+- **Shared part of a branch's delta** (from the activation slot of library upgrade 9,
+  `kb/library_upgrade9.md`): for a branch `B` of that slot or later, `Δb(B)` above is
+  computed over the shared part of `B`'s delta only, and the branch's tie-break term
+  is added. The **active capital** `D` is the capital (own balance plus frozen
+  coverage) of the sequencer chains whose output in `P`'s state was produced in the
+  last slots before `P`. The **support** of a transaction of the delta is the capital,
+  as counted in `D`, of the chains whose latest milestone in `B`'s past cone contains
+  it, divided by `D`. The **shared part** is the set of transactions with support
+  above one half; it is closed under the past cone. In words: content of the delta
+  counts only when chains holding most of the active capital took it in, so content
+  no majority could see or include adds nothing to the score. `D` is read from
+  committed state, so what `B` contains or leaves out cannot change it. A past cone is
+  conflict-free, so it holds one line of each chain. The score of a non-branch `T` is
+  unchanged.
 
 Roles:
 
@@ -279,9 +293,11 @@ Roles:
   never validated, never stored in committed state, never read from it.
 - **From an activation slot**, a constant of the node release, sequencers choose
   what to extend and endorse by the biggest adjusted coverage among the candidates
-  eligible by classical coverage. Ties are broken as for classical coverage: the
-  branch inflation bonus, then the transaction ID. Before that slot the score is the
-  classical coverage.
+  eligible by classical coverage. Ties are broken by the baseline branch's tie-break
+  term, a draw nobody can choose (from library upgrade 7 σ·u − B,
+  `kb/library_upgrade7.md`; from library upgrade 9 the capital-weighted lottery,
+  `kb/library_upgrade9.md`), then the transaction ID; before upgrade 7, by the branch
+  inflation bonus. Before that slot the score is the classical coverage.
 - The biggest coverage rule of §1.5 therefore reads, from the activation slot: the
   biggest adjusted coverage among transactions admissible by classical coverage. The
   adjusted coverage is consensus-relevant through the sequencers' choices, not
@@ -290,8 +306,10 @@ Roles:
 Invariants, beside D1-D4:
 
 - **D5 — The score is decided by the DAG.** It depends only on the transactions of
-  `T`'s past cone down to its baseline and on the stored classical coverage of the
-  previous branch. D1 applies to it unchanged. It is computed only on a complete
+  `T`'s past cone down to its baseline, on the stored classical coverage of the
+  previous branch and, for the shared part of a branch's delta, on the previous
+  branch's committed state, from which the active capital is read. D1 applies to it
+  unchanged. It is computed only on a complete
   past cone, never on a partial one, and nothing derived from a missing transaction
   is kept.
 - **D6 — Classical coverage is untouched.** Computing the score changes nothing in
