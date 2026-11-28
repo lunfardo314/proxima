@@ -270,20 +270,20 @@ Definitions, all read from transactions:
   `T` on `B`: the score of `B`, decayed exactly as classical coverage decays, plus
   `Δb(T)`. Only the latest branch's delta is adjusted; older history enters through
   the classical coverage of `P`.
-- **Shared part of a branch's delta** (from the activation slot of library upgrade 9,
-  `kb/library_upgrade9.md`): for a branch `B` of that slot or later, `Δb(B)` above is
-  computed over the shared part of `B`'s delta only, and the branch's tie-break term
-  is added. The **active capital** `D` is the capital (own balance plus frozen
-  coverage) of the sequencer chains whose output in `P`'s state was produced in the
-  last slots before `P`. The **support** of a transaction of the delta is the capital,
-  as counted in `D`, of the chains whose latest milestone in `B`'s past cone contains
-  it, divided by `D`. The **shared part** is the set of transactions with support
-  above one half; it is closed under the past cone. In words: content of the delta
-  counts only when chains holding most of the active capital took it in, so content
-  no majority could see or include adds nothing to the score. `D` is read from
-  committed state, so what `B` contains or leaves out cannot change it. A past cone is
-  conflict-free, so it holds one line of each chain. The score of a non-branch `T` is
-  unchanged.
+- **Shared part of a branch's delta** (from the activation slot of the node release
+  that introduces it, `kb/shared_coverage.md`): for a branch `B` of that slot or
+  later, `Δb(B)` above is computed over the shared part of `B`'s delta only, and the
+  branch's tie-break term is added. The **active capital** `D` is the capital (own
+  balance plus frozen coverage) of the sequencer chains whose output in `P`'s state
+  was produced in the last slots before `P`. The **support** of a transaction of the
+  delta is the capital, as counted in `D`, of the chains whose latest milestone in
+  `B`'s past cone contains it, divided by `D`. The **shared part** is the set of
+  transactions with support above one half; it is closed under the past cone. In
+  words: content of the delta counts only when chains holding most of the active
+  capital took it in, so content no majority could see or include adds nothing to the
+  score. `D` is read from committed state, so what `B` contains or leaves out cannot
+  change it. A past cone is conflict-free, so it holds one line of each chain. The
+  score of a non-branch `T` is unchanged.
 
 Roles:
 
