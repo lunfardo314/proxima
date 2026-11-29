@@ -709,8 +709,36 @@ func (tx *Transaction) InputCommitment() []byte {
 	return tx.MustBytesAtPath(ledger.PathToInputCommitment)
 }
 
+// DepositExemptOutputCost is the attachment cost of a produced output that pays no storage deposit
+// (tag-along, sendWithDeadline); any other input or output costs 1. Such an output can stay in the
+// state for nothing, so its price is paid in the milestone's attachment budget instead: it bounds how
+// many of them one milestone can bring into the state. It applies to sequencer transactions too.
+const DepositExemptOutputCost = 10
+
+// CostsAsDepositExempt reports whether an output with this lock costs DepositExemptOutputCost. The stem
+// is exempt from the deposit too but is not charged: every branch carries exactly one.
+func CostsAsDepositExempt(lock ledger.Lock) bool {
+	switch lock.(type) {
+	case *ledger.TagAlongLock, *ledger.SendWithDeadlineLock:
+		return true
+	}
+	return false
+}
+
+// DepositExemptOutputCostFromSlot is the first slot whose transactions are charged
+// DepositExemptOutputCost. The attachment budget decides whether a milestone is valid, so every node
+// must switch at the same slot.
+var DepositExemptOutputCostFromSlot uint32 = 373000
+
+// AttachmentCost is what the transaction adds to the attachment budget of a milestone whose past cone
+// brings it into the state. Requires the partial context to have been validated.
 func (tx *Transaction) AttachmentCost() int {
-	return tx.NumInputs() + tx.NumProducedOutputs()
+	util.Assertf(tx.partialContextValidated, "AttachmentCost: partial context not validated")
+	ret := tx.NumInputs() + tx.NumProducedOutputs()
+	if tx.Slot() >= DepositExemptOutputCostFromSlot {
+		ret += (DepositExemptOutputCost - 1) * tx.numDepositExemptOutputs
+	}
+	return ret
 }
 
 // ConsumedOutputHash is ias blake2b hash of the tuple composed of output data

@@ -41,6 +41,7 @@ type Transaction struct {
 	txid                      base.TransactionID
 	timestamp                 base.LedgerTime
 	producedAmountTotals      []int64 // calculated by summing up amount vectors
+	numDepositExemptOutputs   int     // produced outputs charged DepositExemptOutputCost, counted by scanProducedOutputs
 	totalConsumedTokenBalance int64
 	sequencerTransactionData  *ledger.SequencerTransactionData // if != nil it is sequencer milestone transaction
 	partialContextValidated   bool
@@ -397,11 +398,15 @@ func (tx *Transaction) scanProducedOutputs() error {
 
 		// enforce that the lock at output element index 2 is parseable
 		// from the index-value tuple (index 1) + lock bytecode (index 2).
-		if _, err = ledger.LockFromOutputElementsWithLib(
+		lock, err := ledger.LockFromOutputElementsWithLib(
 			tx.MustBytesAtPath(pathToIndexValues),
 			tx.MustBytesAtPath(pathToLock),
-			tx.Library); err != nil {
+			tx.Library)
+		if err != nil {
 			return fmt.Errorf("scanProducedOutputs: UTXO #%d: '%v'", i, err)
+		}
+		if CostsAsDepositExempt(lock) {
+			tx.numDepositExemptOutputs++
 		}
 		if overflow := amounts.AddToVector(tx.producedAmountTotals); overflow {
 			return fmt.Errorf("scanProducedOutputs: UTXO #%d: 'arithmetic overflow while calculating total of outputs'", i)

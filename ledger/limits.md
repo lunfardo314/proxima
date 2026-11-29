@@ -42,7 +42,10 @@ a transaction which parses is one that could also have been gossiped.
 
 The attachment cost budget is not a size limit but a work limit: it bounds what
 one transaction may make a node do, and is deliberately set above the cost of a
-maximal transaction with 256 inputs and 256 outputs.
+maximal transaction with 256 inputs and 256 outputs. From
+`DepositExemptOutputCostFromSlot` (`ledger/transaction/tx.go`) a produced
+tag-along or sendWithDeadline output costs 10 instead of 1, so a transaction with
+more than about 54 of them fits no milestone.
 
 ## Underlying tuple format
 

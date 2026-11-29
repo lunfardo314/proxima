@@ -468,6 +468,17 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 		q.WarnTopicf("rate_control", 1, "tx %s: %s", txid.StringShort(), msg)
 		return
 	}
+	// --- own attachment cost above the budget, unsolicited non-sequencer ---
+	// No valid milestone can bring such a transaction into the state, so it is not stored or gossiped.
+	// Reachable since deposit-exempt outputs are weighted in the cost; a pulled one passes, its milestone
+	// fails on the budget anyway.
+	if !wanted && !tx.IsSequencerTransaction() && tx.AttachmentCost() > tx.Library.AttachmentCostBudget {
+		q.IncCounter("over_budget_drop")
+		msg := fmt.Sprintf("attachment cost %d exceeds the budget %d (from peer '%s') -> IGNORED", tx.AttachmentCost(), tx.Library.AttachmentCostBudget, fromPeer)
+		q.LogTx(time.Now(), msg, txid)
+		q.WarnTopicf("rate_control", 1, "tx %s: %s", txid.StringShort(), msg)
+		return
+	}
 	q.inGate.Accept(txid)
 
 	// Count only transactions that parsed and passed the signature check as churn

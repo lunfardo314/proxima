@@ -10,6 +10,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/freezeburn"
 	"github.com/lunfardo314/proxima/ledger/multistate"
+	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
 	"github.com/lunfardo314/proxima/sequencer/seqdata"
 	"github.com/lunfardo314/proxima/util"
@@ -911,15 +912,22 @@ func (txb *SeqTxBuilder) InputsAreFull() bool {
 	return txb.NumInputs()+txb.reservedInputs() >= 256
 }
 
-// AttachmentCost returns the predicted final attachment cost of the sequencer transaction.
-// This is the sum of inputs and outputs, including chain output and stem output (if branch)
-// that will be added at finalization.
+// AttachmentCost returns the predicted final attachment cost of the sequencer transaction, as
+// transaction.AttachmentCost computes it: inputs and outputs, including the chain output and the stem
+// output (if branch) added at finalization, which cost 1 each.
 func (txb *SeqTxBuilder) AttachmentCost() int {
 	// Current inputs + current outputs + chain output (always 1)
 	cost := txb.NumInputs() + txb.NumOutputs() + 1
 	if txb.stemInput != nil {
 		// Stem output will be added for branch transactions
 		cost++
+	}
+	if txb.Slot() >= transaction.DepositExemptOutputCostFromSlot {
+		for _, o := range txb.ProducedOutputs {
+			if transaction.CostsAsDepositExempt(o.Lock()) {
+				cost += transaction.DepositExemptOutputCost - 1
+			}
+		}
 	}
 	return cost
 }

@@ -115,7 +115,15 @@ Three bounds close that:
   directly-reachable past cone plus the transaction's own inputs and outputs. It
   is set just above the cost of a maximal transaction (256 inputs, 256 outputs),
   so honest traffic never meets it. Crossing it makes the transaction **Bad** —
-  invalid, not merely deferred.
+  invalid, not merely deferred. From `DepositExemptOutputCostFromSlot` a produced
+  tag-along or sendWithDeadline output costs 10 (`DepositExemptOutputCost`), in
+  sequencer transactions too: such an output pays no storage deposit, so the
+  budget bounds how many of them one milestone brings into the state (about 55,
+  about 35 under the sequencer's tag-along share). The stem output costs 1.
+  Sequencer transactions in the past cone cost nothing; the milestone being
+  attached counts its own cost. An unsolicited non-sequencer transaction whose own
+  cost, a lower bound of any past cone holding it, exceeds the budget is dropped
+  at ingress (counter `over_budget_drop`).
 - **Recursive pull depth cap** (50 branches with forward sync, 500 without): how
   far back the solidification walk may go. It applies to branch dependencies
   only, and applies *even when the branch is available locally*, because
@@ -578,7 +586,7 @@ safe as those three.
 
 | Gate | What it measures | On trip | Tuned by | Layer |
 |------|------------------|---------|----------|-------|
-| Attachment cost budget | Past-cone cost + own inputs+outputs | `ErrAttachmentBudgetExceeded`; milestone attacher marks it **Bad** | `constAttachmentCostBudget` = 550 | ledger |
+| Attachment cost budget | Past-cone cost + own inputs+outputs, a tag-along or sendWithDeadline output counting 10 from `DepositExemptOutputCostFromSlot` | `ErrAttachmentBudgetExceeded`; milestone attacher marks it **Bad** | `constAttachmentCostBudget` = 550 | ledger |
 | Concurrent attachers | Live attacher goroutines, outside forward sync without those of milestones already past the memDAG TTL at start | New sequencer transactions shed at the attach gate; branches may use a small fixed headroom above the cap | `workflow.max_concurrent_attachers`, default `max(20, 10 × GOMAXPROCS)` | config |
 | Catch-up passes | Passes of reattach and revive milestone attachers running at once. A late or resumed milestone can start thousands of them, re-validating history the node already holds | The pass waits for a token, without polling; nothing is dropped or shortened. Only a running pass holds a token, so an attacher waiting for a dependency never blocks it. Between pokes a catch-up attacher polls every 100 ms instead of 10 ms | `max(2, GOMAXPROCS)`; queued: `catchup_wait` | const |
 | Recursive pull depth | Branches walked backwards | Stop descending; register the branch as a forward-sync target | 50 with forward sync, 500 without | const |
