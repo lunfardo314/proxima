@@ -1491,15 +1491,24 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *ui
 // of the chains whose latest milestone on the baseline contains a transaction, a chain weighing what
 // the sequencer output of its latest milestone presents. A cone is conflict-free, so it holds one line
 // of each chain, and support never decreases toward the past, so the set is closed under the past
-// cone. The tip does not support anything: the latest milestone of its own chain is its chain
-// predecessor. ok is false when a milestone to read has no transaction body.
+// cone. The tip does not support anything, and neither does its chain predecessor, the branch's own
+// final: no sibling can contain another issuer's final, so counting it would weigh content with the
+// issuer's capital in its own branch only. For the tip's chain the latest milestone is the one before.
+// ok is false when a milestone to read has no transaction body.
 func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
 	seqByID map[base.TransactionID]*WrappedTx, descendsFromBaseline func(*WrappedTx) bool,
 	reference uint64) (set.Set[*WrappedTx], bool) {
 
+	// the tip's chain predecessor: the milestone whose sequencer output the tip consumes (a nil consumer
+	// is the transaction an incremental attacher builds)
+	ownFinal := func(vid *WrappedTx) bool {
+		return slices.ContainsFunc(consumersOf[vid][vid.SequencerWrappedOutput().Index], func(c *WrappedTx) bool {
+			return c == nil || c == pc.tip
+		})
+	}
 	latest := make(map[base.ChainID]*WrappedTx)
 	for _, vid := range seqByID {
-		if vid == pc.tip || vid.IsBranchTransaction() || !descendsFromBaseline(vid) {
+		if vid == pc.tip || vid.IsBranchTransaction() || !descendsFromBaseline(vid) || ownFinal(vid) {
 			continue
 		}
 		seqID := vid.SequencerID.Load()

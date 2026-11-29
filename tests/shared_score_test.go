@@ -327,3 +327,27 @@ func TestSharedScoreQuietCapital(t *testing.T) {
 	require.Greater(t, covC, covE)
 	require.EqualValues(t, scoreC, scoreE)
 }
+
+// TestSharedScoreOwnFinalAddsNothing: a branch's own final counts toward no support, since no sibling
+// can contain another issuer's final. Chain 3 takes in chain 4's first move, so that move is held by
+// two fifths of D. Chain 0 forks its final: a takes in chain 3's milestone holding the move, b does
+// not, and a branch is cut from each. Were a's final counted with chain 0's weight, the move would be
+// held by three fifths in a's branch only and a would score higher by chain 4's capital: the issuer's
+// own capital lifting content in its own branch. With the final left out the move stays unshared and
+// the two branches score the same, while a's classical coverage is higher.
+func TestSharedScoreOwnFinalAddsNothing(t *testing.T) {
+	defer reinitTestLedgerNoCoverageMonotonicity()()
+	defer withSharedScore(true)()
+	d := startShared(t)
+	defer d.stopAndWait()
+	g := d.consolidate(0, 1, 2, 3)
+	g3 := d.milestone(g[3], d.first[4])
+	d.storeTransactions(g3)
+	a := d.milestone(g[0], g[1], g[2], g3)
+	b := d.milestone(g[0], g[1], g[2], g[3])
+	covA, scoreA := d.branchScore(a)
+	covB, scoreB := d.branchScore(b)
+	t.Logf("a: coverage %s score %s; b: coverage %s score %s", util.Th(covA), util.Th(scoreA), util.Th(covB), util.Th(scoreB))
+	require.Greater(t, covA, covB)
+	require.EqualValues(t, scoreB, scoreA)
+}

@@ -285,9 +285,12 @@ Definitions, all read from transactions:
   branch's tie-break term is added. The **reference** `D` is the classical coverage
   delta of `P`, as declared on its stem, not halved. The **latest milestone** of a
   sequencer chain is its milestone in `B`'s delta descending from `P` with the latest
-  timestamp, `B` itself excluded (for `B`'s own chain, `B`'s chain predecessor); a
-  past cone is conflict-free, so it holds one line of each chain and the latest
-  milestone is unique. The **weight** of a chain is the weight (as in §1.5) of the
+  timestamp, `B` itself and `B`'s chain predecessor excluded: for `B`'s own chain it
+  is the milestone before its final. No sibling can contain another issuer's final
+  (no milestone after tick 119, and one tick between an endorsement and what it
+  endorses), so counting it would weigh content with the issuer's capital in its own
+  branch only. A past cone is conflict-free, so it holds one line of each chain and
+  the latest milestone is unique. The **weight** of a chain is the weight (as in §1.5) of the
   sequencer output its latest milestone produces, at that milestone's timestamp. The
   **support** of a transaction of the delta is the sum of the weights of the chains
   whose latest milestone's past cone contains it; it may exceed `D`. The **shared
