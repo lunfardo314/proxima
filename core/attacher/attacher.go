@@ -897,17 +897,21 @@ func (a *attacher) finalScore(ts base.LedgerTime, deltaShift uint64, rank bool) 
 	if bl == nil || !ts.After(bl.Timestamp()) {
 		return 0, 0, false
 	}
-	var capital map[base.ChainID]uint64
+	// the shared part of a branch's delta is measured against the coverage delta its previous branch
+	// carries (kb/dag_semantics.md, D9: nothing aggregated over the state)
+	var reference *uint64
 	if ts.IsSlotBoundary() && ts.Slot >= SharedScoreActivationSlot {
-		if capital, ok = a.Branches().ActiveCapital(*bl); !ok {
+		bd := a.Branches().Get(*bl)
+		if bd == nil {
 			return 0, 0, false
 		}
+		reference = &bd.CoverageDelta
 	}
-	delta, counted, ok := a.pastCone.AdjustedCoverageDeltaRaw(ts, capital)
+	delta, counted, ok := a.pastCone.AdjustedCoverageDeltaRaw(ts, reference)
 	if !ok {
 		return 0, 0, false
 	}
-	if capital == nil {
+	if reference == nil {
 		counted = nil
 	}
 	delta += a.scoreBonusAdjustment(counted)

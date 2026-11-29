@@ -35,11 +35,6 @@ type (
 		absCoverage uint64
 		// tieBreakDraw is the branch's VRF output read as U, for the tie-break of library upgrade 7
 		tieBreakDraw uint64
-		// active holds the sequencer outputs of the branch's state inside the activity window, by chain;
-		// nil when not known yet (ActiveSequencers)
-		active map[base.ChainID]ledger.OutputWithID
-		// activeCapital is the capital of the active chains at the branch's timestamp (ActiveCapital)
-		activeCapital map[base.ChainID]uint64
 	}
 
 	Branches struct {
@@ -114,12 +109,6 @@ const (
 	branchDataCacheTTLSlots = 12
 	stateReaderCacheLimit   = 3000
 	stateReaderCacheMaxSize = 100 // hard cap on cached state readers; evict oldest when exceeded
-
-	// ActiveCapitalSlots is the activity window of the active capital (kb/dag_semantics.md, shared part of
-	// a branch's delta): a sequencer chain is active in a branch's state when its output there was
-	// produced at most this many slots before the branch. A constant of the release: every node must
-	// read the same active capital.
-	ActiveCapitalSlots = 1
 )
 
 func New(env environment) *Branches {
@@ -436,15 +425,6 @@ func (b *Branches) _cleanupBranches() (int, int, []orphanedBranch) {
 func (b *Branches) AddPendingBranch(branchID base.TransactionID, pb *PendingBranchCommit,
 	stemOutput, sequencerOutput *ledger.OutputWithID) {
 
-	// the active sequencers, carried from the baseline when it has them, outside the mutex
-	b.mutex.Lock()
-	baseline, baselineFound := b._getAndCacheNoLock(pb.BaselineBranchID)
-	b.mutex.Unlock()
-	var active map[base.ChainID]ledger.OutputWithID
-	if baselineFound && baseline.active != nil {
-		active = activeFromMutations(branchID, baseline.active, pb.Mutations)
-	}
-
 	b.mutex.Lock()
 	defer b.mutex.Unlock()
 
@@ -473,7 +453,6 @@ func (b *Branches) AddPendingBranch(branchID base.TransactionID, pb *PendingBran
 	}
 	bd.absCoverage = b._absCoverageNoLock(bd.BranchData)
 	bd.tieBreakDraw = ledger.BranchTieBreakDraw(bd.Stem.Output)
-	bd.active = active
 
 	b.m[branchID] = bd
 	b.pending[branchID] = pb
@@ -623,117 +602,6 @@ func (b *Branches) TieBreakData(branchID base.TransactionID) (draw, bonus uint64
 		return 0, 0, false
 	}
 	return bd.tieBreakDraw, bd.SequencerOutput.Output.Inflation(), true
-}
-
-// ActiveCapital returns the capital of each sequencer chain active in the branch's state: its own
-// balance plus its frozen coverage, as the output presents them at the branch's timestamp. Their sum
-// is the active capital against which the shared part of a next branch's delta is measured
-// (kb/dag_semantics.md). Computed once per branch and kept with it; ok is false when the branch's
-// state is not available.
-func (b *Branches) ActiveCapital(branchID base.TransactionID) (capital map[base.ChainID]uint64, ok bool) {
-	b.mutex.Lock()
-	bd, found := b._getAndCacheNoLock(branchID)
-	b.mutex.Unlock()
-	if found && bd.activeCapital != nil {
-		return bd.activeCapital, true
-	}
-	active, ok := b.ActiveSequencers(branchID)
-	if !ok {
-		return nil, false
-	}
-	ts := branchID.Timestamp()
-	capital = make(map[base.ChainID]uint64, len(active))
-	for chainID, o := range active {
-		capital[chainID] = ledger.Coverage(o.Output, o.ID, ts)
-	}
-	b.mutex.Lock()
-	if bd, found = b.m[branchID]; found {
-		bd.activeCapital = capital
-		b.m[branchID] = bd
-	}
-	b.mutex.Unlock()
-	return capital, true
-}
-
-// ActiveSequencers returns the sequencer outputs of the branch's state produced at most
-// ActiveCapitalSlots slots before the branch, by chain. A branch attached by this node carries them
-// from its baseline (activeFromMutations); otherwise, e.g. for a branch loaded from the database, they
-// are read once from its state, a scan of every chain. ok is false when the state is not available.
-func (b *Branches) ActiveSequencers(branchID base.TransactionID) (active map[base.ChainID]ledger.OutputWithID, ok bool) {
-	b.mutex.Lock()
-	bd, found := b._getAndCacheNoLock(branchID)
-	b.mutex.Unlock()
-	if !found {
-		return nil, false
-	}
-	if bd.active != nil {
-		return bd.active, true
-	}
-	rdr := b.GetStateReaderForTheBranch(branchID)
-	if rdr == nil {
-		return nil, false
-	}
-	// the tips first, the outputs after: the iteration holds the reader's lock
-	tips := make(map[base.ChainID]base.OutputID)
-	err := rdr.IterateChainTips(func(chainID base.ChainID, oid base.OutputID) bool {
-		if inActivityWindow(oid, branchID) {
-			tips[chainID] = oid
-		}
-		return true
-	})
-	if err != nil {
-		return nil, false
-	}
-	active = make(map[base.ChainID]ledger.OutputWithID)
-	for chainID, oid := range tips {
-		if o := multistate.GetOutputFromStateReader(rdr, oid); o != nil && o.IsSequencerOutput() {
-			active[chainID] = ledger.OutputWithID{ID: oid, Output: o}
-		}
-	}
-	// computed outside the mutex: a concurrent request computes the same map
-	b.mutex.Lock()
-	if bd, found = b.m[branchID]; found && bd.active == nil {
-		bd.active = active
-		b.m[branchID] = bd
-	}
-	b.mutex.Unlock()
-	return active, true
-}
-
-// inActivityWindow tells whether an output in the branch's state can be an active sequencer output:
-// produced by a sequencer transaction at most ActiveCapitalSlots slots before the branch.
-func inActivityWindow(oid base.OutputID, branchID base.TransactionID) bool {
-	return oid.IsSequencerTransaction() && oid.Slot()+ActiveCapitalSlots >= branchID.Slot()
-}
-
-// activeFromMutations is ActiveSequencers of a branch from those of its baseline and the mutations
-// that turn the baseline's state into the branch's: an output of the branch's state inside the window
-// is either added by the mutations or was in the baseline's state, inside the baseline's window too.
-// Linear in the mutations and the active chains, whatever the number of chains in the state.
-func activeFromMutations(branchID base.TransactionID, baseline map[base.ChainID]ledger.OutputWithID, muts *multistate.Mutations) map[base.ChainID]ledger.OutputWithID {
-	deleted := make(map[base.OutputID]struct{})
-	added := make(map[base.ChainID]ledger.OutputWithID)
-	muts.ForEachOutputMutation(func(oid base.OutputID, o *ledger.Output) bool {
-		switch {
-		case o == nil:
-			deleted[oid] = struct{}{}
-		case inActivityWindow(oid, branchID) && o.IsSequencerOutput():
-			if c, isChain := ledger.AsOutputWithChainID(o, oid); isChain {
-				added[c.ChainID] = ledger.OutputWithID{ID: oid, Output: o}
-			}
-		}
-		return true
-	})
-	ret := make(map[base.ChainID]ledger.OutputWithID, len(baseline)+len(added))
-	for chainID, o := range baseline {
-		if _, gone := deleted[o.ID]; !gone && inActivityWindow(o.ID, branchID) {
-			ret[chainID] = o
-		}
-	}
-	for chainID, o := range added {
-		ret[chainID] = o
-	}
-	return ret
 }
 
 func (b *Branches) SequencerOutputID(branchID base.TransactionID) (base.OutputID, bool) {

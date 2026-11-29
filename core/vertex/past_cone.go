@@ -1339,11 +1339,11 @@ func (pc *PastCone) CoverageDeltaRaw(ctx context.Context, getStateReader func(br
 // txTs is the timestamp of the transaction being scored. Outputs handed in can be of its own slot,
 // so it must be the real one: an incremental attacher's past cone carries only the slot start.
 //
-// With capital, the active capital of the baseline's state by chain, the delta is counted over the
-// shared part only (kb/dag_semantics.md, shared part of a branch's delta): the inside set keeps only
-// shared transactions and the tip is not a member, since nobody else holds what only the tip takes in.
+// With reference, the coverage delta of the baseline branch, the delta is counted over the shared
+// part only (kb/dag_semantics.md, shared part of a branch's delta): the inside set keeps only shared
+// transactions and the tip is not a member, since nobody else holds what only the tip takes in.
 // counted tells whether an output's weight entered the delta: it is consumed by a member.
-func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, capital map[base.ChainID]uint64) (delta uint64, counted func(WrappedOutput) bool, ok bool) {
+func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *uint64) (delta uint64, counted func(WrappedOutput) bool, ok bool) {
 	pc.Assertf(pc.delta == nil, "pc.delta == nil")
 	pc.Assertf(pc.baselineBranchID != nil, "pc.baseline != nil")
 
@@ -1397,9 +1397,9 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, capital map[b
 	}, true)
 
 	var shared set.Set[*WrappedTx]
-	if capital != nil {
+	if reference != nil {
 		var walked bool
-		if shared, walked = pc.sharedPart(order, consumersOf, seqByID, descendsFromBaseline, capital); !walked {
+		if shared, walked = pc.sharedPart(order, consumersOf, seqByID, descendsFromBaseline, *reference); !walked {
 			return 0, nil, false
 		}
 	}
@@ -1487,15 +1487,15 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, capital map[b
 	return delta, counted, true
 }
 
-// sharedPart is the set of delta transactions with support above one half: the capital of the active
-// chains whose latest milestone on the baseline contains a transaction, against the whole active
-// capital. A cone is conflict-free, so it holds one line of each chain, and support never decreases
-// toward the past, so the set is closed under the past cone. The tip does not support anything: the
-// latest milestone of its own chain is its chain predecessor. ok is false when a milestone to walk
-// has no transaction body.
+// sharedPart is the set of delta transactions whose support is above half the reference: the weight
+// of the chains whose latest milestone on the baseline contains a transaction, a chain weighing what
+// the sequencer output of its latest milestone presents. A cone is conflict-free, so it holds one line
+// of each chain, and support never decreases toward the past, so the set is closed under the past
+// cone. The tip does not support anything: the latest milestone of its own chain is its chain
+// predecessor. ok is false when a milestone to read has no transaction body.
 func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
 	seqByID map[base.TransactionID]*WrappedTx, descendsFromBaseline func(*WrappedTx) bool,
-	capital map[base.ChainID]uint64) (set.Set[*WrappedTx], bool) {
+	reference uint64) (set.Set[*WrappedTx], bool) {
 
 	latest := make(map[base.ChainID]*WrappedTx)
 	for _, vid := range seqByID {
@@ -1504,9 +1504,6 @@ func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]ma
 		}
 		seqID := vid.SequencerID.Load()
 		if seqID == nil {
-			continue
-		}
-		if _, active := capital[*seqID]; !active {
 			continue
 		}
 		if cur := latest[*seqID]; cur == nil || vid.Timestamp().After(cur.Timestamp()) {
@@ -1532,8 +1529,13 @@ func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]ma
 	}
 
 	support := make(map[*WrappedTx]uint64)
-	for seqID, ms := range latest {
-		c := capital[seqID]
+	for _, ms := range latest {
+		tx := ms.GetTransaction()
+		if tx == nil {
+			return nil, false
+		}
+		seqOut := tx.SequencerOutput()
+		c := ledger.Coverage(seqOut.Output, seqOut.ID, ms.Timestamp())
 		visited := set.New[*WrappedTx]()
 		for stack := []*WrappedTx{ms}; len(stack) > 0; {
 			vid := stack[len(stack)-1]
@@ -1559,13 +1561,10 @@ func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]ma
 		}
 	}
 
-	var total uint64
-	for _, c := range capital {
-		total += c
-	}
 	ret := set.New[*WrappedTx]()
 	for vid, sup := range support {
-		if sup > total-sup {
+		// twice the support above the reference; a zero reference shares nothing
+		if reference > 0 && sup > reference/2 {
 			ret.Insert(vid)
 		}
 	}

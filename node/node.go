@@ -3,7 +3,6 @@ package node
 import (
 	"bytes"
 	"fmt"
-	"maps"
 	"net/http"
 	"runtime"
 	"runtime/debug"
@@ -583,24 +582,38 @@ const (
 	// the index entries one check reads at most, so that its cost does not grow with the number of
 	// chains or delegations: sequencers beyond the budget are checked by the next runs
 	frozenCheckBudget = 20_000
+	// the index entries read for one sequencer at most: anyone can plant entries under a sequencer's
+	// chain ID, and a sequencer above the cap is skipped, with a log line, instead of read in full
+	frozenCheckSequencerCap = 20_000
 )
 
 // checkFrozenCoverage compares, in the LRB state, the frozen coverage each active sequencer output
 // carries in the current epoch with the balances of the delegations frozen to it now, read through
 // the delegations' index under their target. Honest ledgers keep the two equal; frozen coverage
 // above the delegations behind it, by more than the tolerance, is forged and is reported as a
-// [FROZEN ALERT] warning with the counter. Only active sequencers are checked: an inactive one's
-// frozen coverage counts nowhere until it moves. Sequencers are taken in chain ID order from the one
-// after cursor, round robin, until the budget of index entries is spent; the last one reached is
-// returned as the next cursor.
+// [FROZEN ALERT] warning with the counter. Only the sequencers with a latest milestone in the
+// tippool are checked: an inactive one's frozen coverage counts nowhere until it moves, and a node
+// add-on may go by its own view. Sequencers are taken in chain ID order from the one after cursor,
+// round robin, until the budget of index entries is spent; the last one reached is returned as the
+// next cursor.
 func (p *ProximaNode) checkFrozenCoverage(lrb *multistate.BranchData, cursor base.ChainID) base.ChainID {
-	lrbID := lrb.TxID()
-	active, ok := p.workflow.Branches().ActiveSequencers(lrbID)
-	rdr := p.workflow.Branches().GetStateReaderForTheBranch(lrbID)
-	if !ok || rdr == nil || len(active) == 0 {
+	var ids []base.ChainID
+	for _, vid := range p.workflow.LatestMilestonesDescending() {
+		if id := vid.SequencerID.Load(); id != nil {
+			ids = append(ids, *id)
+		}
+	}
+	if len(ids) == 0 {
 		return cursor
 	}
-	ids := slices.SortedFunc(maps.Keys(active), func(a, b base.ChainID) int { return bytes.Compare(a[:], b[:]) })
+	// a private reader: the cached reader of the branch is shared with ingress, and its lock would be
+	// held for every iteration
+	rdr, err := multistate.NewSugaredReadableState(p.StateStore(), lrb.Root, 0)
+	if err != nil {
+		return cursor
+	}
+	slices.SortFunc(ids, func(a, b base.ChainID) int { return bytes.Compare(a[:], b[:]) })
+	ids = slices.Compact(ids)
 	first := slices.IndexFunc(ids, func(id base.ChainID) bool { return bytes.Compare(id[:], cursor[:]) > 0 })
 	if first < 0 {
 		first = 0
@@ -612,8 +625,12 @@ func (p *ProximaNode) checkFrozenCoverage(lrb *multistate.BranchData, cursor bas
 		id := ids[(first+n)%len(ids)]
 		cursor = id
 		var delegated int64
+		read := 0
 		err := rdr.IterateUTXOsForController(ledger.ControllerID(id[:]), func(oid base.OutputID, odata []byte) bool {
 			entries++
+			if read++; read > frozenCheckSequencerCap {
+				return false
+			}
 			// the index holds whatever names the sequencer: only delegations to it count
 			if o, err := ledger.OutputFromBytes(odata); err == nil {
 				if d, isDelegation := ledger.AsDelegationOutput(o, oid); isDelegation && d.Target == id && d.IsInFrozenSlot(slot) {
@@ -625,7 +642,14 @@ func (p *ProximaNode) checkFrozenCoverage(lrb *multistate.BranchData, cursor bas
 		if err != nil {
 			return cursor
 		}
-		seq := active[id]
+		if read > frozenCheckSequencerCap {
+			p.Log().Warnf("[frozen check] sequencer %s skipped at LRB slot %d: more than %d entries in its index", id.StringShort(), slot, frozenCheckSequencerCap)
+			continue
+		}
+		seq, err := rdr.GetChainOutputWithID(id)
+		if err != nil || !seq.Output.IsSequencerOutput() {
+			continue
+		}
 		seqChain, isChain := ledger.AsOutputWithChainID(seq.Output, seq.ID)
 		if !isChain {
 			continue

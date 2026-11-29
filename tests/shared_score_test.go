@@ -6,10 +6,8 @@ import (
 	"testing"
 
 	"github.com/lunfardo314/proxima/core/attacher"
-	"github.com/lunfardo314/proxima/core/core_modules/branches"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
-	"github.com/lunfardo314/proxima/ledger/multistate"
 	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/sequencer/txbuilder_seq"
 	"github.com/lunfardo314/proxima/util"
@@ -18,10 +16,10 @@ import (
 
 // Tests of the shared part of a branch's score (kb/dag_semantics.md, shared part of a branch's
 // delta): from the activation slot a branch's delta counts in its score only over the transactions
-// that chains holding more than half of the active capital took in. Each test starts sharedChains
-// sequencer chains of equal capital, so each holds a fifth of the active capital and any two chains
-// stay below one half. Parent branch P commits one milestone of every chain, so all of them are
-// active in P's state. In P's slot every chain makes a first move on P; what follows differs per
+// that chains holding, together, more than half of what the parent branch consolidated took in. Each
+// test starts sharedChains sequencer chains of equal capital; parent branch P consolidates one move of
+// every chain, so each holds about a fifth of P's coverage delta and any two chains stay below one
+// half. In P's slot every chain makes a first move on P; what follows differs per
 // test, and the competing branches of the next slot are scored with the rule on and off.
 
 const sharedChains = 5
@@ -74,12 +72,17 @@ func startShared(t *testing.T) *sharedScoreData {
 	d.parent = prev
 	d.first = round
 
-	capital, ok := td.wrk.Branches().ActiveCapital(d.parent.ID())
-	require.True(t, ok)
-	for id, c := range capital {
-		t.Logf("active %s: %s", id.StringShort(), util.Th(c))
+	// the reference of the shared part is what P consolidated: the five chains' moves, not the
+	// bootstrap chain's capital, which stays put
+	bd := td.wrk.Branches().Get(d.parent.ID())
+	require.NotNil(t, bd)
+	t.Logf("reference D = P's coverage delta %s", util.Th(bd.CoverageDelta))
+	var chains uint64
+	for _, tx := range round {
+		o := tx.SequencerOutput()
+		chains += ledger.Coverage(o.Output, o.ID, tx.Timestamp())
 	}
-	require.EqualValues(t, sharedChains, len(capital), "exactly the five chains are active in P's state")
+	require.Less(t, bd.CoverageDelta, 2*chains, "the bootstrap chain is not in D")
 	return d
 }
 
@@ -163,34 +166,7 @@ func (d *sharedScoreData) branchScore(tip *transaction.Transaction) (coverage, s
 	vid := attachGood(d.t, d.longConflictTestData, br)
 	s := vid.GetScoreP()
 	require.NotNil(d.t, s)
-	d.requireActiveAsInState(br.ID())
 	return vid.GetLedgerCoverage(), *s
-}
-
-// requireActiveAsInState checks the active sequencers a branch carried from its baseline's and its
-// own mutations against a scan of the branch's committed state: the two must be the same outputs.
-func (d *sharedScoreData) requireActiveAsInState(branchID base.TransactionID) {
-	carried, ok := d.wrk.Branches().ActiveSequencers(branchID)
-	require.True(d.t, ok)
-	rdr := d.wrk.Branches().GetStateReaderForTheBranch(branchID)
-	require.NotNil(d.t, rdr)
-	tips := make(map[base.ChainID]base.OutputID)
-	require.NoError(d.t, rdr.IterateChainTips(func(chainID base.ChainID, oid base.OutputID) bool {
-		if oid.IsSequencerTransaction() && oid.Slot()+branches.ActiveCapitalSlots >= branchID.Slot() {
-			tips[chainID] = oid
-		}
-		return true
-	}))
-	scanned := make(map[base.ChainID]base.OutputID)
-	for chainID, oid := range tips {
-		if o := multistate.GetOutputFromStateReader(rdr, oid); o != nil && o.IsSequencerOutput() {
-			scanned[chainID] = oid
-		}
-	}
-	require.EqualValues(d.t, len(scanned), len(carried))
-	for chainID, o := range carried {
-		require.EqualValues(d.t, scanned[chainID], o.ID, "chain %s", chainID.StringShort())
-	}
 }
 
 // hiddenChain: chains 0-3 consolidate their first moves among themselves; chain 4 keeps its first

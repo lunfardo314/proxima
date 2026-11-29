@@ -216,6 +216,15 @@ These follow from §1.1–§1.5 and bind every core change:
   so an old fork can never win against a young lineage. Added 2026-11-09
   after a branch on a baseline 393 slots old replaced the latest reliable branch;
   application in `kb/branch_comparison.md`.
+- **D9 — Consensus reads no aggregate of the ledger state.** Consensus values
+  (coverage, the score, eligibility, health, the latest reliable branch) are
+  functions of a transaction's past cone down to its baseline, of the values carried
+  by those transactions (the stem aggregates among them), and of point lookups in the
+  baseline's state of the outputs the cone consumes. They never depend on an
+  aggregate over the ledger state: no scan, enumeration or total of the state that no
+  transaction carries. The state can grow without bound; what consensus reads stays
+  bounded by the cone. Add-ons outside the consensus path (the sequencer's delegation
+  pool, wallets, node monitoring, the API) are not bound by it. Added 2026-11-29.
 
 ### 1.7 Adjusted coverage: the sequencers' decision score
 
@@ -273,16 +282,25 @@ Definitions, all read from transactions:
 - **Shared part of a branch's delta** (from the activation slot of the node release
   that introduces it, `kb/shared_coverage.md`): for a branch `B` of that slot or
   later, `Δb(B)` above is computed over the shared part of `B`'s delta only, and the
-  branch's tie-break term is added. The **active capital** `D` is the capital (own
-  balance plus frozen coverage) of the sequencer chains whose output in `P`'s state
-  was produced in the last slots before `P`. The **support** of a transaction of the
-  delta is the capital, as counted in `D`, of the chains whose latest milestone in
-  `B`'s past cone contains it, divided by `D`. The **shared part** is the set of
-  transactions with support above one half; it is closed under the past cone. In
-  words: content of the delta counts only when chains holding most of the active
-  capital took it in, so content no majority could see or include adds nothing to the
-  score. `D` is read from committed state, so what `B` contains or leaves out cannot
-  change it. A past cone is conflict-free, so it holds one line of each chain. The
+  branch's tie-break term is added. The **reference** `D` is the classical coverage
+  delta of `P`, as declared on its stem, not halved. The **latest milestone** of a
+  sequencer chain is its milestone in `B`'s delta descending from `P` with the latest
+  timestamp, `B` itself excluded (for `B`'s own chain, `B`'s chain predecessor); a
+  past cone is conflict-free, so it holds one line of each chain and the latest
+  milestone is unique. The **weight** of a chain is the weight (as in §1.5) of the
+  sequencer output its latest milestone produces, at that milestone's timestamp. The
+  **support** of a transaction of the delta is the sum of the weights of the chains
+  whose latest milestone's past cone contains it; it may exceed `D`. The **shared
+  part** is the set of transactions with twice their support above `D`; support never
+  decreases toward the past, so it is closed under the past cone. `B` is not a member
+  of it, and the baseline sequencer output rule counts the bonus of `P` back only
+  when that output's weight is counted. In words: content of the delta counts only
+  when chains holding, together, more than half of what `P` consolidated took it in,
+  so content no such majority could see or include adds nothing to the score. `D` is
+  carried by `P`, so what `B` contains or leaves out cannot change it. The guarantee
+  holds while an attacker's holdings (balance plus the frozen coverage it commands)
+  stay below `D / 2`; a healthy `P` consolidated at least 7/12 of the supply, so
+  holdings below 7/24 of the supply suffice. With `D` 0 nothing is shared. The
   score of a non-branch `T` is unchanged.
 
 Roles:
@@ -306,10 +324,9 @@ Roles:
 Invariants, beside D1-D4:
 
 - **D5 — The score is decided by the DAG.** It depends only on the transactions of
-  `T`'s past cone down to its baseline, on the stored classical coverage of the
-  previous branch and, for the shared part of a branch's delta, on the previous
-  branch's committed state, from which the active capital is read. D1 applies to it
-  unchanged. It is computed only on a complete
+  `T`'s past cone down to its baseline and on the values the previous branch carries
+  (its stored classical coverage and, for the shared part of a branch's delta, its
+  coverage delta); D9 applies to it. D1 applies to it unchanged. It is computed only on a complete
   past cone, never on a partial one, and nothing derived from a missing transaction
   is kept.
 - **D6 — Classical coverage is untouched.** Computing the score changes nothing in
