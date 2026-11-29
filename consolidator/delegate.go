@@ -546,18 +546,39 @@ func (k *Consolidator) retargetDelegation(d *ownDelegation, dels []*ownDelegatio
 		k.logf("re-delegation of %s deferred: %v", d.view.ChainID.StringShort(), err)
 		return nil
 	}
-	minAmt, err := k.minDelegationAmount()
+	minAmt, err := retry(k.verbosef, "eval minimum inflatable", 3, func() (uint64, error) {
+		return minInflatableAmount(k.c, k.consts, k.nowSlot())
+	})
 	if err != nil {
 		k.logf("re-delegation of %s deferred: %v", d.view.ChainID.StringShort(), err)
 		return nil
 	}
-	if d.balance+inflation < minAmt+k.tagAlongFee {
+	fold := func() []base.OutputID {
 		if into := largestConsumableOther(dels, d); into != nil {
 			return k.mergeDelegations(into, d, market)
 		}
 		return k.releaseDelegation(d)
 	}
+	if d.balance+inflation < minAmt+k.tagAlongFee {
+		return fold()
+	}
 	newAmount := d.balance + inflation - k.tagAlongFee
+	// the successor must also cover its own storage deposit, which is above the
+	// inflatable floor: the fee taken on every re-delegation can bring it under
+	succ, err := k.composeDelegationSuccessor(d, target, newAmount, inflation)
+	if err == nil {
+		var out *txbuildercore.Output
+		if out, err = txbuildercore.OutputFromBytes(succ); err == nil {
+			minAmt, err = retry(k.verbosef, "storage deposit", 3, func() (uint64, error) { return k.c.MinStorageDeposit(out) })
+		}
+	}
+	if err != nil {
+		k.logf("re-delegation of %s deferred: %v", d.view.ChainID.StringShort(), err)
+		return nil
+	}
+	if newAmount < minAmt {
+		return fold()
+	}
 
 	txb := txbuildercore.New(k.consts.UpgradeIndex)
 	k.consumeDelegation(txb, d, 0, true)
@@ -722,18 +743,23 @@ func (k *Consolidator) composeDelegationSuccessor(d *ownDelegation, target txbui
 
 // createDelegation puts the amount into a fresh delegation chain.
 func (k *Consolidator) createDelegation(p *plan, amount uint64, market map[base.ChainID]txbuildercore.SequencerCandidate) []base.OutputID {
-	minAmt, err := k.minDelegationAmount()
+	target, err := k.chooseDelegationTarget(market, amount)
+	if err != nil {
+		k.logf("delegation deferred: %v", err)
+		return nil
+	}
+	minAmt, err := retry(k.verbosef, "minimum delegation amount", 3, func() (uint64, error) {
+		return MinDelegationAmount(k.c, k.lib, k.consts, txbuildercore.DelegationInitOutputParams{
+			Amount: amount, MasterID: k.masterID, Target: target.ID, RequiredInflationCut: target.ShareLeft, StartSlot: k.nowSlot(),
+		})
+	})
 	if err != nil {
 		k.logf("delegation deferred: %v", err)
 		return nil
 	}
 	if amount < minAmt {
-		k.logf("delegation deferred: %s is below the minimum inflatable %s", util.Prox(amount), util.Prox(minAmt))
-		return nil
-	}
-	target, err := k.chooseDelegationTarget(market, amount)
-	if err != nil {
-		k.logf("delegation deferred: %v", err)
+		k.logf("delegation deferred: %s is below the minimum of a new delegation %s (inflatable floor or storage deposit)",
+			util.Prox(amount), util.Prox(minAmt))
 		return nil
 	}
 
@@ -846,19 +872,45 @@ func (k *Consolidator) produceTagAlongAndKept(txb *txbuildercore.TxBuilder, kept
 	return k.produceKept(txb, kept)
 }
 
-// minDelegationAmount is the "minimum inflatable" floor for a fresh delegation
-// output, projected over a wide slot horizon. Computed node-side via /eval so
-// the wallet stays singleton-free (mirrors `proxi node dlg amount`).
-func (k *Consolidator) minDelegationAmount() (uint64, error) {
-	slot := k.nowSlot()
-	inflMin, err := retry(k.verbosef, "eval minimum inflatable", 3, func() (uint64, error) {
-		return k.c.EvalU64(0, fmt.Sprintf("chainInflationMultiStep(u64/%d, u64/%d, u64/%d)",
-			k.consts.MinimumInflatableAmount0, 0, slot+10000))
-	})
+// minInflatableAmount is the "minimum inflatable" floor of a delegation at the
+// slot, projected over a wide slot horizon. Computed node-side via /eval so the
+// wallet stays singleton-free.
+func minInflatableAmount(c *client.APIClient, consts *txbuildercore.Constants, slot uint32) (uint64, error) {
+	inflMin, err := c.EvalU64(0, fmt.Sprintf("chainInflationMultiStep(u64/%d, u64/%d, u64/%d)",
+		consts.MinimumInflatableAmount0, 0, slot+10000))
 	if err != nil {
 		return 0, err
 	}
-	return k.consts.MinimumInflatableAmount0 + inflMin, nil
+	return consts.MinimumInflatableAmount0 + inflMin, nil
+}
+
+// MinDelegationAmount is the least amount the new delegation output of par can
+// hold: the minimum inflatable floor or the output's own storage deposit,
+// whichever is larger. A delegation output is bigger than a sigLock one, so its
+// deposit is the higher of the two. The deposit grows with the encoding of the
+// amount, so it is taken again at the minimum when that is above par.Amount.
+// Shared by `proxi node delegate amount` and the consolidator.
+func MinDelegationAmount(c *client.APIClient, lib *txbuildercore.Library[any], consts *txbuildercore.Constants, par txbuildercore.DelegationInitOutputParams) (uint64, error) {
+	ret, err := minInflatableAmount(c, consts, par.StartSlot)
+	if err != nil {
+		return 0, err
+	}
+	for range 2 {
+		out, err := lib.NewDelegationInitOutput(par)
+		if err != nil {
+			return 0, err
+		}
+		deposit, err := c.MinStorageDeposit(out)
+		if err != nil {
+			return 0, err
+		}
+		ret = max(ret, deposit)
+		if ret <= par.Amount {
+			return ret, nil
+		}
+		par.Amount = ret
+	}
+	return ret, nil
 }
 
 // projectedOneSlotInflation is the chain inflation the delegation earns in the

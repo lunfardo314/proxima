@@ -86,15 +86,17 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 	if ts.IsSlotBoundary() {
 		ts = ts.AddTicks(10)
 	}
-	// "Minimum inflatable" floor for the chosen amount — projected
-	// inflation over ts.Slot+10_000 slots starting from slot 0,
-	// computed server-side via /eval (no singleton on the wallet).
-	inflMin, err := client.EvalU64(0,
-		fmt.Sprintf("chainInflationMultiStep(u64/%d, u64/%d, u64/%d)",
-			consts.MinimumInflatableAmount0, 0, ts.Slot+10000))
+	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
+	minimumAmount, err := consolidator.MinDelegationAmount(client, glb.GetTxLibrary(), consts, txbuildercore.DelegationInitOutputParams{
+		Amount:               amount,
+		MasterID:             walletHolderID,
+		Target:               targetSeqID,
+		RequiredInflationCut: effCut,
+		StartSlot:            ts.Slot,
+	})
 	glb.AssertNoError(err)
-	minimumAmount := consts.MinimumInflatableAmount0 + inflMin
-	glb.Assertf(amount >= minimumAmount, "amount is too small, must be at least %s", util.Prox(minimumAmount))
+	glb.Assertf(amount >= minimumAmount, "amount %s is too small: a new delegation must hold at least %s (the minimum inflatable amount or the storage deposit of the delegation output, whichever is larger)",
+		util.Prox(amount), glb.ProxAndMotes(minimumAmount))
 
 	needed := amount + feeAmount
 	res, err := client.GetOutputsForControllerID(walletData.Account.ControllerID(), apiclient.GetOutputsParams{
@@ -138,7 +140,6 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 
 	// Wasm-style build via txbuildercore + helpers.
 	txLib := glb.GetTxLibrary()
-	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
 	txb := txbuildercore.New(0)
 
 	consumedBytes := make([][]byte, 0, len(walletOutputs))
