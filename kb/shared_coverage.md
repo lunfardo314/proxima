@@ -8,6 +8,8 @@ Every slot several sequencers produce a branch, and one of them becomes part of 
 
 A branch could raise its score with content its rivals could not see or include, for example its own milestones kept hidden until the last moment of the slot. This release changes the score so that **a branch's content from the last slot counts only if chains holding, together, more than half of what the previous branch consolidated took it in.** The reference is carried by the previous branch itself, so the score is the same for every sequencer and stays a fixed function of the branch's history.
 
+Two further rules cover the end of the slot, where content is still spreading: content stamped after tick 100 of the slot counts for no branch, and a sequencer passes over, at its first move, a branch built on a milestone that reached it much later than the slot's milestones usually do (section 2.4).
+
 For operators nothing changes to configure. A sequencer that hides its content or carries private extras no longer wins with them. Among the branches that took in the slot's public content, the tie-break decides, as it already does when branches tie exactly. Finality, branch health and the choice of the final history are not affected.
 
 ## Terms
@@ -78,7 +80,8 @@ All read from B's past cone and from what P carries (`kb/dag_semantics.md` §1.7
 - **Latest milestone of a chain:** its milestone in B's delta descending from P with the latest timestamp, B and B's chain predecessor excluded: for B's own chain it is the milestone before its final. No sibling can contain another issuer's final (L4, and an endorsement is at least a tick younger than what it endorses), so counting it would weigh content with the issuer's own capital in its own branch only, a capital advantage the rehearsal measured (a third of D won 11 of 48 slots against about 3 expected). A past cone is conflict-free, so it holds one line of each chain; a forked chain has one latest milestone in B, not two.
 - **Weight of a chain:** the coverage of the sequencer output its latest milestone produces, at that milestone's timestamp.
 - **Support of a transaction** M of B's delta: the sum of the weights of the chains whose latest milestone's past cone contains M. It may exceed D.
-- **Shared:** twice the support above D. Whatever a shared transaction builds on is shared too, so the shared part is a consistent piece of history; its adjusted delta is computed as before, over that piece. B itself is not a member, and the tie-break term takes P's bonus back only when P's sequencer output is consumed by a member. With D zero nothing is shared.
+- **Cutoff:** a transaction of the slot before B's stamped after tick 100 (`vertex.SharedContentLastTick`) is never shared; an earlier slot's is not limited. Milestones up to tick 119 still count as support. Section 2.4 says why.
+- **Shared:** twice the support above D, within the cutoff. Whatever a shared transaction builds on is shared too, so the shared part is a consistent piece of history; its adjusted delta is computed as before, over that piece. B itself is not a member, and the tie-break term takes P's bonus back only when P's sequencer output is consumed by a member. With D zero nothing is shared.
 
 The score is computed once, when the branch is attached, and kept.
 
@@ -90,10 +93,22 @@ The score is computed once, when the branch is attached, and kept.
 
 - Every sibling that consolidated the slot's public content has the same score apart from the tie-break term. The tie-break picks among them, and every sequencer maximising its score builds on that choice.
 - A sibling with extra private content gains nothing from it. A sibling that consolidated less scores lower.
-- `withheldBranch` (`sequencer/v3/factory/withholding.go`) is off for branches from the activation slot: its cases (capital entering from too far back, a final milestone arriving after the slot ended, conflicting bids) are all private content.
+- `withheldBranch` (`sequencer/v3/factory/withholding.go`) is off for branches from the activation slot: its cases (capital entering from too far back, a final milestone arriving after the slot ended, conflicting bids) are all private content. The late-arrival policy of section 2.4 takes its place.
 - Branches on different parents, which are rare, compare as before: their inherited coverage differs, and each shared part is measured against its own parent's D.
 
 **Untouched:** classical coverage keeps every role it has: validity, eligibility, branch health, the latest reliable branch, the stored values and D8. The latest reliable branch may, for one slot, be a branch sequencers did not build on (a hider's, classically heavier). The next slot's branches carry the slot's consolidation, and D8 then settles on them, the same relation between the two metrics sequencer `v3` already has.
+
+### 2.4 The end of the slot: the cutoff and the late-arrival policy
+
+**What the shared part leaves open.** A chain counts through its latest milestone in B. A milestone stamped in time but published only after honest milestones can no longer take it in (L4) is in the issuer's branch and in no sibling, yet it carries its chain's weight there. It adds no content: it lifts public content that honest chains hold just below D/2 over the half, in that branch only, by up to the weight of the chains withholding (the issuer's own, or a sister chain's). The content most exposed is that of a chain arriving late in the slot, whose capital can then count in the withholder's branch alone. The same holds, without any withholding, for an issuer's last milestones before tick 119, which no sibling can take in in time, and for honest content an attacker slows down by delaying messages (ADV3).
+
+**No rule on the past cone closes it.** In a past cone, an honest milestone nobody has taken in yet looks exactly like a withheld one. Requiring a chain's milestone to be held by chains with more than D/2 through milestones that count themselves has no solution but the empty one: the latest counting milestone would need counting milestones later than itself. Requiring it to be held by more than D/2 through the chains' latest milestones moves the problem one step back: the withheld milestones then count as evidence that an honest milestone was taken in, and a constructed case gives the withholder a gain the present rule does not. Any finite depth of this kind leaves the same edge at its own depth and asks honest content for more rounds before it counts.
+
+**The cutoff.** Content of the last slot stamped after tick 100 counts for no branch. This only removes content from the shared part, the same way in every branch, so every case it leaves open is open without it: it cannot add a gain. It takes away the end of the slot, where honest milestones have no time to take content in: a chain stamped late counts nowhere instead of in a withholder's branch only. What it leaves is content stamped by tick 100 that honest chains still hold below D/2 at tick 119, which takes 19 ticks, about three rounds at the sequencer pace, of slow spreading. In the rehearsal the last tick of content honest chains had taken in by a majority was 101 in half the branches and at most 106, so the cutoff removes a few ticks of honest content from every branch alike: a few more ties for the tie-break.
+
+**The late-arrival policy** (sequencer node policy, like `withheldBranch` before it, not part of the score). At its first move a sequencer looks at the candidate branches of the slot and, for each, at the previous slot's milestones in its past cone. A milestone's lateness is the time it first reached this node minus its timestamp. The threshold is the median lateness of all those milestones plus six median absolute deviations, never below 4 ticks, and applies only with at least 20 milestones measured. A branch holding a milestone later than the threshold that fewer than half of the candidate branches hold is passed over at the first move; later in the slot it is followed as any other. A slow network, or a node that has just restarted and sees everything late, raises the threshold for every milestone alike. A late honest chain whose milestones most branches carry passes. Arrival times are local, which is why this is policy and not score: a branch passed over is still valid and still counts for health and the latest reliable branch.
+
+What the policy cannot see is a milestone published on time but stamped so late that no honest milestone can take it in: there the cutoff is the bound. Section 3 states what is left.
 
 ## 3. What it guarantees (worst case)
 
@@ -101,14 +116,16 @@ The score is computed once, when the branch is attached, and kept.
 - **The tie-break decides among all complete siblings.** Every branch that consolidated the public content of the slot ties on score apart from the tie-break term, whatever extras it or its rivals carry.
 - **Honest content stays shared** in a branch that consolidated the honest chains: its support is the weight of the honest chains whose latest milestone in that branch contains it, above D/2 under H1. The attacker can neither change D nor remove anything from an honest branch's past cone.
 - **Forked chains and duplicate branches gain nothing:** one line of each chain in any past cone, and a branch's own chain counts once.
-- **No capital advantage among complete siblings:** every chain counts in every sibling only through milestones any sibling can contain, so the issuer's own capital does not lift content in its own branch; siblings differ only by what their finals collected from others.
+- **No capital advantage among complete siblings, up to the end of the slot:** a branch's own final counts toward no support, content after the cutoff counts nowhere, and a sequencer passes over a branch built on a milestone that arrived late (section 2.4). What remains is bounded: the weight of chains whose milestones no sibling could take in, the issuer's latest ones or withheld ones the policy did not see, can lift public content stamped by the cutoff that honest chains hold just below D/2 at tick 119, in that branch only. It needs slow spreading or delayed messages, gains at most the value of that content, and decides a slot only when that value exceeds the tie-break spread.
 - **Deterministic and bounded.** The score depends only on the branch's past cone and on values P carries: no clocks, no arrival times, no view, no read of the ledger state beyond what the classical coverage already does.
 - **Graceful when capital goes quiet.** Support drops for all content alike; in the extreme every sibling's shared part is empty and the tie-break decides. The attacker still gains nothing.
-- **Not covered, by assumption:** an attacker at or above D/2; hiding so much capital that honest branches become unhealthy, an attack on liveness that exists regardless of this rule.
+- **Not covered, by assumption:** the bounded case above; an attacker at or above D/2; hiding so much capital that honest branches become unhealthy, an attack on liveness that exists regardless of this rule.
 
 ## 4. Cost
 
-Once per branch, at attachment: each chain's latest milestone in the branch, one walk of the delta per chain to sum the support (a few hundred transactions, a few dozen chains), and the adjusted delta over the shared part, a second pass of the existing computation. No state access.
+Once per branch, at attachment: each chain's latest milestone in the branch, one walk of the delta per chain to sum the support (a few hundred transactions, a few dozen chains), and the adjusted delta over the shared part, a second pass of the existing computation. The cutoff is one comparison per transaction. No state access.
+
+The late-arrival policy, once per first move: one walk per candidate branch over the previous slot's sequencer milestones only (bounded by the chains' milestones of one slot, whatever the other traffic) and a median over them.
 
 ## 5. Monitoring
 
@@ -125,11 +142,14 @@ Once per branch, at attachment: each chain's latest milestone in the branch, one
 
 - **Unit tests** (`tests/shared_score_test.go`, constructed histories of five equal chains): a hidden own chain, before and after the activation slot; a hidden sister chain taken in by the issuer's final milestone; a payment only the issuer takes in; a sequencer with two branches and a forked chain; an incomplete honest branch; an attacker's branch with only one honest chain; three of five chains quiet (graceful tie, and the tie-break term unchanged by an unshared consumption of P's output).
 - **Core changes under `-race`**; `tests/` one at a time.
+- **Unit tests of the end of the slot** (`TestSharedScoreWithheldPrefinal`): a withheld pre-final and a withheld sister-chain milestone lifting a late chain: the two branches tie when the late chain is stamped after the cutoff, the withholder's scores higher without the cutoff, and the residual (stamped before it, spread late) still gains.
 - **Rehearsal:** a local network with a mimic hiding its own chain until tick 120 and a sister pair hiding both of theirs, old and new builds mixed across the activation slot, rolling restarts; measured: the mimics' wins and strict leads, split slots, missed finals, the honest share of wins.
+- **Rehearsal of the end of the slot,** seventeen sequencers: a holder of a third of D withholding its milestones from tick 95, a sister pair doing the same, a whole-chain hider and a late honest chain. Without the cutoff the last tick of content honest chains had taken in by a majority was 101 in half the branches and at most 106, which set T = 100. With the cutoff alone the withholders won about 1.6 times their fair share of the slots they withheld in; with the late-arrival policy, 1 of about 5.6 in one run and 0 in another, with no split slots and no change in honest finals. The policy passed over about 1 to 1.5% of honest branches at the first move. With half the network on the old release the whole-chain hider still won every slot it hid in, as before: the guarantee needs the release on most of the capital (H1).
 
 ## 8. Implementation
 
 - `core/attacher/attacher.go`: `SharedScoreActivationSlot`; `finalScore` reads D from P's branch data for a branch from the slot; `scoreBonusAdjustment` takes back P's bonus only when its output's weight was counted.
 - `core/vertex/past_cone.go`: `AdjustedCoverageDeltaRaw(txTs, reference)` and `sharedPart`.
-- `sequencer/v3/factory/first_move.go`: `withheldBranch` only for branches before the slot.
+- `core/vertex/past_cone.go`: `SharedContentLastTick`, the cutoff in `sharedPart`.
+- `sequencer/v3/factory/withholding.go`: `lateBranches`, the late-arrival policy; `sequencer/v3/factory/first_move.go`: `withheldBranch` before the slot, `lateBranches` from it (log line `[late milestone]`).
 - `node/node.go`: the counter and log line (`checkParentsHeaviest`); unrelated but in the same release, `checkFrozenCoverage` reads the tippool's sequencers through the delegations' target index, on a private reader, under a budget and a cap per sequencer.

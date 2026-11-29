@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/lunfardo314/proxima/core/attacher"
+	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/transaction"
@@ -27,8 +28,8 @@ const sharedChains = 5
 type sharedScoreData struct {
 	*longConflictTestData
 	parent *transaction.Transaction
-	// first moves of P's slot, one per chain
-	first []*transaction.Transaction
+	// first moves of P's slot, one per chain, and the moves before them, whose outputs are in P's state
+	first, before []*transaction.Transaction
 }
 
 // withSharedScore switches the shared part on from slot 0, or off, for the duration of a test.
@@ -67,6 +68,8 @@ func startShared(t *testing.T) *sharedScoreData {
 		td.storeTransactions(br)
 		attachGood(t, td, br)
 		prev = br
+		// the moves of P's previous slot: P takes them in, and chains 1-4 keep their outputs in P's state
+		d.before = round
 		round = d.movesOn(br, round)
 	}
 	d.parent = prev
@@ -114,6 +117,11 @@ func (d *sharedScoreData) milestoneOn(extend *ledger.OutputWithChainID, endorse 
 }
 
 func (d *sharedScoreData) milestoneWith(extend *ledger.OutputWithChainID, extra []*ledger.OutputWithID, endorse ...base.TransactionID) *transaction.Transaction {
+	return d.milestoneAt(base.LedgerTime{}, extend, extra, endorse...)
+}
+
+// milestoneAt is milestoneWith stamped not before the given time.
+func (d *sharedScoreData) milestoneAt(notBefore base.LedgerTime, extend *ledger.OutputWithChainID, extra []*ledger.OutputWithID, endorse ...base.TransactionID) *transaction.Transaction {
 	ts := extend.Timestamp()
 	for _, id := range endorse {
 		ts = base.MaximumTime(ts, id.Timestamp())
@@ -121,7 +129,7 @@ func (d *sharedScoreData) milestoneWith(extend *ledger.OutputWithChainID, extra 
 	for _, o := range extra {
 		ts = base.MaximumTime(ts, o.Timestamp())
 	}
-	ts = notBeforePostBranch(ts.AddTicks(int(ledger.L(0).TransactionPaceSequencer)))
+	ts = base.MaximumTime(notBeforePostBranch(ts.AddTicks(int(ledger.L(0).TransactionPaceSequencer))), notBefore)
 	txBytes, err := txbuilder_seq.MakeSimpleSequencerTransaction(txbuilder_seq.MakeSimpleSequencerTransactionParams{
 		SeqName:          "seq",
 		ChainInput:       extend,
@@ -350,4 +358,84 @@ func TestSharedScoreOwnFinalAddsNothing(t *testing.T) {
 	t.Logf("a: coverage %s score %s; b: coverage %s score %s", util.Th(covA), util.Th(scoreA), util.Th(covB), util.Th(scoreB))
 	require.Greater(t, covA, covB)
 	require.EqualValues(t, scoreB, scoreA)
+}
+
+// prefinalCase is the withheld pre-final of the shared coverage review. Chain 4 is an honest chain
+// that comes late: only chain 3 takes it in (g3), so it is held by two fifths of D. With stampedLate
+// its first move of the slot is stamped after SharedContentLastTick (it extends its output in P's
+// state); otherwise it is the early first move that propagated late. The attacker is chain 0, alone or
+// with sister chain 2: with sister false, chain 0 stamps a pre-final taking in g3 and withholds it with
+// its final; with sister true, chain 2 does the same and chain 0's final takes chain 2's hidden
+// milestone in. Either way the hidden milestone carries an attacker chain's weight to the late move in
+// the attacker's branch only. The honest sibling, chain 1's final, takes in everything public: the
+// consolidation and g3. It returns both branches' scores.
+func prefinalCase(t *testing.T, sister, stampedLate bool) (scoreA, scoreH uint64) {
+	d := startShared(t)
+	defer d.stopAndWait()
+	g := d.consolidate(0, 1, 2, 3)
+	late := d.first[4]
+	if stampedLate {
+		late = d.milestoneAt(base.T(d.parent.Slot(), vertex.SharedContentLastTick+1), d.before[4].SequencerOutput().MustAsChainOutput(), nil, d.parent.ID())
+		d.storeTransactions(late)
+	}
+	g3 := d.milestone(g[3], late)
+	d.storeTransactions(g3)
+	var attack *transaction.Transaction
+	if sister {
+		hidden := d.milestone(g[2], g3)
+		d.storeTransactions(hidden)
+		attack = d.milestone(g[0], g[1], hidden)
+	} else {
+		prefinal := d.milestone(g[0], g3)
+		d.storeTransactions(prefinal)
+		attack = d.milestone(prefinal, g[1], g[2])
+	}
+	require.LessOrEqual(t, attack.Timestamp().Tick, uint8(119))
+	honest := d.milestone(g[1], g[0], g[2], g3)
+	covA, scoreA := d.branchScore(attack)
+	covH, scoreH := d.branchScore(honest)
+	t.Logf("attacker: coverage %s score %s; honest: coverage %s score %s", util.Th(covA), util.Th(scoreA), util.Th(covH), util.Th(scoreH))
+	require.EqualValues(t, covH, covA, "both branches hold the same content")
+	return
+}
+
+// withContentLastTick sets SharedContentLastTick for the duration of a test.
+func withContentLastTick(tick uint8) func() {
+	saved := vertex.SharedContentLastTick
+	vertex.SharedContentLastTick = tick
+	return func() { vertex.SharedContentLastTick = saved }
+}
+
+// TestSharedScoreWithheldPrefinal: a milestone stamped in time and withheld carries its chain's
+// weight in the attacker's branch only. Content stamped after SharedContentLastTick is never shared,
+// so a chain arriving that late lifts no branch: the two branches score the same, and without the
+// cutoff the attacker's scores higher by the late chain's capital. What the cutoff leaves is content
+// stamped before it that honest chains still hold below half at the end of the slot: there the
+// attacker still gains (kb/shared_coverage.md, what it guarantees).
+func TestSharedScoreWithheldPrefinal(t *testing.T) {
+	for _, sister := range []bool{false, true} {
+		name := "own pre-final"
+		if sister {
+			name = "sister chain"
+		}
+		t.Run(name+", late chain after the cutoff", func(t *testing.T) {
+			defer reinitTestLedgerNoCoverageMonotonicity()()
+			defer withSharedScore(true)()
+			scoreA, scoreH := prefinalCase(t, sister, true)
+			require.EqualValues(t, scoreH, scoreA)
+		})
+		t.Run(name+", no cutoff", func(t *testing.T) {
+			defer reinitTestLedgerNoCoverageMonotonicity()()
+			defer withSharedScore(true)()
+			defer withContentLastTick(math.MaxUint8)()
+			scoreA, scoreH := prefinalCase(t, sister, true)
+			require.Greater(t, scoreA, scoreH)
+		})
+		t.Run(name+", propagated late before the cutoff", func(t *testing.T) {
+			defer reinitTestLedgerNoCoverageMonotonicity()()
+			defer withSharedScore(true)()
+			scoreA, scoreH := prefinalCase(t, sister, false)
+			require.Greater(t, scoreA, scoreH)
+		})
+	}
 }
