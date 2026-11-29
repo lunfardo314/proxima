@@ -41,7 +41,10 @@ constraints**, not notes:
   `sequencer`, `node`.
 
 Keep core changes consistent with both; each is evolved only with explicit user
-approval.
+approval. One invariant of `dag_semantics.md` binds every consensus value in particular:
+**D9, consensus reads no aggregate of the ledger state** (coverage, the score,
+eligibility, health and the latest reliable branch come from a transaction's past cone, the
+values it carries and point lookups, never from a scan of the state).
 
 ### Developer documentation
 
@@ -80,7 +83,7 @@ document's own prose: during the 2026-08-24 reorganization, fourteen documents
 were found describing themselves wrongly, usually calling a shipped feature
 unimplemented.
 
-**The working set.** Thirty-one documents: the two hard constraints, the eighth library upgrade (the burn of the frozen funds, listed at slot 357000) with its annex of burned outputs, the cold wallet of the consolidator, the watch summary of `proxi`, the seventh library upgrade (listed at slot 283000), the chosen spec of library upgrade 6 (mine chain proof of work, not built), the branch comparison spec applying D8 (built in v1.6.2), eight live
+**The working set.** Thirty-two documents: the two hard constraints, the eighth library upgrade (the burn of the frozen funds, listed at slot 357000) with its annex of burned outputs, the cold wallet of the consolidator, the watch summary of `proxi`, the shared part of a branch's score (node release v1.8.2), the seventh library upgrade (listed at slot 283000), the chosen spec of library upgrade 6 (mine chain proof of work, not built), the branch comparison spec applying D8 (built in v1.6.2), eight live
 specs, two specs not yet implemented (sequencer succession, forced delegation), the sequencer versions and the two stages of the coverage adjustment (stage 1 built as sequencer `v2`; stage 2 built as sequencer `v3`, the default from v1.4.0, activated at slot 138000), the fifth library upgrade (live since slot 153000), the fourth library upgrade (live since slot 137000), the second library upgrade (listed, activating at slot 45000), the mine transit settlement and the first library upgrade (both live since slot 29000), the library proof and the witness endpoints, and two take 1 documents, the todo of
 breaking changes and the top-up spec. The take 1 branch `develop-take1` was folded into `develop` on 2026-10-08 (`v0.11.0-testnet`) and deleted; everything it carried is on `develop`. Nothing is queued on `develop`, and there
 is no longer a meta tracker — the documentation effort closed on 2026-09-03.
@@ -119,6 +122,7 @@ Audited against `develop` and a running node the same day.
 | `burn_frozen_outputs.md` | annex | The 782 outputs burned by library upgrade 8, one row each (output ID, holder, lock, amount), all unspent at slot 328972; public, no labels; pinned to the code's list by a test. |
 | `cold_wallet.md` | built, ships in v1.8.0 | **Built 2026-11-25 on `feat/cold-wallet`, merged into v1.8.0.** A cold wallet for `proxi node consolidate --target-cold`: an optional `cold_wallet` profile section (holder ID, optional key file, `address_mode`). Address mode moves everything straight to the cold account in one hot transaction, the cold key may stay off the machine; key mode turns each move into a pair, the hot key moving the inputs to one cold sigLock (returning what is kept to the hot wallet) and the cold key moving it on to the delegation or sequencer target. Delegations mastered by the hot key migrate to the cold master; cold sigLocks compacted. No node, API or ledger change. Read before touching the consolidator's placement or key handling. |
 | `proxi_watch.md` | built, on `develop` | **Built 2026-11-27 on `feat/proxi-watch`, merged into `develop` (not yet in a release).** `proxi node summary`: a `watch:` map in the wallet profile (`<name>: <holder ID>`, duplicates an error; `wallet` and `cold` implied from `wallet.key_file` and `cold_wallet.holder_id`), and per watched holder the sigLock balance and output count, the delegations it masters (balance and count) and a total; `-v` one line per delegation (chain ID, balance, freeze status, target sequencer name and ID), `-t <holder ID>` one account instead of the list, `--lrb-depth`, `-w`/`--rw`. Wallet only, no node, API or ledger change. Read before touching `proxi/glb/watch.go` or the summary command. |
+| `shared_coverage.md` | built, release v1.8.2, activation slot 373000 | **Built 2026-11-28/29 on `feat/shared-coverage`, release v1.8.2, activation slot 373000 (Tuesday 2026-12-01 11:30:59 UTC).** Node release, no ledger change, no EasyFL symbol: from the slot a branch's score counts its own delta only over its shared part, the content taken in by chains carrying more than half of the previous branch's declared coverage delta (each chain weighing its latest milestone's sequencer output); private content of any kind adds nothing and upgrade 7's tie-break decides among the complete siblings. Classical coverage keeps validity, health, the latest reliable branch and D8; `withheldBranch` removed from the slot; invariant D9 of `dag_semantics.md`. Read before touching the score, the tie-break or the sequencer's branch choice. |
 
 **`kb/research/`.** Eleven documents: nine that were investigated and **not
 built**, one derivation and one measurement — `tick_duration.md`, `branch_fork_convergence.md`, `credit_tokens.md`,
@@ -431,6 +435,8 @@ Claude should proactively query Prometheus when analyzing node behavior, compari
 | `proxima_lrb_num_seq` | gauge | Distinct sequencers in the past cone of the LRB, read off its stem. Consolidation quality: the sequencer count is the maximum, 1 is a branch which folded in nobody. Not to be confused with `NumSeqTransactions`, the per-branch count of sequencer transactions. |
 | `proxima_lrb_chain_inflation_total` | counter | Cumulative chain inflation: LRB supply growth between two samples minus the branch inflation bonus and the mined amount. Bumped from `goLoggingSync` (10s LRB poll) on each advance of the LRB slot. |
 | `proxima_lrb_branch_inflation_bonus_total` | counter | Cumulative branch inflation bonus of the branches observed as LRB. Distinct from the `proxima_branch_inflation_bonus` gauge, which is the last branch attached on this node, any lineage. |
+| `proxima_lrb_frozen_alerts_total` | counter | Active sequencers carrying frozen coverage above the delegations frozen to them by more than 1,000 PROX, found by the LRB frozen-coverage check: about once a minute over the tippool's sequencers, round robin under a budget of 20,000 index entries, a sequencer with more than 20,000 entries skipped with a warning; each also logs a `[FROZEN ALERT]` warning. |
+| `proxima_lrb_parent_not_heaviest_total` | counter | Branches of the LRB lineage whose parent is not the branch with the most classical coverage of its slot (the shared part of the score, from slot 373000); each also logs a `[shared score]` line. |
 
 Supply growth and the mined amount are exact (absolute values read off the
 branch); the branch bonus is per-branch data, so a poll that skips a slot moves
