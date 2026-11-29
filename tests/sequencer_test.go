@@ -414,8 +414,8 @@ func Test3SeqMultiTagAlong(t *testing.T) {
 //   - seq4: 11T (above upper bound 10T)  → should NOT produce branches
 //
 // Bootstrap sequencer (~71.5T) produces branches normally.
-// Note: boot must have enough coverage to pass the IsHealthyCoverageDelta health check
-// (>7/12 of the actual supply) since it runs alone initially before other sequencers start.
+// Health does not limit the boot sequencer here: the test ledger's healthy fraction is 0/1,
+// so any positive coverage delta makes a healthy branch.
 func TestCoverageContributionUpperBound(t *testing.T) {
 	const runTime = 30 * time.Second
 

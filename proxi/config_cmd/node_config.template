@@ -249,7 +249,9 @@ txlogger:
 # branch impossible to reconstruct (deadlock). Relief is a network-wide convention:
 # every participating node must configure exactly the same window and fraction, or
 # the nodes disagree on which branches are acceptable. Absent section means the
-# ledger fraction everywhere.
+# ledger fraction everywhere. Slots must lie in [0, 4294967295], and
+# 0 < numerator < denominator. The node publishes the window in its node info,
+# and 'proxi node lrb' / 'proxi node info' judge health by it.
 # health_relief:
 #   from_slot: 8740
 #   to_slot: 8800

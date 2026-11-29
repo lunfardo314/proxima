@@ -433,7 +433,7 @@ func FindFirstBranchThat(store global.StoreReader, filter func(branch *BranchDat
 }
 
 // FindLatestHealthySlot finds latest slot, which has at least one branch
-// with coverage > numerator/denominator * 2 * totalSupply
+// healthy under the fraction of its slot: coverage delta > numerator/denominator * totalSupply
 // Returns false flag if not found
 func FindLatestHealthySlot(store global.StoreReader) (uint32, bool) {
 	ret := FindFirstBranchThat(store, func(branch *BranchData) bool {

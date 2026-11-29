@@ -27,11 +27,11 @@ func runNodeInfoCmd(_ *cobra.Command, _ []string) {
 	rootRecord, branchID, err := glb.GetClient().GetLatestReliableBranch()
 	glb.AssertNoError(err)
 
-	consts := glb.GetLedgerConstants()
+	frac := healthyFractionAt(nodeInfo, branchID.Slot())
 	ln := lines.New("    ")
 	ln.Add("branch id: %s", branchID.String()).
 		Add("root record:").
-		Append(rootRecord.Lines(consts.HealthyCoverageNumerator, consts.HealthyCoverageDenominator, "    "))
+		Append(rootRecord.Lines(uint64(frac.Numerator), uint64(frac.Denominator), "    "))
 	glb.Infof("\nLatest reliable branch (LRB):\n%s", ln.String())
 
 	// Display ledger upgrades

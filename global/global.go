@@ -869,12 +869,13 @@ func NetworkStuckAt(lrbSlot, slot uint32) bool {
 	return lrbSlot+BootstrapLRBLagSlots <= slot
 }
 
-// FractionHealthyBranch returns the healthy-branch coverage fraction
-// (numerator/denominator) for the latest ledger library — single source of
-// truth, sourced from the ledger constants `constHealthyCoverageNumerator` /
-// `constHealthyCoverageDenominator`.
-func FractionHealthyBranch() Fraction {
-	lib := ledger.L(base.MaxSlot)
+// LedgerFractionHealthyBranch returns the healthy-branch coverage fraction the ledger carries
+// at the given slot, from the constants `constHealthyCoverageNumerator` /
+// `constHealthyCoverageDenominator` of the library active there, so a library upgrade changing
+// them applies from its own slot on, not to history. Relief is not included: see
+// FractionHealthyBranchAt.
+func LedgerFractionHealthyBranch(slot uint32) Fraction {
+	lib := ledger.L(slot)
 	return Fraction{
 		Numerator:   int(lib.HealthyCoverageNumerator),
 		Denominator: int(lib.HealthyCoverageDenominator),
@@ -899,14 +900,19 @@ var healthReliefWindow atomic.Pointer[healthRelief]
 
 // SetHealthRelief installs the relief window. Called once at node startup from the
 // 'health_relief' config section; absent config leaves health enforcement at the ledger fraction.
-func SetHealthRelief(fromSlot, toSlot uint32, fraction Fraction) error {
+// The slots are taken as int64, the way they are read from config, so a value outside the uint32
+// slot range is rejected instead of wrapping.
+func SetHealthRelief(fromSlot, toSlot int64, fraction Fraction) error {
+	if fromSlot < 0 || toSlot > math.MaxUint32 {
+		return fmt.Errorf("health relief: slots [%d, %d] must be within [0, %d]", fromSlot, toSlot, uint32(math.MaxUint32))
+	}
 	if fromSlot > toSlot {
 		return fmt.Errorf("health relief: from_slot %d is after to_slot %d", fromSlot, toSlot)
 	}
 	if fraction.Denominator <= 0 || fraction.Numerator <= 0 || fraction.Numerator >= fraction.Denominator {
 		return fmt.Errorf("health relief: fraction %s must be in (0,1)", fraction.String())
 	}
-	healthReliefWindow.Store(&healthRelief{fromSlot: fromSlot, toSlot: toSlot, fraction: fraction})
+	healthReliefWindow.Store(&healthRelief{fromSlot: uint32(fromSlot), toSlot: uint32(toSlot), fraction: fraction})
 	return nil
 }
 
@@ -926,7 +932,7 @@ func FractionHealthyBranchAt(slot uint32) Fraction {
 	if r := healthReliefWindow.Load(); r != nil && r.fromSlot <= slot && slot <= r.toSlot {
 		return r.fraction
 	}
-	return FractionHealthyBranch()
+	return LedgerFractionHealthyBranch(slot)
 }
 
 // IsHealthyBranchAt reports whether a branch in the given slot, with these aggregates, is

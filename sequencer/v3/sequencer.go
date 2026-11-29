@@ -103,8 +103,10 @@ type (
 		// locking needed.
 		coverageSafe       bool
 		wontSubmitBranchID base.TransactionID
-		metrics            *sequencerMetrics
-		skeletonFactory    *factory.Factory
+		// slot of the last "UNDER HEALTH RELIEF" warning, which is rate-limited
+		reliefWarnedSlot uint32
+		metrics          *sequencerMetrics
+		skeletonFactory  *factory.Factory
 		// budgetLevel tracks the tag-along budget allowance (0..maxBudgetLevel).
 		// Starts at max (full budget). Cuts sharply on failure, increases slowly on success.
 		// TCP-like congestion control for tag-along throughput.
@@ -393,6 +395,10 @@ func (seq *Sequencer) Start() {
 // branches are committed then invalidated). Requiring consecutive confirmations turns the flapping
 // signal into a stable gate; the counter resets on any false, so a flicker cannot satisfy it.
 const syncedConfirmations = 3
+
+// reliefWarningPeriodSlots is the shortest interval, in slots, between two "UNDER HEALTH RELIEF"
+// warnings: about ten minutes, visible without logging every branch of a long window.
+const reliefWarningPeriodSlots = 60
 
 // ensureSyncedIfNecessary blocks until the node is safe to start the sequencer, per the gate
 // OnCanonicalLineage() && (IsSynced() || mustBootstrap) — see kb/archive/incidents/fork_detection_recovery.md §3:
@@ -884,12 +890,15 @@ func (seq *Sequencer) decideSubmitMilestone(tx *transaction.Transaction, ledgerC
 		healthy := global.IsHealthyBranchAt(tx.Slot(), coverageDelta, stemLock.TotalSupply)
 		if healthy {
 			sd := tx.SequencerTransactionData().SequencerOutputData.SequencerData
-			if !global.IsHealthyCoverageDelta(coverageDelta, stemLock.TotalSupply, global.FractionHealthyBranch()) {
+			ledgerFraction := global.LedgerFractionHealthyBranch(tx.Slot())
+			if !global.IsHealthyCoverageDelta(coverageDelta, stemLock.TotalSupply, ledgerFraction) &&
+				(seq.reliefWarnedSlot == 0 || tx.Slot() >= seq.reliefWarnedSlot+reliefWarningPeriodSlots) {
 				// the branch only passes because of the configured relief window. Evidence of the
-				// window actually being used, once per branch, for as long as it is in effect
-				seq.Log().Warnf("SUBMIT BRANCH %s UNDER HEALTH RELIEF: cov.delta %s of supply %s passes %s but not %s",
+				// window actually being used, rate-limited since a long window would log every branch
+				seq.Log().Warnf("SUBMIT BRANCH %s UNDER HEALTH RELIEF: cov.delta %s of supply %s passes %s but not %s (logged at most once in %d slots)",
 					tx.IDShortString(), util.Th(coverageDelta), util.Th(stemLock.TotalSupply),
-					global.FractionHealthyBranchAt(tx.Slot()).String(), global.FractionHealthyBranch().String())
+					global.FractionHealthyBranchAt(tx.Slot()).String(), ledgerFraction.String(), reliefWarningPeriodSlots)
+				seq.reliefWarnedSlot = tx.Slot()
 			}
 			seq.Log().Infof("SUBMIT BRANCH %s. Now: %s, name: %s, coverage: %s, inflation: %s",
 				tx.IDShortString(), ledger.TimeNow().String(), sd.Name(),
@@ -1061,7 +1070,7 @@ func (seq *Sequencer) noBranchMode() bool {
 	// the branch is for the next slot, so the minimum is that slot's: at an upgrade raising it,
 	// the decision falls in the slot before
 	return (!seq.config.ProduceBranches && seq.SequencerID() != base.BoostrapSequencerID) ||
-		seq.belowMinBalance(ledger.TimeNow().Slot + 1)
+		seq.belowMinBalance(ledger.TimeNow().Slot+1)
 }
 
 // belowMinBalance tells whether the own balance on the latest milestone is under the ledger's

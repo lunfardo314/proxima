@@ -490,8 +490,8 @@ func WithEnforceCoverageDeltaMonotonicity(enforce bool) ParametersOption {
 	}
 }
 
-// WithHealthyCoverageFraction sets the on-chain healthy-branch coverage
-// fraction (numerator/denominator). The default in production is 7/12.
+// WithHealthyCoverageFraction sets the healthy-branch coverage fraction
+// (numerator/denominator) the ledger carries; nodes apply it, no ledger rule checks it. The default in production is 7/12.
 // Tests with synthetic small-coverage branches typically set numerator=0
 // (predicate becomes `0 < covDelta * den`, accepting any positive coverage),
 // matching the WithCoverageContributionUpperBound convention for relaxing the

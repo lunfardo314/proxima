@@ -189,8 +189,8 @@ func (p *ProximaNode) readInHealthRelief() {
 	if !viper.IsSet("health_relief") {
 		return
 	}
-	fromSlot := uint32(viper.GetInt("health_relief.from_slot"))
-	toSlot := uint32(viper.GetInt("health_relief.to_slot"))
+	fromSlot := viper.GetInt64("health_relief.from_slot")
+	toSlot := viper.GetInt64("health_relief.to_slot")
 	fraction := global.Fraction{
 		Numerator:   viper.GetInt("health_relief.numerator"),
 		Denominator: viper.GetInt("health_relief.denominator"),
