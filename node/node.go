@@ -1,10 +1,12 @@
 package node
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -73,6 +75,7 @@ type (
 		lrbSupplyAlerts              prometheus.Counter
 		lrbFrozenAlerts              prometheus.Counter
 		lrbBranchInflationBonusTotal prometheus.Counter
+		lrbParentNotHeaviest         prometheus.Counter
 		mineRemaining                prometheus.Gauge
 		mineAmountTotal              prometheus.Counter
 		mineDifficulty               prometheus.Gauge
@@ -91,6 +94,8 @@ type (
 		haveMineR bool
 		// the LRB slot of the last frozen-coverage check
 		frozenCheckSlot uint32
+		// the last sequencer the frozen-coverage check reached; the next check starts after it
+		frozenCursor base.ChainID
 	}
 )
 
@@ -504,6 +509,7 @@ func (p *ProximaNode) updateLRBMetrics(lrb *multistate.BranchData, prev *lrbObse
 	// branches get no chain inflation
 	bonus := lrb.SequencerOutput.Output.Inflation()
 
+	p.checkParentsHeaviest(lrb, prev.slot)
 	p.txConfirmedTotal.Add(float64(lrb.NumConfirmedTransactions))
 	p.mineAmountTotal.Add(float64(minedDelta))
 	p.lrbBranchInflationBonusTotal.Add(float64(bonus))
@@ -516,60 +522,146 @@ func (p *ProximaNode) updateLRBMetrics(lrb *multistate.BranchData, prev *lrbObse
 			util.Th(supplyDelta/base.PROX), prev.slot, slot, util.Th(allowed/base.PROX),
 			util.Th(minedDelta/base.PROX), util.Th(bonus/base.PROX), util.Th((supplyDelta-min(supplyDelta, minedDelta+bonus))/base.PROX))
 	}
-	frozenCheckSlot := prev.frozenCheckSlot
+	frozenCheckSlot, frozenCursor := prev.frozenCheckSlot, prev.frozenCursor
 	if slot >= frozenCheckSlot+frozenCheckEverySlots {
-		p.checkFrozenCoverage(lrb)
+		frozenCursor = p.checkFrozenCoverage(lrb, frozenCursor)
 		frozenCheckSlot = slot
 	}
-	*prev = lrbObservation{seeded: true, slot: slot, supply: lrb.Supply, mineR: mineR, haveMineR: haveMine, frozenCheckSlot: frozenCheckSlot}
+	*prev = lrbObservation{seeded: true, slot: slot, supply: lrb.Supply, mineR: mineR, haveMineR: haveMine,
+		frozenCheckSlot: frozenCheckSlot, frozenCursor: frozenCursor}
+}
+
+// checkParentsHeaviest counts and logs the branches of the LRB lineage, newer than sinceSlot, whose
+// parent is not the branch with the most classical coverage of its slot: sequencers built on a
+// lighter sibling, as they do when the heavier one's extra content is not shared
+// (kb/dag_semantics.md, shared part of a branch's delta).
+func (p *ProximaNode) checkParentsHeaviest(lrb *multistate.BranchData, sinceSlot uint32) {
+	const maxSteps = 10
+	br := lrb
+	for step := 0; step < maxSteps && br.Stem.ID.Slot() > sinceSlot; step++ {
+		parentID, ok := br.PredecessorBranchID()
+		if !ok {
+			return
+		}
+		parent := p.workflow.Branches().Get(parentID)
+		if parent == nil {
+			return
+		}
+		heaviest := parent
+		for _, bd := range p.workflow.Branches().BranchDataForSlot(parentID.Slot()) {
+			if bd.TotalCoverage > heaviest.TotalCoverage {
+				heaviest = bd
+			}
+		}
+		if heaviest != parent {
+			brID, heaviestID := br.TxID(), heaviest.TxID()
+			p.lrbParentNotHeaviest.Inc()
+			p.Log().Infof("[shared score] branch %s built on %s (coverage %s, score %s), not on the heavier %s (coverage %s, lead %s, score %s)",
+				brID.StringShort(), parentID.StringShort(), util.Th(parent.TotalCoverage), p.scoreString(parentID),
+				heaviestID.StringShort(), util.Th(heaviest.TotalCoverage), util.Th(heaviest.TotalCoverage-parent.TotalCoverage),
+				p.scoreString(heaviestID))
+		}
+		br = parent
+	}
+}
+
+// scoreString is the score of a branch held in the memDAG, "n/a" otherwise.
+func (p *ProximaNode) scoreString(branchID base.TransactionID) string {
+	if vid := p.workflow.GetVertex(branchID); vid != nil {
+		if score := vid.GetScoreP(); score != nil {
+			return util.Th(*score)
+		}
+	}
+	return "n/a"
 }
 
 const (
-	// a scan of every chain output in the LRB state: about a minute apart is enough for an alarm
+	// about a minute apart is enough for an alarm
 	frozenCheckEverySlots = 6
 	frozenAlertTolerance  = 1_000 * base.PROX
+	// the index entries one check reads at most, so that its cost does not grow with the number of
+	// chains or delegations: sequencers beyond the budget are checked by the next runs
+	frozenCheckBudget = 20_000
+	// the index entries read for one sequencer at most: anyone can plant entries under a sequencer's
+	// chain ID, and a sequencer above the cap is skipped, with a log line, instead of read in full
+	frozenCheckSequencerCap = 20_000
 )
 
-// checkFrozenCoverage compares, in the LRB state, the frozen coverage every sequencer output
-// carries in the current epoch with the balances of the delegations frozen to it now. Honest
-// ledgers keep the two equal; frozen coverage above the delegations behind it, by more than the
-// tolerance, is forged and is reported as a [FROZEN ALERT] warning with the counter.
-func (p *ProximaNode) checkFrozenCoverage(lrb *multistate.BranchData) {
+// checkFrozenCoverage compares, in the LRB state, the frozen coverage each active sequencer output
+// carries in the current epoch with the balances of the delegations frozen to it now, read through
+// the delegations' index under their target. Honest ledgers keep the two equal; frozen coverage
+// above the delegations behind it, by more than the tolerance, is forged and is reported as a
+// [FROZEN ALERT] warning with the counter. Only the sequencers with a latest milestone in the
+// tippool are checked: an inactive one's frozen coverage counts nowhere until it moves, and a node
+// add-on may go by its own view. Sequencers are taken in chain ID order from the one after cursor,
+// round robin, until the budget of index entries is spent; the last one reached is returned as the
+// next cursor.
+func (p *ProximaNode) checkFrozenCoverage(lrb *multistate.BranchData, cursor base.ChainID) base.ChainID {
+	var ids []base.ChainID
+	for _, vid := range p.workflow.LatestMilestonesDescending() {
+		if id := vid.SequencerID.Load(); id != nil {
+			ids = append(ids, *id)
+		}
+	}
+	if len(ids) == 0 {
+		return cursor
+	}
+	// a private reader: the cached reader of the branch is shared with ingress, and its lock would be
+	// held for every iteration
 	rdr, err := multistate.NewSugaredReadableState(p.StateStore(), lrb.Root, 0)
 	if err != nil {
-		return
+		return cursor
+	}
+	slices.SortFunc(ids, func(a, b base.ChainID) int { return bytes.Compare(a[:], b[:]) })
+	ids = slices.Compact(ids)
+	first := slices.IndexFunc(ids, func(id base.ChainID) bool { return bytes.Compare(id[:], cursor[:]) > 0 })
+	if first < 0 {
+		first = 0
 	}
 	slot := lrb.Stem.ID.Slot()
 	ts := base.T(slot, 0)
-	coverage := make(map[base.ChainID]int64)
-	delegated := make(map[base.ChainID]int64)
-	err = rdr.IterateChainedOutputs(func(o ledger.OutputWithChainID) bool {
-		if o.Output.IsSequencerOutput() {
-			coverage[o.ChainID] = o.AdjustedFrozenCoverage(ts)
-		} else if d, ok := ledger.AsDelegationOutput(o.Output, o.ID); ok && d.IsInFrozenSlot(slot) {
-			delegated[d.Target] += int64(d.Output.TokenBalance())
+	entries := 0
+	for n := 0; n < len(ids) && entries < frozenCheckBudget; n++ {
+		id := ids[(first+n)%len(ids)]
+		cursor = id
+		var delegated int64
+		read := 0
+		err := rdr.IterateUTXOsForController(ledger.ControllerID(id[:]), func(oid base.OutputID, odata []byte) bool {
+			entries++
+			if read++; read > frozenCheckSequencerCap {
+				return false
+			}
+			// the index holds whatever names the sequencer: only delegations to it count
+			if o, err := ledger.OutputFromBytes(odata); err == nil {
+				if d, isDelegation := ledger.AsDelegationOutput(o, oid); isDelegation && d.Target == id && d.IsInFrozenSlot(slot) {
+					delegated += int64(o.TokenBalance())
+				}
+			}
+			return true
+		})
+		if err != nil {
+			return cursor
 		}
-		return true
-	})
-	if err != nil {
-		return
-	}
-	var totalCoverage, totalDelegated, worstGap int64
-	var worst base.ChainID
-	for id, c := range coverage {
-		totalCoverage += c
-		if gap := c - delegated[id]; gap > worstGap {
-			worstGap, worst = gap, id
+		if read > frozenCheckSequencerCap {
+			p.Log().Warnf("[frozen check] sequencer %s skipped at LRB slot %d: more than %d entries in its index", id.StringShort(), slot, frozenCheckSequencerCap)
+			continue
+		}
+		seq, err := rdr.GetChainOutputWithID(id)
+		if err != nil || !seq.Output.IsSequencerOutput() {
+			continue
+		}
+		seqChain, isChain := ledger.AsOutputWithChainID(seq.Output, seq.ID)
+		if !isChain {
+			continue
+		}
+		frozen := seqChain.AdjustedFrozenCoverage(ts)
+		if gap := frozen - delegated; gap > int64(frozenAlertTolerance) {
+			p.lrbFrozenAlerts.Inc()
+			p.Log().Warnf("[FROZEN ALERT] at LRB slot %d sequencer %s carries %s PROX of frozen coverage more than is frozen to it: frozen coverage %s PROX, frozen delegations %s PROX",
+				slot, id.StringShort(), util.Th(gap/int64(base.PROX)), util.Th(frozen/int64(base.PROX)), util.Th(delegated/int64(base.PROX)))
 		}
 	}
-	for _, d := range delegated {
-		totalDelegated += d
-	}
-	if worstGap > int64(frozenAlertTolerance) {
-		p.lrbFrozenAlerts.Inc()
-		p.Log().Warnf("[FROZEN ALERT] at LRB slot %d sequencer %s carries %s PROX of frozen coverage more than is frozen to it; total frozen coverage %s PROX, total frozen delegations %s PROX",
-			slot, worst.StringShort(), util.Th(worstGap/int64(base.PROX)), util.Th(totalCoverage/int64(base.PROX)), util.Th(totalDelegated/int64(base.PROX)))
-	}
+	return cursor
 }
 
 // supplyGrowthAllowance is a generous ceiling on the supply growth between two LRB samples,
@@ -679,11 +771,15 @@ func (p *ProximaNode) registerMetrics() {
 	})
 	p.lrbFrozenAlerts = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "proxima_lrb_frozen_alerts_total",
-		Help: "LRB frozen-coverage checks (about once a minute) finding a sequencer whose frozen coverage exceeds the delegations frozen to it by more than 1,000 PROX; each also logs a [FROZEN ALERT] warning",
+		Help: "active sequencers found, by the LRB frozen-coverage check (about once a minute, round robin under a budget), carrying frozen coverage above the delegations frozen to them by more than 1,000 PROX; each also logs a [FROZEN ALERT] warning",
 	})
 	p.lrbBranchInflationBonusTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "proxima_lrb_branch_inflation_bonus_total",
 		Help: "cumulative branch inflation bonus of the branches observed as the latest reliable branch (LRB)",
+	})
+	p.lrbParentNotHeaviest = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "proxima_lrb_parent_not_heaviest_total",
+		Help: "branches of the latest reliable branch (LRB) lineage whose parent is not the branch with the most classical coverage of its slot; each also logs a [shared score] line",
 	})
 	p.mineRemaining = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "proxima_mine_remaining",
@@ -718,6 +814,7 @@ func (p *ProximaNode) registerMetrics() {
 		p.lrbSupplyAlerts,
 		p.lrbFrozenAlerts,
 		p.lrbBranchInflationBonusTotal,
+		p.lrbParentNotHeaviest,
 		p.mineRemaining,
 		p.mineAmountTotal,
 		p.mineDifficulty,
