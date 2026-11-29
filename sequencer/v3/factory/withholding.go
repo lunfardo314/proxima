@@ -2,10 +2,13 @@ package factory
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 
 	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/util/set"
 )
 
 // maxForkScan bounds how many milestones of one chain in one slot the fork clause reads.
@@ -103,4 +106,102 @@ func bidCommitmentOf(ms *vertex.WrappedTx) []byte {
 		return nil
 	}
 	return c
+}
+
+// The late-arrival policy, from the shared part's activation slot: a milestone of the previous slot
+// that reached this node much later than its timestamp, more than the slot's own milestones usually
+// do, was withheld. Held by fewer than half of the slot's branches, it lets the branches holding it
+// count their issuers' weight on content the others hold below half (kb/shared_coverage.md), and the
+// first move passes them over. The threshold is the previous slot's median lateness plus lateMADFactor
+// median absolute deviations, never below lateMinTicks: a slow network, or a node that has just
+// restarted and sees everything late, raises it for every milestone alike.
+const (
+	lateMinTicks   = 4
+	lateMADFactor  = 6
+	lateMinSamples = 20
+	lateMaxPerSlot = 4096
+)
+
+// lateBranches returns, for the branches of one slot, those holding a late milestone of the previous
+// slot that fewer than half of them hold, with the reason.
+func lateBranches(branches []*vertex.WrappedTx) map[*vertex.WrappedTx]string {
+	if len(branches) < 2 {
+		return nil
+	}
+	held := make(map[*vertex.WrappedTx][]*vertex.WrappedTx)
+	for _, br := range branches {
+		for ms := range prevSlotMilestones(br) {
+			held[ms] = append(held[ms], br)
+		}
+	}
+	tick := float64(ledger.TickDuration())
+	lateness := make(map[*vertex.WrappedTx]float64, len(held))
+	for ms := range held {
+		if seen, ok := ms.FirstSeen(); ok {
+			lateness[ms] = float64(seen.Sub(ledger.ClockTime(ms.Timestamp()))) / tick
+		}
+	}
+	if len(lateness) < lateMinSamples {
+		return nil
+	}
+	sample := make([]float64, 0, len(lateness))
+	for _, l := range lateness {
+		sample = append(sample, l)
+	}
+	median := medianOf(sample)
+	for i := range sample {
+		sample[i] = max(sample[i]-median, median-sample[i])
+	}
+	threshold := max(lateMinTicks, median+lateMADFactor*medianOf(sample))
+
+	var ret map[*vertex.WrappedTx]string
+	for ms, l := range lateness {
+		if l <= threshold || 2*len(held[ms]) >= len(branches) {
+			continue
+		}
+		if ret == nil {
+			ret = make(map[*vertex.WrappedTx]string)
+		}
+		for _, br := range held[ms] {
+			ret[br] = fmt.Sprintf("milestone %s arrived %.0f ticks after its timestamp (threshold %.1f), held by %d of %d branches",
+				ms.IDShortString(), l, threshold, len(held[ms]), len(branches))
+		}
+	}
+	return ret
+}
+
+// prevSlotMilestones are the non-branch sequencer milestones of the slot before the branch's in its
+// past cone, reached through sequencer transactions of that slot only, which bounds the walk by the
+// slot's milestones whatever its other traffic.
+func prevSlotMilestones(br *vertex.WrappedTx) set.Set[*vertex.WrappedTx] {
+	prev := br.Slot() - 1
+	ret := set.New[*vertex.WrappedTx]()
+	visited := set.New[*vertex.WrappedTx]()
+	for stack := []*vertex.WrappedTx{br}; len(stack) > 0 && len(visited) < lateMaxPerSlot; {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if visited.Contains(v) {
+			continue
+		}
+		visited.Insert(v)
+		if v != br {
+			ret.Insert(v)
+		}
+		push := func(_ byte, d *vertex.WrappedTx) bool {
+			if d != nil && d.Slot() == prev && d.IsSequencerTransaction() && !d.IsBranchTransaction() {
+				stack = append(stack, d)
+			}
+			return true
+		}
+		v.RUnwrap(vertex.UnwrapOptions{Vertex: func(vx *vertex.Vertex) {
+			vx.ForEachInputDependency(push)
+			vx.ForEachEndorsement(push)
+		}})
+	}
+	return ret
+}
+
+func medianOf(v []float64) float64 {
+	slices.Sort(v)
+	return v[len(v)/2]
 }

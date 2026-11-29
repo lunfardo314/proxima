@@ -1399,7 +1399,7 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *ui
 	var shared set.Set[*WrappedTx]
 	if reference != nil {
 		var walked bool
-		if shared, walked = pc.sharedPart(order, consumersOf, seqByID, descendsFromBaseline, *reference); !walked {
+		if shared, walked = pc.sharedPart(txTs, order, consumersOf, seqByID, descendsFromBaseline, *reference); !walked {
 			return 0, nil, false
 		}
 	}
@@ -1487,6 +1487,10 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *ui
 	return delta, counted, true
 }
 
+// SharedContentLastTick is the last tick of a slot whose content can be shared in the next slot's
+// branches (kb/dag_semantics.md, shared part of a branch's delta).
+var SharedContentLastTick uint8 = 100
+
 // sharedPart is the set of delta transactions whose support is above half the reference: the weight
 // of the chains whose latest milestone on the baseline contains a transaction, a chain weighing what
 // the sequencer output of its latest milestone presents. A cone is conflict-free, so it holds one line
@@ -1494,8 +1498,11 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *ui
 // cone. The tip does not support anything, and neither does its chain predecessor, the branch's own
 // final: no sibling can contain another issuer's final, so counting it would weigh content with the
 // issuer's capital in its own branch only. For the tip's chain the latest milestone is the one before.
+// Content of the slot before txTs stamped after SharedContentLastTick is never shared: there it is
+// near the end of the slot, where a milestone the issuer withholds can still count with its weight
+// while honest milestones have had no time to take the content in.
 // ok is false when a milestone to read has no transaction body.
-func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
+func (pc *PastCone) sharedPart(txTs base.LedgerTime, order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
 	seqByID map[base.TransactionID]*WrappedTx, descendsFromBaseline func(*WrappedTx) bool,
 	reference uint64) (set.Set[*WrappedTx], bool) {
 
@@ -1573,7 +1580,7 @@ func (pc *PastCone) sharedPart(order []*WrappedTx, consumersOf map[*WrappedTx]ma
 	ret := set.New[*WrappedTx]()
 	for vid, sup := range support {
 		// twice the support above the reference; a zero reference shares nothing
-		if reference > 0 && sup > reference/2 {
+		if reference > 0 && sup > reference/2 && (vid.Slot()+1 != txTs.Slot || vid.Timestamp().Tick <= SharedContentLastTick) {
 			ret.Insert(vid)
 		}
 	}

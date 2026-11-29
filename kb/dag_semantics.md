@@ -294,8 +294,11 @@ Definitions, all read from transactions:
   sequencer output its latest milestone produces, at that milestone's timestamp. The
   **support** of a transaction of the delta is the sum of the weights of the chains
   whose latest milestone's past cone contains it; it may exceed `D`. The **shared
-  part** is the set of transactions with twice their support above `D`; support never
-  decreases toward the past, so it is closed under the past cone. `B` is not a member
+  part** is the set of transactions with twice their support above `D` and, if of the
+  slot before `B`'s, stamped at or before tick 100 (the **cutoff**; an earlier slot's
+  are not limited, and milestones up to tick 119 still count as support); support never
+  decreases toward the past and the cutoff only drops later transactions, so it is
+  closed under the past cone. `B` is not a member
   of it, and the baseline sequencer output rule counts the bonus of `P` back only
   when that output's weight is counted. In words: content of the delta counts only
   when chains holding, together, more than half of what `P` consolidated took it in,
@@ -303,7 +306,13 @@ Definitions, all read from transactions:
   carried by `P`, so what `B` contains or leaves out cannot change it. The guarantee
   holds while an attacker's holdings (balance plus the frozen coverage it commands)
   stay below `D / 2`; a healthy `P` consolidated at least 7/12 of the supply, so
-  holdings below 7/24 of the supply suffice. With `D` 0 nothing is shared. The
+  holdings below 7/24 of the supply suffice. It does not cover the end of the slot: a
+  milestone no sibling could take in, the issuer's latest or one withheld, carries its
+  chain's weight in its own branch, and can lift public content within the cutoff that
+  honest chains hold just below `D / 2`. No rule on the past cone tells such a milestone
+  from an honest one nobody has taken in yet; the cutoff bounds what it can lift, and the
+  sequencer's late-arrival policy (node policy, `kb/shared_coverage.md`) passes over a
+  branch built on a milestone that arrived late. With `D` 0 nothing is shared. The
   score of a non-branch `T` is unchanged.
 
 Roles:
