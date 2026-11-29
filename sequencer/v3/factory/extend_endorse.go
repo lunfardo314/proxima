@@ -104,10 +104,13 @@ func (f *Factory) seedPairs(targetSlot uint32) []*attacher.IncrementalAttacher {
 	return []*attacher.IncrementalAttacher{fromHead, reanchored}
 }
 
-// reanchorPair returns the first valid pair that extends an own output of an earlier slot, the
-// way the chain moves to another lineage (the re-anchor of kb/sequencer_search.md). Extending an
-// own milestone of the target slot again would fork the own chain within the slot.
+// reanchorPair returns the first valid pair that extends an own output the chain may re-anchor on
+// (reanchorable), the way the chain moves to another lineage (the re-anchor of kb/sequencer_search.md).
 func (f *Factory) reanchorPair(targetSlot uint32, endorseCandidates []*vertex.WrappedTx, memDAGExtend []vertex.WrappedOutput, syntheticTs base.LedgerTime) *attacher.IncrementalAttacher {
+	var head *vertex.WrappedTx
+	if len(memDAGExtend) > 0 {
+		head = memDAGExtend[len(memDAGExtend)-1].VID
+	}
 	// Phase 1b: re-anchor via the candidate's past cone. A newer own milestone than the one
 	// committed in the candidate's branch is often already in the candidate's past cone (a peer
 	// endorsed it), and extending the committed output would double-spend against it. The newest
@@ -119,7 +122,7 @@ func (f *Factory) reanchorPair(targetSlot uint32, endorseCandidates []*vertex.Wr
 			return nil
 		default:
 		}
-		if extend, ok := newestOwnInPastCone(memDAGExtend, endorse); ok && extend.Timestamp().Slot < targetSlot {
+		if extend, ok := newestOwnInPastCone(memDAGExtend, endorse); ok && reanchorable(extend, head, targetSlot) {
 			if ret := f.chooseBestExtendForEndorsement(endorse, []vertex.WrappedOutput{extend}, syntheticTs); ret != nil {
 				return ret
 			}
@@ -135,7 +138,7 @@ func (f *Factory) reanchorPair(targetSlot uint32, endorseCandidates []*vertex.Wr
 		default:
 		}
 		extend, ok := f.committedOwnOutput(bc.endorse)
-		if !ok || extend.Timestamp().Slot >= targetSlot {
+		if !ok || !reanchorable(extend, head, targetSlot) {
 			continue
 		}
 		f.Tracef(TraceTagChooseFirstPair, "re-anchor: extend committed output %s from branch %s, endorse %s",
@@ -145,6 +148,25 @@ func (f *Factory) reanchorPair(targetSlot uint32, endorseCandidates []*vertex.Wr
 		}
 	}
 	return nil
+}
+
+// reanchorable tells whether a re-anchor may extend an own output: one of an earlier slot, or one of
+// the target slot on another lineage (baseline branch) than the head, the own latest milestone of the
+// slot. The latter is how the chain returns to a lineage it left in the slot, as when its first move
+// went to a lineage that lost: the own branch, when the others picked it, or an earlier own milestone
+// on the winning lineage. Without it the chain finds no pair for the rest of the slot and its capital is
+// missing from every branch of the next. An own milestone on the head's lineage is not taken: the
+// head's own line shares its baseline, and any other one there would fork the chain where the others build.
+func reanchorable(extend vertex.WrappedOutput, head *vertex.WrappedTx, targetSlot uint32) bool {
+	switch slot := extend.Timestamp().Slot; {
+	case slot < targetSlot:
+		return true
+	case slot > targetSlot || head == nil || head.Slot() != targetSlot:
+		return false
+	}
+	extendBaseline, ok1 := extend.VID.BaselineBranch()
+	headBaseline, ok2 := head.BaselineBranch()
+	return ok1 && ok2 && extendBaseline != headBaseline
 }
 
 // newestOwnInPastCone returns the newest of the own milestone outputs (ascending) that the
