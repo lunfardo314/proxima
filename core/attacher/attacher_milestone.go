@@ -110,15 +110,18 @@ func runMilestoneAttacher(
 			retried = true
 			startMilestoneAttacher(vid, env, "_ownbaseline", true, metadata, callback, ctx)
 			return
+		case errors.Is(err, ErrSolidificationDeadline):
+			// A dependency did not arrive in time, which says nothing about the milestone: the node may
+			// have lost its peers for a while. A Bad verdict would pass at once to every milestone built
+			// on it, a wave each new milestone renews; left without one, a dependent that needs it
+			// restarts it. Logged at the pull.
+			a.LogTx(time.Now(), err.Error(), a.vid.ID())
 		default:
 			vid.SetTxStatusBad(err)
 			if vid.IsBranchTransaction() && errors.Is(err, errStemValueMismatch) {
 				env.RememberBadBranch(vid.ID(), err)
 			}
-			if !errors.Is(err, ErrSolidificationDeadline) {
-				// solidification errors with big attachment depth are too verbose
-				env.Log().Warnf(a.logErrorStatusString(err))
-			}
+			env.Log().Warnf(a.logErrorStatusString(err))
 			a.LogTx(time.Now(), err.Error(), a.vid.ID())
 		}
 	} else {

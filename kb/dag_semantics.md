@@ -503,9 +503,9 @@ Base facts and properties:
   state. (General project rule, load-bearing here.)
 - **M7.** Abandonment bounds an attacher's lifetime, not a vertex's chance to
   solidify. A milestone attacher that gives up without a verdict (at the memDAG
-  TTL) leaves its vertex neither Good nor Bad, and nothing else attaches it again.
+  TTL or at a pull deadline) leaves its vertex neither Good nor Bad, and nothing else attaches it again.
   An attacher that finds such a dependency restarts its attachment (reattach when
-  detached, revive in place when not), at most once per dependent, and a restarted
+  detached, revive in place when not), at most once per pull deadline per dependent, and a restarted
   attacher's TTL counts from its own start. Waiting on an abandoned vertex instead
   wedged a catching-up node: every later milestone waited on it in turn, in waves
   that held the attacher cap. While forward sync drives a depth-cap target, the

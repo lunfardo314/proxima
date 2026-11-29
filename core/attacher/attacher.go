@@ -386,10 +386,11 @@ func (a *attacher) attachVertexNonBranch(vid *vertex.WrappedTx) (ok bool) {
 	return
 }
 
-// reviveIfAbandoned restarts the attachment of a milestone dependency whose attacher was abandoned at
-// the memDAG TTL. Nothing else attaches it again: without this, the dependent and every later milestone
+// reviveIfAbandoned restarts the attachment of a milestone dependency whose attacher gave up without a
+// verdict, at the memDAG TTL or at a pull deadline. Nothing else attaches it again: without this, the dependent and every later milestone
 // built on it wait on it until abandoned in turn, and a node catching up never catches up. Restarted at
-// most once per attacher, so a dependency whose attacher gives up again at once is not restarted on every pass.
+// most once per pull deadline per attacher, so a dependency whose attacher gives up again at once is not
+// restarted on every pass.
 func (a *attacher) reviveIfAbandoned(vid *vertex.WrappedTx) {
 	if a.onDetachedVertex == nil || !isAbandonedMilestone(vid) {
 		return
@@ -397,7 +398,8 @@ func (a *attacher) reviveIfAbandoned(vid *vertex.WrappedTx) {
 	if syncModeShedsRevival(vid.ID()) {
 		return
 	}
-	if _, already := a.revived[vid]; already {
+	repeatPullAfter, maxPullAttempts := a.TxPullParameters()
+	if last, already := a.revived[vid]; already && time.Since(last) < time.Duration(maxPullAttempts)*repeatPullAfter {
 		return
 	}
 	tx := vid.GetTransaction()
@@ -405,9 +407,9 @@ func (a *attacher) reviveIfAbandoned(vid *vertex.WrappedTx) {
 		return
 	}
 	if a.revived == nil {
-		a.revived = make(map[*vertex.WrappedTx]struct{})
+		a.revived = make(map[*vertex.WrappedTx]time.Time)
 	}
-	a.revived[vid] = struct{}{}
+	a.revived[vid] = time.Now()
 	a.onDetachedVertex(vid, tx)
 }
 

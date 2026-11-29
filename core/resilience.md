@@ -131,7 +131,11 @@ Three bounds close that:
   back to genesis out of the local txstore. This was the 2026-06-14 lagging-node
   wedge.
 - **Pull patience** (30 attempts, 2 s apart): a dependency that never arrives
-  eventually fails the attacher instead of pinning it forever.
+  eventually ends the attacher instead of pinning it forever. It ends it without
+  a verdict: the milestone stays restartable, and the dependency is pulled again
+  by the next attacher that needs it. A Bad verdict there passed to every
+  milestone built on it and wedged a node that lost its peers for a few minutes
+  until it was restarted (2026-11-29).
 
 The depth cap is deliberately a **pure constant** given the configuration. The
 attacher knows nothing about forward sync, the LRB or any frontier — depth is
@@ -590,9 +594,9 @@ safe as those three.
 | Concurrent attachers | Live attacher goroutines, outside forward sync without those of milestones already past the memDAG TTL at start | New sequencer transactions shed at the attach gate; branches may use a small fixed headroom above the cap | `workflow.max_concurrent_attachers`, default `max(20, 10 × GOMAXPROCS)` | config |
 | Catch-up passes | Passes of reattach and revive milestone attachers running at once. A late or resumed milestone can start thousands of them, re-validating history the node already holds | The pass waits for a token, without polling; nothing is dropped or shortened. Only a running pass holds a token, so an attacher waiting for a dependency never blocks it. Between pokes a catch-up attacher polls every 100 ms instead of 10 ms | `max(2, GOMAXPROCS)`; queued: `catchup_wait` | const |
 | Recursive pull depth | Branches walked backwards | Stop descending; register the branch as a forward-sync target | 50 with forward sync, 500 without | const |
-| Pull patience | Pull attempts per dependency | `ErrSolidificationDeadline` | 30 attempts × 2 s | config |
+| Pull patience | Pull attempts per dependency | `ErrSolidificationDeadline`; no verdict, the milestone stays restartable | 30 attempts × 2 s | config |
 | Build deadline | Wall clock inside one proposal build | Build aborts and returns what it has | proposal build budget | const |
-| Vertex TTL self-abort | Age of the attacher's own vertex, or of the attacher if it started later | Attacher aborts before the memDAG force-detaches its vertex; the vertex stays neither Good nor Bad, and the next attacher that needs it restarts its attachment, at most once per dependent | 24 slots | const |
+| Vertex TTL self-abort | Age of the attacher's own vertex, or of the attacher if it started later | Attacher aborts before the memDAG force-detaches its vertex; the vertex stays neither Good nor Bad, and the next attacher that needs it restarts its attachment, at most once per pull deadline per dependent | 24 slots | const |
 | Baseline direction | A milestone gives a direction to its baseline: explicit baseline, same-slot sequencer predecessor, branch predecessor or endorsement; chain predecessor is an input, not a chain origin. Checked before full validation | Bad | — | const |
 | Conflict detection | Double spend anywhere in the past cone | Bad | — | ledger |
 | Stage-3 validation | All UTXO constraints, full context | Bad | — | ledger |

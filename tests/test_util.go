@@ -75,6 +75,17 @@ type workflowDummyEnvironment struct {
 	lrbFromStore atomic.Bool
 	// answerPull, when set, answers a pull as a peer would; without it a pull goes unanswered
 	answerPull func(txid base.TransactionID)
+	// pullRepeat and pullAttempts, when set, replace the node's pull parameters, so a test reaches
+	// the pull deadline in a second instead of a minute
+	pullRepeat   time.Duration
+	pullAttempts int
+}
+
+func (w *workflowDummyEnvironment) TxPullParameters() (time.Duration, int) {
+	if w.pullAttempts > 0 {
+		return w.pullRepeat, w.pullAttempts
+	}
+	return w.Global.TxPullParameters()
 }
 
 func (w *workflowDummyEnvironment) StateStore() global.Store {

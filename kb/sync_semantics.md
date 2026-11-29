@@ -178,12 +178,20 @@ must not be conflated:
   waited a while.
 - An **individual pull of a specific transaction does have a deadline.** When the
   attacher pulls a missing dependency and it does not arrive after repeated
-  attempts, that pull fails and the attachment goes BAD. This is what bounds a
+  attempts, that pull fails and the attacher gives up **without a verdict**, as at
+  abandonment (`dag_semantics.md` M7); the dependency's pull count starts again
+  for the next attacher that needs it. A missing dependency says nothing about the
+  milestone, since the node may have lost its peers: a BAD verdict there passed at
+  once to every milestone built on it, a wave each new milestone renewed, and held
+  a node that lost its network for a few minutes until it was restarted
+  (2026-11-29). This is what bounds a
   *solidification attack* (a validly-signed tip whose dependency simply does not
   exist): the attack is **not** stopped by the budget cap — such a tip's past
   cone is tiny — but by (a) the upstream signature + per-holder rate limits that
-  bound how many such tips can be injected, and (b) the pull deadline that reaps
-  each dangling dependency.
+  bound how many such tips can be injected, and (b) the pull deadline that ends
+  each attacher's pulls of a dangling dependency. Such a tip is restarted only on
+  demand, at most once per pull deadline per dependent, within the dependent's
+  memDAG TTL.
 
 The depth cap (§2.1) sits between these two. A dependency **within** the cap **is**
 pulled (or taken from the local txstore/cache) and is subject to the pull deadline.

@@ -92,6 +92,9 @@ func (a *attacher) pullIfNeededUnwrapped(virtualTx *vertex.VirtualTransaction, d
 				deptVID.IDShortString(), depth, util.Ref(deptVID.ID()).StringHex(), a.Name())
 			a.setError(fmt.Errorf("%w(%d x %v): can't solidify %s",
 				ErrSolidificationDeadline, maxPullAttempts, repeatPullAfter, deptVID.IDShortString()))
+			// The patience bounds this attacher, not the dependency: an attacher that needs it later,
+			// once the peers are back, pulls it again instead of giving up without a single pull.
+			virtualTx.SetPullNeeded()
 			return false
 		}
 		if virtualTx.PullNeeded(isDepthCapped) {
