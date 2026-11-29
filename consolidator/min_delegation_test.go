@@ -52,7 +52,7 @@ func TestMinDelegationAmount(t *testing.T) {
 	par := txbuildercore.DelegationInitOutputParams{
 		Target: base.RandomChainID(), RequiredInflationCut: 600, StartSlot: slot,
 	}
-	floor, err := minInflatableAmount(c, consts, slot)
+	floor, err := MinInflatableAmount(c, consts, slot)
 	require.NoError(t, err)
 
 	// an amount above the inflatable floor but under the deposit is refused

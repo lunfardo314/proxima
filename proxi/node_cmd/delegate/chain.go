@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/lunfardo314/proxima/consolidator"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
@@ -163,6 +164,8 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	// Compose the new delegation chain transition output.
 	newAmount := oIn.Output.TokenBalance() + inflation + addAmount
 	if addAmount == 0 {
+		glb.Assertf(newAmount > feeAmount, "chain %s holds %s, not enough to pay the tag-along fee %s: add tokens with --add",
+			chainID.String(), util.Prox(newAmount), util.Prox(feeAmount))
 		newAmount -= feeAmount
 	}
 	delegateLockBin, err := lib.NewDelegateLockBytecode(effCut)
@@ -202,7 +205,17 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	glb.Assertf(ob.NumConstraints() == 5 || glb.GetLedgerConstantsAt(glb.GetLedgerTimeNow().Slot).MinSequencerCoverage == 0,
 		"chain %s carries %d other elements (a foundry, for example): from library upgrade 7 it cannot be delegated",
 		chainID.String(), ob.NumConstraints()-5)
-	succIdx := txb.ProduceOutput(ob.Output().Bytes())
+	// the successor must hold its own storage deposit and the inflatable floor,
+	// which the node checks only after submission
+	succOut := ob.Output()
+	deposit, err := client.MinStorageDeposit(succOut)
+	glb.AssertNoError(err)
+	floor, err := consolidator.MinInflatableAmount(client, consts, ts.Slot)
+	glb.AssertNoError(err)
+	minimumAmount := max(deposit, floor)
+	glb.Assertf(newAmount >= minimumAmount, "the delegation would hold %s, under its minimum %s (the minimum inflatable amount or the storage deposit of the delegation output, whichever is larger): add tokens with --add",
+		util.Prox(newAmount), glb.ProxAndMotes(minimumAmount))
+	succIdx := txb.ProduceOutput(succOut.Bytes())
 	glb.Assertf(succIdx == 0, "succIdx==0")
 
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)

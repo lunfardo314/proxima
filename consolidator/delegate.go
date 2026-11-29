@@ -547,7 +547,7 @@ func (k *Consolidator) retargetDelegation(d *ownDelegation, dels []*ownDelegatio
 		return nil
 	}
 	minAmt, err := retry(k.verbosef, "eval minimum inflatable", 3, func() (uint64, error) {
-		return minInflatableAmount(k.c, k.consts, k.nowSlot())
+		return MinInflatableAmount(k.c, k.consts, k.nowSlot())
 	})
 	if err != nil {
 		k.logf("re-delegation of %s deferred: %v", d.view.ChainID.StringShort(), err)
@@ -872,10 +872,10 @@ func (k *Consolidator) produceTagAlongAndKept(txb *txbuildercore.TxBuilder, kept
 	return k.produceKept(txb, kept)
 }
 
-// minInflatableAmount is the "minimum inflatable" floor of a delegation at the
+// MinInflatableAmount is the "minimum inflatable" floor of a delegation at the
 // slot, projected over a wide slot horizon. Computed node-side via /eval so the
 // wallet stays singleton-free.
-func minInflatableAmount(c *client.APIClient, consts *txbuildercore.Constants, slot uint32) (uint64, error) {
+func MinInflatableAmount(c *client.APIClient, consts *txbuildercore.Constants, slot uint32) (uint64, error) {
 	inflMin, err := c.EvalU64(0, fmt.Sprintf("chainInflationMultiStep(u64/%d, u64/%d, u64/%d)",
 		consts.MinimumInflatableAmount0, 0, slot+10000))
 	if err != nil {
@@ -891,7 +891,7 @@ func minInflatableAmount(c *client.APIClient, consts *txbuildercore.Constants, s
 // amount, so it is taken again at the minimum when that is above par.Amount.
 // Shared by `proxi node delegate amount` and the consolidator.
 func MinDelegationAmount(c *client.APIClient, lib *txbuildercore.Library[any], consts *txbuildercore.Constants, par txbuildercore.DelegationInitOutputParams) (uint64, error) {
-	ret, err := minInflatableAmount(c, consts, par.StartSlot)
+	ret, err := MinInflatableAmount(c, consts, par.StartSlot)
 	if err != nil {
 		return 0, err
 	}
