@@ -198,9 +198,10 @@ func (p *ProximaNode) readInHealthRelief() {
 	if err := global.SetHealthRelief(fromSlot, toSlot, fraction); err != nil {
 		p.Log().Fatalf("%v", err)
 	}
-	p.Log().Warnf("HEALTH RELIEF configured: slots [%d, %d], healthy-branch fraction %s instead of %s. "+
+	// The ledger's own fraction is not logged: the ledger is not initialised yet.
+	p.Log().Warnf("HEALTH RELIEF configured: slots [%d, %d], healthy-branch fraction %s. "+
 		"Every node on the network must run the same window and the same fraction",
-		fromSlot, toSlot, fraction.String(), global.FractionHealthyBranch().String())
+		fromSlot, toSlot, fraction.String())
 }
 
 // Start starts the node
