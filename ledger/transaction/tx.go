@@ -728,7 +728,7 @@ func CostsAsDepositExempt(lock ledger.Lock) bool {
 // DepositExemptOutputCostFromSlot is the first slot whose transactions are charged
 // DepositExemptOutputCost. The attachment budget decides whether a milestone is valid, so every node
 // must switch at the same slot.
-var DepositExemptOutputCostFromSlot uint32 = 373000
+var DepositExemptOutputCostFromSlot uint32 = 372000
 
 // AttachmentCost is what the transaction adds to the attachment budget of a milestone whose past cone
 // brings it into the state. Requires the partial context to have been validated.

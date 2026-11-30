@@ -995,7 +995,7 @@ func (a *attacher) coverageDeltaAdjustment() uint64 {
 // with most of the active capital adds nothing, so withheld or private content cannot win a branch.
 // A constant of the node release, every node switching at the same slot; a variable only so that
 // tests and rehearsals can set it.
-var SharedScoreActivationSlot uint32 = 373000
+var SharedScoreActivationSlot uint32 = 372000
 
 // BonusTermActivationSlot is the slot from which a baseline branch of library upgrade 7 contributes
 // the tie-break term to the score instead of its bonus: 0, together with the upgrade, unless set to

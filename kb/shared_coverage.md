@@ -1,6 +1,6 @@
 # Shared coverage: no gain from withholding
 
-> **SPEC — built 2026-11-28/29 on `feat/shared-coverage`, release v1.8.2, activation slot 373000 (Tuesday 2026-12-01 11:30:59 UTC). Node release only: no ledger change, no EasyFL symbol.** From the activation slot a branch's score counts its delta only over its shared part: the content that chains holding, together, more than half of what the previous branch consolidated took in. Binding definitions in `kb/dag_semantics.md` §1.7 (shared part of a branch's delta) and D9 (consensus reads no aggregate of the ledger state), both approved by the user (2026-11-28, revised 2026-11-29).
+> **SPEC — built 2026-11-28/29 on `feat/shared-coverage`, release v1.8.2, activation slot 372000 (Tuesday 2026-12-01 08:40:19 UTC). Node release only: no ledger change, no EasyFL symbol.** From the activation slot a branch's score counts its delta only over its shared part: the content that chains holding, together, more than half of what the previous branch consolidated took in. Binding definitions in `kb/dag_semantics.md` §1.7 (shared part of a branch's delta) and D9 (consensus reads no aggregate of the ledger state), both approved by the user (2026-11-28, revised 2026-11-29).
 
 ## Summary
 
@@ -133,7 +133,7 @@ The late-arrival policy, once per first move: one walk per candidate branch over
 
 ## 6. Activation and release
 
-- **Node release v1.8.2, activation slot 373000** (Tuesday 2026-12-01 11:30:59 UTC): before it the score is computed as before; from it, as in 2.1. Every node of the release switches at the slot together (`attacher.SharedScoreActivationSlot`).
+- **Node release v1.8.2, activation slot 372000** (Tuesday 2026-12-01 08:40:19 UTC): before it the score is computed as before; from it, as in 2.1. Every node of the release switches at the slot together (`attacher.SharedScoreActivationSlot`).
 - **After library upgrade 8** (slot 357000), so that two changes do not stack.
 - **Adoption.** The guarantee needs H1. Unlike a library upgrade, nothing forces a node to upgrade; library upgrade 9 later makes it hold by construction.
 - **A mixed network.** A sequencer on an older release still ranks a branch with private content first at its first move. With most of the capital building on another sibling it switches during the slot, or the next slot settles it, since D8 favours the lineage that consolidated the slot. Expect more split slots until outside operators upgrade.
