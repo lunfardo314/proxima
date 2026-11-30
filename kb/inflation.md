@@ -43,6 +43,8 @@ Chain inflation rate starts at ~10.16% APR and slowly decreases over time as the
 relative to $M_0$. The decline is gradual: ~9.2% at year 1, ~8.5% at year 2, ~7.7% at year 3.
 
 ### Branch Inflation Bonus
+
+> **Additive, a hard constraint from library upgrade 9** (`kb/dag_semantics.md` D10): the bonus is paid on the branch's sequencer output **in addition to** that output's one slot of chain inflation, never instead of it. Until upgrade 9 the ledger paid it instead (`_expectedInflationAmount`), against the two-component model of this document.
 The bonus minted by a branch on its sequencer output. Its upper bound
 (`branchInflationBonusBase`) is a **flat constant from genesis**:
 `constBranchInflationBonusBaseTail = 5,000,000` per slot. There is no bootstrap period.

@@ -225,6 +225,19 @@ These follow from §1.1–§1.5 and bind every core change:
   transaction carries. The state can grow without bound; what consensus reads stays
   bounded by the cone. Add-ons outside the consensus path (the sequencer's delegation
   pool, wallets, node monitoring, the API) are not bound by it. Added 2026-11-29.
+- **D10 — Inflation is earned per transit; the branch bonus is only ever added.**
+  Every chain output that transits into a new slot is entitled to exactly one slot of
+  chain inflation on its predecessor's inflatable amount (the token balance; for a
+  sequencer chain, the balance plus its frozen coverage), whatever the number of slots
+  crossed. A same-slot transition and a chain origin earn none; the mine chain mints
+  by its own rule. The branch inflation bonus is paid only on the sequencer output of
+  a branch transaction, and always in addition to that output's chain inflation, never
+  instead of it: that output carries exactly its one slot of chain inflation plus the
+  bonus, so winning a branch never costs the winner anything. No other output of a
+  branch carries the bonus. The stem's slot inflation is the sum of both components.
+  In force from library upgrade 9 (`kb/library_upgrade9.md`); before it the ledger
+  paid the bonus instead of the branch output's chain inflation, a defect against the
+  model of `kb/inflation.md`. Added 2026-11-30.
 
 ### 1.7 Adjusted coverage: the sequencers' decision score
 
