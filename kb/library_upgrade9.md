@@ -50,18 +50,43 @@ The sequencer output of a branch carries **exactly** one slot of chain inflation
 
 ### 3.3 Capital fields (ledger)
 
-Every sequencer output records, in elements 1-3 of its extension tuple (`seqExtensionConstraintIndex`, 6), from its chain predecessor P:
+**What they are for.** The lottery (3.5) gives each branch a chance that depends on how much capital its sequencer has. That capital value must be:
 
-| produced sequencer output | e1 (8 bytes): capital on entering this slot | e2 (8 bytes): capital on entering the chain's previous slot of activity | f (1 byte): entered this slot by its own branch |
+- **checked by the ledger**, so that a sequencer cannot claim more than it has;
+- **fixed before the draw is known**, so that nobody can add capital to a chain after seeing that the chain drew well (4.4 explains this);
+- **readable from the branch transaction itself**, without searching the ledger state (invariant D9).
+
+For this, every sequencer output carries three small fields. The sequencer writes them and the ledger checks them. Together they record how much capital the chain had at the two most recent moments it entered a new slot, and whether it won.
+
+**The three fields.** They are elements 1, 2 and 3 of the sequencer output's extension tuple (the tuple at `seqExtensionConstraintIndex`, 6):
+
+- **e1 (8 bytes): the capital the chain had when it entered the current slot.** "Capital" here is the inflatable amount of the output it came from: its own balance plus its frozen coverage at epoch 0, the same amount chain inflation is computed on (`_predecessorInflatableAmount`).
+- **e2 (8 bytes): the same value one step earlier,** from the last slot before the current one in which the chain was active. It is the previous slot's e1, carried forward.
+- **f (1 byte): 1 if the chain entered the current slot through its own branch,** which means that this sequencer won the previous slot; otherwise 0.
+
+**How they are filled in.** Let P be the output a sequencer output consumes from its own chain (its chain predecessor):
+
+| the new sequencer output is | e1 | e2 | f |
 |---|---|---|---|
-| chain origin | 0 | 0 | 0 |
-| branch, P of an earlier slot | inflatable amount of P | P.e1 | 1 |
-| non-branch, P of an earlier slot | inflatable amount of P | P.e1 | 0 |
-| non-branch, P of the same slot | P.e1 | P.e2 | P.f |
+| the first output of a new chain | 0 | 0 | 0 |
+| the first in a new slot, and a branch | the capital of P | P.e1 | 1 |
+| the first in a new slot, and an ordinary milestone | the capital of P | P.e1 | 0 |
+| a later milestone in the same slot | copied from P | copied from P | copied from P |
 
-The inflatable amount is `_predecessorInflatableAmount`: balance plus frozen coverage at epoch 0. A branch's **capital** is x = min(P.e1, P.e2) when P.f = 0, and 0 when P.f = 1. Element 0, the old bid commitment, stays in the layout unused.
+So the values are set once, when the chain moves into a new slot, and then copied unchanged through the rest of that slot.
 
-**Sit-out.** The sequencer whose branch won slot s−1 has lottery weight 0 in slot s: it cannot win slot s by the draw, and competes normally again from slot s+1. The parent's VRF output seeds every draw of slot s, so the sequencer that set it cannot use it. Only one sequencer sits out in a slot, and the gate (3.1) does not depend on it: the previous winner is eligible with the same chance as anyone.
+**How the lottery reads them.** A branch extends one milestone of its own chain, its chain predecessor P (rule R2, 3.4). The branch's capital for the lottery is:
+
+- **min(P.e1, P.e2)** when P.f = 0: the smaller of the chain's capital at its last two entries into a slot;
+- **0** when P.f = 1: the chain won the previous slot and sits out this one (see below).
+
+Taking the smaller value means that capital moved into the chain recently does not count yet, while capital moved out lowers the weight as soon as the chain enters its next slot. A chain therefore cannot raise its weight once the draw is known.
+
+**Example.** A chain enters slot 100 with 1.0M PROX, so its outputs in slot 100 carry e1 = 1.0M. During slot 100 it receives a new delegation of 0.5M. It enters slot 101 with 1.5M, so its outputs in slot 101 carry e1 = 1.5M and e2 = 1.0M. Its branch at the start of slot 102 extends one of those outputs and has capital min(1.5M, 1.0M) = 1.0M. The new delegation counts from the branch after that.
+
+**Size and layout.** The three fields add 17 bytes to each sequencer output. Element 0 of the tuple, the bid commitment of upgrade 7, stays in place and is no longer used.
+
+**Sit-out.** The sequencer whose branch won slot s−1 has lottery weight 0 in slot s: it cannot win slot s by the draw, and it competes normally again from slot s+1. The reason is that the random input for every draw of slot s comes from that winning branch, so the sequencer that produced it must not benefit from it. Only one sequencer sits out in a slot. The eligibility gate (3.1) does not depend on it: the previous winner is eligible with the same chance as anyone else.
 
 ### 3.4 Capital enters early (ledger)
 
@@ -77,10 +102,10 @@ The inflatable amount is `_predecessorInflatableAmount`: balance plus frozen cov
     g(x) = (1 − κ)·x + κ·C2         x ≥ C2
 
     u = (U + 1) / 2^64,  U = bytes 0-7, big-endian, of the branch's VRF output
-    E = −log2(u)                                  Q32.32 fixed point
+    E = −log2(u)                                  in Q32.32 fixed point (Annex A)
     T = σ · g / (g + E · C1)                      σ = constBranchTieBreakSigma = 10 PROX
 
-T replaces upgrade 7's σ·u − B as the branch's tie-break term in the score. A larger T is a smaller E/g. Equal T: compare E_a·g_b with E_b·g_a in 128 bits, then the **smaller E**, then the transaction ID. T = 0 for g = 0. Several eligible branches of weight 0 (the previous winner, a chain whose capital fields are not recorded yet, a chain with capital 0) all have T = 0; among them the smaller E decides, a uniform draw nobody can choose. The transaction ID comes last only because an issuer can grind it by varying the content.
+Every value is computed in integers, exactly as Annex A specifies, so that every node ranks branches identically. T replaces upgrade 7's σ·u − B as the branch's tie-break term in the score. A larger T is a smaller E/g. Equal T: compare E_a·g_b with E_b·g_a in 128 bits, then the **smaller E**, then the transaction ID. T = 0 for g = 0. Several eligible branches of weight 0 (the previous winner, a chain whose capital fields are not recorded yet, a chain with capital 0) all have T = 0; among them the smaller E decides, a uniform draw nobody can choose. The transaction ID comes last only because an issuer can grind it by varying the content.
 
 ### 3.6 Pruning across gaps (consensus)
 
@@ -100,9 +125,26 @@ A branch commit prunes the spent transaction records of every horizon slot from 
 
 ### 3.8 Wallet, consolidator and rating
 
-- **Delegation rating** (`kb/sequencer_rating.md`): a **range-fit** criterion, the marginal efficiency (g(x + d) − g(x)) / d of the planned delegation d at the target's capital x, descending, weight 2, replaces the frozen-to-balance ratio. The share left to delegators goes from weight 6 to 7, so the price still weighs as much as all the others together. The tag-along rating is unchanged.
+- **Delegation rating** (`kb/sequencer_rating.md`), simplified to three criteria, ranked and summed with weights as today (a rank sum, the smaller the better):
+
+  | Criterion | Better | Weight |
+  |---|---|---|
+  | **cut**: the share of the delegation's chain inflation the sequencer keeps (`InflationProfitMarginPromille`) | smaller | 2 |
+  | **uptime**: N / 360, N the number of the last 360 slots in which the sequencer had an ordinary milestone (not a branch) in the agreed history | larger | 1 |
+  | **range fit**: the marginal efficiency (g(x + d) − g(x)) / d of the planned delegation d at the target's capital x (3.5) | larger | 1 |
+
+  - **A cut of 0 is excluded:** a sequencer keeping nothing is not a candidate, so that the rating does not encourage running at a loss.
+  - **The cut weighs as much as the other two together,** the rating's existing principle: price first.
+  - **Uptime is counted by the node** from the agreed history: slot t counts when the state committed by the next branch on the latest reliable branch's lineage holds the sequencer's output produced by an ordinary milestone of slot t (one point lookup per branch and sequencer, `Branches.GetChainOutputFromBranch`). Milestones that were orphaned do not count; a lazy sequencer's entry milestone does. A slot without any branch counts as missing for every sequencer alike, so it does not change the ranking. The value is served with the sequencer list (`get_sequencers`); the wallet only reads it.
+  - **Removed:** balance, the frozen-to-balance ratio, the transit count and the transit rate.
+  - **The tag-along rating** is unchanged.
 - **Placement** (consolidator, `proxi node delegate`, miner rewards, all through `SelectDelegationTarget`): no delegation that takes its target above C2 unless no other target is active; delegations with a target above C2 are re-delegated one at a time at the end of their freeze window, never breaking a freeze.
 - **Sequencer:** capping its own size uses the existing `max_frozen` setting (about C2 minus its own balance). `proxi node seq info` shows the capital against the range, the marginal efficiency, eligibility for the next two slots and the lazy status; `proxi node seq set-params --bonus` is ignored.
+- **Node monitor** (`api/monitor`, the sequencer table):
+  - **added:** total sequencing capital (own balance plus frozen coverage, the capital of 3.3), the share of it that is delegated (frozen coverage / capital, in %), and uptime in % (the rating's N / 360);
+  - **removed:** balance, bonus asked (meaningless once the bonus is fixed) and the number of delegations;
+  - **kept:** name, chain ID, P% (the draw probability as a random delegation target), coverage delta, last active;
+  - **sorting:** by capital, largest first (the default), or by the delegation rating.
 
 ## 4. Rationale and analysis
 
@@ -217,9 +259,11 @@ The constants C1/C2 (k = 110), κ and the lottery live in Go release constants, 
 
 ### 5.2 Node and sequencer
 
-- **Lottery term:** replaces σ·u − B in `ledger.TieBreakScoreTerm`, `ledger.TieBreakKey`, `attacher.scoreBonusAdjustment` and the exact tie-break of `core/vertex/cmp.go`, from slot X; the bonus is taken out of the score whether consumed or not (`TieBreakOffset` to settle). 128-bit integer arithmetic; log2 in Q32.32 (integer part by leading zeros, 32 fraction bits by repeated squaring), with cross-platform test vectors.
+- **Lottery term:** replaces σ·u − B in `ledger.TieBreakScoreTerm`, `ledger.TieBreakKey`, `attacher.scoreBonusAdjustment` and the exact tie-break of `core/vertex/cmp.go`, from slot X; the bonus is taken out of the score whether consumed or not (`TieBreakOffset` to settle). The curve g, the draw E and the term T are computed exactly as Annex A specifies, in integers (128-bit intermediate products, log2 in Q32.32); the annex's test vectors are unit tests.
 - **D9:** every value read is carried by a transaction (the capital fields on the consumed chain predecessor, the supply on the parent's stem, the branch's own VRF proof); nothing is summed over the state.
 - **Pruning across gaps:** `core/core_modules/branches/branches.go`, the txID pruning.
+- **Uptime for the rating** (3.8): computed in the API from the last 360 branches of the latest reliable branch's lineage, a point lookup per branch and sequencer; served in `get_sequencers`. The rating itself (`ledger/txbuildercore/seq_rating.go`) drops balance, the frozen-to-balance ratio and the two transit criteria, and excludes a cut of 0.
+- **Monitor** (3.8): `api/monitor/monitor.go` (the sequencer rows: capital, delegated share and uptime instead of balance, asked bonus and the delegation count) and `monitor.html` (the columns and the two sort orders).
 - **Sequencer `v3`,** every change switched on at slot X (no new sequencer version): the gate in the branch proposer; recovery after an empty slot (relaxing `OUT_OF_REACH` in `sequencer/v3/task/proposer_base.go`); lazy mode replacing `noBranchMode`'s healthy-and-referenced stop and `rollSlotWithoutBranch`; flagged milestones ranked first in `sequencer/v3/factory`; R1/R2 respected by the branch builder and the zone proposers (check the bootstrap and restart paths against the exemption); the synced test tolerating one empty slot.
 - **Sequencer data** (the lazy flag among it) is parsed once when first read and cached in the vertex.
 - **Capital fields** are written on every sequencer output from the release on (valid before X), so the first branches after X find them.
@@ -231,7 +275,7 @@ One release lists the upgrade at slot X: the gate, the bonus, the capital fields
 ### 5.4 Tests and rehearsal
 
 - **Ledger:** the gate at its boundary; the bonus exact (one mote more or less refused); D10 (chain inflation plus the bonus accepted; the bonus alone, chain inflation alone, or 0 plus the bonus refused; a non-branch transition with exact inflation or 0 accepted); R1 and R2 including the bootstrap exemption; the capital fields in every row of 3.3; all before and after X; a genesis that folds the upgrade.
-- **Node:** the curve, log2 and T with test vectors; several weight-0 eligible branches ordered by the smaller E, not by transaction ID; an eligible previous winner's fallback branch winning only as the sole eligible branch; exact shares and the splitting table as statistical tests; an empty slot recovered in the next slot, with non-zero weights and pruning of the skipped slot; lazy sequencers (entry and vote only; reverting on a request and on an entry left out; eligible sequencers preferring flagged entries; shared coverage still holding the slot's content with most sequencers lazy; `sequencer.never_lazy` set to `true`); `produce_branches` without effect.
+- **Node:** the curve, log2 and T against the test vectors of Annex A; the uptime count (a sequencer with orphaned milestones, with a lazy entry, across a slot without a branch); several weight-0 eligible branches ordered by the smaller E, not by transaction ID; an eligible previous winner's fallback branch winning only as the sole eligible branch; exact shares and the splitting table as statistical tests; an empty slot recovered in the next slot, with non-zero weights and pruning of the skipped slot; lazy sequencers (entry and vote only; reverting on a request and on an entry left out; eligible sequencers preferring flagged entries; shared coverage still holding the slot's content with most sequencers lazy; `sequencer.never_lazy` set to `true`); `produce_branches` without effect.
 - **Rehearsal:** a local network with an attacking group (several chains, under half of the capital) hiding content, duplicating branches and trying the variants R1 and R2 refuse; old and new builds across X; rolling restarts; forced empty slots (a test build with C small).
 
 ## Parameters
@@ -251,3 +295,89 @@ One release lists the upgrade at slot X: the gate, the bonus, the capital fields
 - S. Popov, *A Probabilistic Analysis of the Nxt Forging Algorithm*, Ledger 1 (2016) 69-83, doi [10.5195/ledger.2016.46](https://doi.org/10.5195/ledger.2016.46).
 - RFC 9381, Verifiable Random Functions.
 - `kb/dag_semantics.md` (D9, D10, §1.7), `kb/shared_coverage.md`, `kb/inflation.md`, `kb/sequencer_rating.md`, `kb/library_upgrade7.md`.
+
+## Annex A: the lottery in integer arithmetic
+
+Every node must rank branches identically, so the lottery term is computed with integers only, never with floating point, whose rounding can differ between machines. This annex fixes every step; any implementation that follows it gives the same bits. Amounts are in motes (1 PROX = 1,000,000 motes).
+
+### A.1 Q32.32
+
+A Q32.32 number is an unsigned 64-bit integer read as a fraction with 32 bits after the binary point: its value is the integer divided by 2^32. The upper 32 bits hold the whole part, the lower 32 bits the fraction. Examples: 1.0 is 4,294,967,296 (2^32), 1.5 is 6,442,450,944, 0.25 is 1,073,741,824. The draw E is always between 0 and 64, so it fits with room to spare.
+
+### A.2 The draw E
+
+Input: U, the first 8 bytes of the branch's VRF output read as a big-endian unsigned 64-bit integer. The draw is u = (U + 1) / 2^64, in (0, 1], and E = −log2(u) = 64 − log2(U + 1). Computed as E_q, E in Q32.32:
+
+1. If U = 2^64 − 1, then E_q = 0. Stop.
+2. V = U + 1, between 1 and 2^64 − 1.
+3. **Whole part:** k = (bit length of V) − 1, so that 2^k ≤ V < 2^(k+1); k is between 0 and 63.
+4. **Mantissa:** M = V shifted left by 63 − k. M is between 2^63 and 2^64 − 1 and stands for m = M / 2^63, a number between 1 and 2.
+5. **Fraction bits,** 32 rounds, each producing one bit from the most significant:
+   - S = (M × M) shifted right by 63 (a 128-bit product; the shift truncates);
+   - if S ≥ 2^64, the bit is 1 and M = S shifted right by 1 (truncating); otherwise the bit is 0 and M = S.
+6. L_q = (k shifted left by 32) OR (the 32 fraction bits): log2(V) in Q32.32, rounded down.
+7. E_q = (64 shifted left by 32) − L_q.
+
+**Precision.** Because L_q is rounded down, E_q is never below the exact value and exceeds it by at most a few units of 2^−32 (at most 2 in the vectors below). Exactness does not matter for fairness at this level; identical results on every node do, and the steps above are deterministic.
+
+### A.3 The curve g
+
+With C1 = ⌊S / 110⌋, S the supply on the parent's stem in motes, C2 = 2 × C1, and x the branch's capital in motes (3.3):
+
+- x ≤ C1: g = ⌊(x × C1 + x × x) / (2 × C1)⌋
+- C1 < x ≤ C2: g = x
+- x > C2: g = ⌊(x + C2) / 2⌋
+
+The products need 128 bits. These are the formulas of 3.5 with κ = 1/2, written so that every division is the last step.
+
+### A.4 The term T and its ties
+
+- T = ⌊σ × g × 2^32 / (g × 2^32 + E_q × C1)⌋, with σ = 10,000,000 motes; T = 0 when g = 0. Products in 128 bits.
+- Between two branches a and b with equal T, a ranks first when E_a × g_b < E_b × g_a (128-bit products; this means a has the smaller E/g); if the two products are equal, the branch with the smaller E_q ranks first; if those are equal too, the branch with the smaller transaction ID.
+
+### A.5 Test vectors
+
+**The draw E** (the last column is the floating-point value, for orientation only):
+
+| U (hex) | E_q | E_q / 2^32 | −log2((U+1)/2^64), float |
+|---|---|---|---|
+| 0x0000000000000000 | 274877906944 | 64.0000000000 | 64.0000000000 |
+| 0x0000000000000001 | 270582939648 | 63.0000000000 | 63.0000000000 |
+| 0x0000000000000002 | 268070544839 | 62.4150374995 | 62.4150374993 |
+| 0x0000000000000003 | 266287972352 | 62.0000000000 | 62.0000000000 |
+| 0x00000000FFFFFFFF | 137438953472 | 32.0000000000 | 32.0000000000 |
+| 0x0000000100000000 | 137438953471 | 31.9999999998 | 31.9999999997 |
+| 0x5555555555555555 | 6807362106 | 1.5849625007 | 1.5849625007 |
+| 0x7FFFFFFFFFFFFFFF | 4294967296 | 1.0000000000 | 1.0000000000 |
+| 0x8000000000000000 | 4294967296 | 1.0000000000 | 1.0000000000 |
+| 0xAB54A98CEB1F0AD2 | 2488332353 | 0.5793600234 | 0.5793600232 |
+| 0xBFFFFFFFFFFFFFFF | 1782572487 | 0.4150374995 | 0.4150374993 |
+| 0xFFFFFFFF00000000 | 2 | 0.0000000005 | 0.0000000003 |
+| 0xFFFFFFFFFFFFFFFE | 1 | 0.0000000002 | 0.0000000000 |
+| 0xFFFFFFFFFFFFFFFF | 0 | 0.0000000000 | 0.0000000000 |
+
+**The curve g,** with S = 99,484,886 PROX, so C1 = 904,408,054,545 motes:
+
+| x (motes) | x / C1 | g (motes) |
+|---|---|---|
+| 0 | 0 | 0 |
+| 1000000 | 0.0000011 | 500000 |
+| 452204027272 | 0.5 | 339153020453 |
+| 904408054545 | 1 | 904408054545 |
+| 904408054546 | 1 | 904408054546 |
+| 1808816109090 | 2 | 1808816109090 |
+| 1808816109091 | 2 | 1808816109090 |
+| 3617632218180 | 4 | 2713224163635 |
+| 1000000000000000 | 1105.7 | 500904408054545 |
+
+**The term T,** with σ = 10,000,000 motes and the same C1:
+
+| g (motes) | U (hex) | E_q | T (motes) |
+|---|---|---|---|
+| 904408054545 | 0x5555555555555555 | 6807362106 | 3868528 |
+| 904408054545 | 0x7FFFFFFFFFFFFFFF | 4294967296 | 5000000 |
+| 1808816109090 | 0x5555555555555555 | 6807362106 | 5578858 |
+| 452204027272 | 0xAB54A98CEB1F0AD2 | 2488332353 | 4632374 |
+| 0 | 0x0000000000000000 | 274877906944 | 0 |
+
+The vectors were produced by an independent reference implementation in Python with exact integer arithmetic, checked against floating-point logarithms.
