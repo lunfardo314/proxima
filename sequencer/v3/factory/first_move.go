@@ -126,29 +126,20 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 	}
 	// the branches among the candidates, to read a milestone's baseline from
 	candidateBranches := make(map[base.TransactionID]*vertex.WrappedTx)
-	bySlot := make(map[uint32][]*vertex.WrappedTx)
+	branches := make([]*vertex.WrappedTx, 0)
 	for _, c := range candidates {
 		if c.IsBranchTransaction() {
 			candidateBranches[c.ID()] = c
-			if c.Slot() >= attacher.SharedScoreActivationSlot {
-				bySlot[c.Slot()] = append(bySlot[c.Slot()], c)
-			}
+			branches = append(branches, c)
 		}
 	}
-	late := make(map[*vertex.WrappedTx]string)
-	for _, branches := range bySlot {
-		for br, reason := range lateBranches(branches) {
-			late[br] = reason
-		}
-	}
+	passOver := f.passOverPolicy(branches)
 	for _, endorse := range candidates {
 		if len(ret) >= MaxFirstMovePairs {
 			break
 		}
-		// the withholding policy: a branch bringing in what the others could not see is passed over,
-		// and so is a milestone built on one. From the shared part of a branch's score such content adds
-		// nothing to the branch, and the late-arrival policy takes over: a withheld milestone can still
-		// lift public content in its own branch.
+		// the branch policy (branch_policy.go): a branch judged built on content held back from the
+		// others is passed over, and so is a milestone built on one
 		br := endorse
 		if !endorse.IsBranchTransaction() {
 			if id, ok := endorse.BaselineBranch(); ok {
@@ -157,16 +148,7 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 				}
 			}
 		}
-		if br.Slot() < attacher.SharedScoreActivationSlot {
-			if withheld, reason := withheldBranch(br); withheld {
-				f.Tracef(TraceTagFirstMove, "first move: passing over branch %s: %s", endorse.IDShortString, reason)
-				continue
-			}
-		} else if reason, found := late[br]; found {
-			if _, logged := f.lateLogged[br.ID()]; !logged && f.lateLogged != nil {
-				f.lateLogged[br.ID()] = struct{}{}
-				f.Log().Warnf("[late milestone] possible withholding attack: first move passes over branch %s: %s", br.IDShortString(), reason)
-			}
+		if passOver(br) {
 			continue
 		}
 		if head != nil {
