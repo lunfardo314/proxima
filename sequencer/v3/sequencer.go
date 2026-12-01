@@ -134,6 +134,9 @@ type (
 		loopCheckpoint *checkpoints.Checkpoints
 		// startSlot is the slot in which the sequencer started (see RankByScore)
 		startSlot atomic.Uint32
+		// lazy is the quiet mode of library upgrade 9 in the current slot (lazy.go), owned by the
+		// sequencer loop goroutine
+		lazy lazyState
 		// eligibility caches eligibleForSlot per parent branch and slot
 		eligibilityMutex sync.Mutex
 		eligibility      map[eligibilityKey]bool
@@ -1090,16 +1093,17 @@ func (seq *Sequencer) noBranchMode() bool {
 }
 
 // eligibleForSlot tells whether this sequencer's branch of slot would pass the gate of library
-// upgrade 9 on the stem of the branch its latest milestone is built on. The VRF proof is
-// deterministic, so it is computed once per parent and slot. True when it cannot tell.
+// upgrade 9 on the stem of the branch its latest milestone is built on, its capital capped by its
+// chain's output in that branch's state. Computed once per parent and slot: the draw is
+// deterministic, and the capital is fixed before the slot but for what leaves the chain, which the
+// branch proposer checks again. True when it cannot tell.
 func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	ms := seq.GetLatestMilestone(seq.sequencerID)
 	if ms == nil {
 		return true
 	}
 	parent, ok := ms.BaselineBranch()
-	if !ok || parent.Slot() == 0 {
-		// the first branch after genesis is exempt from the gate
+	if !ok || !ledger.L(slot).LotteryStarted(slot) || seq.sequencerID == base.BoostrapSequencerID {
 		return true
 	}
 	seq.eligibilityMutex.Lock()
@@ -1117,8 +1121,23 @@ func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	if !ok {
 		return true
 	}
+	chainOut := ms.FindChainOutput(&seq.sequencerID)
+	if chainOut == nil {
+		return true
+	}
+	pred, err := chainOut.AsChainOutput()
+	if err != nil {
+		return true
+	}
+	var capCap uint64
+	if o, err := seq.Branches().GetChainOutputFromBranch(parent, seq.sequencerID); err == nil {
+		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
+			capCap = ledger.SeqOutputWeight(&oc, slot)
+		}
+	}
 	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
-	eligible := err == nil && ledger.BranchEligibleProof(proof)
+	u, ok := ledger.BranchDrawFromProof(proof)
+	eligible := err == nil && ok && ledger.BranchEligibleOn(u, pred, bd.Stem, slot, capCap)
 	if len(seq.eligibility) >= 64 {
 		clear(seq.eligibility)
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/easyfl/tuples"
+	"github.com/lunfardo314/proxima/ledger/base"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -81,33 +82,45 @@ func SeqCapitalFieldsOf(o *Output) (ret SeqCapitalFields, ok bool) {
 	}, true
 }
 
-// NextSeqCapitalFields are the capital fields a sequencer output must carry, given its chain
-// predecessor pred (slot predSlot), the slot of the transaction and whether it is a branch:
-// copied from pred within a slot, set when the chain enters a new slot (_seqExtensionShape).
-// A branch records its lottery capital as E2.
-func NextSeqCapitalFields(pred *Output, predSlot, txSlot uint32, branch bool) SeqCapitalFields {
-	prev, _ := SeqCapitalFieldsOf(pred)
+// SeqOutputWeight is w_t of library upgrade 9: the chain output's balance plus its frozen coverage
+// at the epoch of slot txSlot, 0 beyond its frozen span. A freeze that ran out before txSlot no
+// longer counts.
+func SeqOutputWeight(o *OutputWithChainID, txSlot uint32) uint64 {
+	return o.Output.TokenBalance() + uint64(max(o.AdjustedFrozenCoverage(base.MaximumTime(base.T(txSlot, 0), o.ID.Timestamp())), 0))
+}
+
+// NextSeqCapitalFields are the capital fields a sequencer output must carry (_seqExtensionShape),
+// given its chain predecessor pred, the slot of the transaction, whether it is a branch and
+// whether the output moves to another key than the transaction's signer: zeros on a key change;
+// copied from pred within a slot; set when the chain enters a new slot, a branch recording its
+// lottery capital as E2. upgradeSlot is the activation slot of upgrade 9: a predecessor older than
+// it gives E2 = 0.
+func NextSeqCapitalFields(pred *OutputWithChainID, txSlot uint32, branch, keyChange bool, upgradeSlot uint32) SeqCapitalFields {
+	if keyChange {
+		return SeqCapitalFields{}
+	}
+	prev, _ := SeqCapitalFieldsOf(pred.Output)
+	predSlot := pred.ID.Slot()
 	if predSlot == txSlot {
 		return prev
 	}
-	ret := SeqCapitalFields{
-		E1:     pred.TokenBalance() + uint64(pred.FrozenCoverage(0)),
-		E2:     prev.E1,
-		Branch: branch,
-	}
-	if branch {
-		ret.E2 = 0
-		if !prev.Branch {
-			ret.E2 = min(prev.E1, prev.E2)
-		}
+	w := SeqOutputWeight(pred, txSlot)
+	preX := predSlot < upgradeSlot
+	ret := SeqCapitalFields{E1: w, Branch: branch}
+	switch {
+	case branch && !prev.Branch && !preX:
+		ret.E2 = min(prev.E1, prev.E2, w)
+	case !branch && !preX:
+		ret.E2 = prev.E1
 	}
 	return ret
 }
 
 // LotteryCapital is the capital a branch weighs with in the lottery of library upgrade 9,
-// recorded by the ledger as E2 of the branch's sequencer output: the smaller of the chain's
-// capital at its last two entries into a slot, or 0 when the chain entered its predecessor's
-// slot through its own branch (the previous winner sits out). 0 without the fields.
+// recorded by the ledger as E2 of the branch's sequencer output: the smallest of the chain's
+// capital at its last two entries into a slot and its weight at the branch, or 0 when the chain
+// entered its predecessor's slot through its own branch (the previous winner sits out). 0 without
+// the fields.
 func LotteryCapital(branchSeqOut *Output) uint64 {
 	f, _ := SeqCapitalFieldsOf(branchSeqOut)
 	return f.E2

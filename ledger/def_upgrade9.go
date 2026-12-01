@@ -3,34 +3,35 @@ package ledger
 import (
 	"bytes"
 	_ "embed"
-	"fmt"
+	"encoding/binary"
 	"text/template"
 
+	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/util/vrf"
 )
 
 // Library upgrade 9: the branch lottery (kb/library_upgrade9.md). A fixed 1 PROX bonus on
 // top of the branch output's chain inflation (invariant D10 of kb/dag_semantics.md), no
-// sealed bid, the capital fields on every sequencer output, the eligibility gate on
-// branches, and capital entering a slot by tick 102 (R1, R2). Pure EasyFL, every function
-// replacing one of the same name: no new symbol. Built on the library of upgrade 8.
+// sealed bid, the capital fields on every sequencer output, capital entering a slot by tick
+// 102 (R1, R2), and, two slots after the upgrade, the eligibility gate in proportion to the
+// branch's curved capital. Pure EasyFL, every function replacing one of the same name: no new
+// symbol. Built on the library of upgrade 8.
 
 //go:embed def/upgrade9.easyfl
 var upgrade9Source string
 
-// BranchEligibilityGate is the gate of upgrade 9: a branch is valid only if bytes 8-15 of
-// its stem's VRF output, read big-endian, are below it. ⌊2^64/3⌋, so a sequencer is
-// eligible in about a third of the slots. It is filled into the library when the library is
-// built and read by the sequencer to know whether it may branch. Test ledgers may set it to
-// math.MaxUint64 before the ledger is built, so that small test networks always branch.
-var BranchEligibilityGate uint64 = ProductionBranchEligibilityGate
-
-// ProductionBranchEligibilityGate is ⌊2^64/3⌋, the gate of the network.
-const ProductionBranchEligibilityGate uint64 = 0x5555555555555555
+// BranchGateOff removes the eligibility gate from the library when it is built. Test ledgers set
+// it, since a small test network beside a bootstrap chain holding most of the supply would almost
+// never have an eligible branch; a test of the gate itself keeps it on (WithProductionBranchGate).
+var BranchGateOff bool
 
 // BranchBonus is the fixed bonus of upgrade 9, in motes, paid on top of the branch output's
 // chain inflation. It mirrors the library's _chosenBranchBonus.
 const BranchBonus = 1_000_000
+
+// LotteryStartOffset is how many slots after upgrade 9 the gate and the lottery start, so that the
+// capital fields the first gated branch reads were checked by the ledger (two-phase activation).
+const LotteryStartOffset = 2
 
 // HasUpgrade9 tells whether the library carries upgrade 9. The upgrade adds no symbol to
 // look up, so it reads the library's upgrade index: the upgrades folded into the genesis
@@ -39,37 +40,78 @@ func (lib *Library) HasUpgrade9() bool {
 	return lib.UpgradeIndex() >= 9
 }
 
-// BranchEligible tells whether a branch whose stem carries the VRF output beta passes the
-// gate of upgrade 9.
-func BranchEligible(beta []byte) bool {
-	if len(beta) < 16 {
-		return false
+// Upgrade9Activation is the slot from which the library of slot carries upgrade 9: the slot of the
+// first library in its upgrade chain that carries it, 0 when it is folded into the genesis. ok is
+// false when the library does not carry it.
+func (lib *Library) Upgrade9Activation() (slot uint32, ok bool) {
+	if !lib.HasUpgrade9() {
+		return 0, false
 	}
-	var u2 uint64
-	for _, b := range beta[8:16] {
-		u2 = u2<<8 | uint64(b)
+	for l := lib; ; {
+		ucd := l.UpgradeChainData()
+		if ucd == nil || ucd.UpgradeSlot == 0 {
+			return 0, true
+		}
+		prev := L(ucd.PrevUpgradeSlot)
+		if !prev.HasUpgrade9() {
+			return ucd.UpgradeSlot, true
+		}
+		l = prev
 	}
-	return u2 < BranchEligibilityGate
 }
 
-// BranchEligibleProof tells whether a branch whose stem carries the VRF proof passes the gate of
-// upgrade 9.
-func BranchEligibleProof(proof []byte) bool {
+// LotteryStarted tells whether the gate and the lottery of upgrade 9 apply at slot, the slot of
+// this library: from LotteryStartOffset slots after the upgrade's activation.
+func (lib *Library) LotteryStarted(slot uint32) bool {
+	start, ok := lib.Upgrade9Activation()
+	return ok && slot >= start+LotteryStartOffset
+}
+
+// BranchDrawFromProof is U, the first 8 bytes big-endian of the VRF output of the proof; ok is
+// false for a malformed proof.
+func BranchDrawFromProof(proof []byte) (uint64, bool) {
 	beta, err := vrf.ProofToHash(proof)
-	return err == nil && BranchEligible(beta)
+	if err != nil || len(beta) < 8 {
+		return 0, false
+	}
+	return binary.BigEndian.Uint64(beta[:8]), true
+}
+
+// BranchEligibleOn tells whether a branch at slot with draw u, extending the chain output chainPred
+// on the parent stem parentStem, passes the gate of upgrade 9 with its lottery capital capped by
+// capCap, the weight of the chain's output in the parent's state: the ledger's own test, with the
+// cap the nodes apply when they rank it. True before the lottery starts, for the bootstrap chain
+// and on a test ledger without the gate.
+func BranchEligibleOn(u uint64, chainPred *OutputWithChainID, parentStem *OutputWithID, slot uint32, capCap uint64) bool {
+	lib := L(slot)
+	if BranchGateOff || !lib.LotteryStarted(slot) || chainPred.ChainID == base.BoostrapSequencerID {
+		return true
+	}
+	stem, ok := parentStem.Output.StemLock()
+	if !ok {
+		return false
+	}
+	upgradeSlot, _ := lib.Upgrade9Activation()
+	x := min(NextSeqCapitalFields(chainPred, slot, true, false, upgradeSlot).E2, capCap)
+	var gap uint32
+	if parentSlot := parentStem.ID.Slot(); slot > parentSlot+1 {
+		gap = slot - parentSlot - 1
+	}
+	return BranchGatePasses(u, x, stem.TotalSupply, stem.TotalCoverage, gap)
 }
 
 // BuildUpgrade9LibraryAt returns the builder of upgrade 9 listed at slot: it applies the
-// upgrade to the compiled JSON of the library before it, the activation slot and the gate
-// filled in, and returns the compiled JSON of the upgraded one. At slot 0 the upgrade is
-// folded into a genesis.
+// upgrade to the compiled JSON of the library before it, the activation slot, the lottery start
+// and the test switch filled in, and returns the compiled JSON of the upgraded one. At slot 0
+// the upgrade is folded into a genesis.
 func BuildUpgrade9LibraryAt(slot uint32) func(prevJSON []byte) ([]byte, error) {
 	return func(prevJSON []byte) ([]byte, error) {
 		var src bytes.Buffer
 		err := template.Must(template.New("upgrade9").Parse(upgrade9Source)).Execute(&src, struct {
-			UpgradeSlot uint32
-			Gate        string
-		}{slot, fmt.Sprintf("0x%016x", BranchEligibilityGate)})
+			UpgradeSlot      uint32
+			LotteryStartSlot uint32
+			GateOff          bool
+		}{slot, slot + LotteryStartOffset, BranchGateOff})
 		if err != nil {
 			return nil, err
 		}

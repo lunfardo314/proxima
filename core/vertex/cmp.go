@@ -42,15 +42,25 @@ func isPreferredMilestone(vid1, vid2 *WrappedTx, lc1, lc2 *uint64) bool {
 	}
 	if *lc1 == *lc2 {
 		if vid1.IsBranchTransaction() && vid2.IsBranchTransaction() {
-			// from library upgrade 7 the larger sigma x u - B, a smaller bonus a better chance; before
-			// it the larger bonus. The same rule for both sides keeps the order antisymmetric.
-			if r1, ok1 := vid1.lotteryRank(); ok1 {
-				if r2, ok2 := vid2.lotteryRank(); ok2 {
-					if c := r1.Compare(r2); c != 0 {
-						return c > 0
+			// from library upgrade 9 the lottery, by the draw alone in its first two slots; from
+			// upgrade 7 the larger sigma x u - B, a smaller bonus a better chance; before it the larger
+			// bonus. The same rule for both sides keeps the order antisymmetric.
+			lib1, lib2 := ledger.L(vid1.Slot()), ledger.L(vid2.Slot())
+			if lib1.HasUpgrade9() && lib2.HasUpgrade9() {
+				if lib1.LotteryStarted(vid1.Slot()) && lib2.LotteryStarted(vid2.Slot()) {
+					r1, ok1 := vid1.lotteryRank()
+					r2, ok2 := vid2.lotteryRank()
+					if ok1 && ok2 {
+						if c := r1.Compare(r2); c != 0 {
+							return c > 0
+						}
 					}
-					return base.LessTxID(vid2.id, vid1.id)
+				} else if u1, ok1 := vid1.branchDraw(); ok1 {
+					if u2, ok2 := vid2.branchDraw(); ok2 && u1 != u2 {
+						return u1 < u2
+					}
 				}
+				return base.LessTxID(vid2.id, vid1.id)
 			}
 			k1, ok1 := vid1.tieBreakKey()
 			k2, ok2 := vid2.tieBreakKey()
@@ -86,19 +96,33 @@ func (vid *WrappedTx) tieBreakKey() (uint64, bool) {
 	return ledger.TieBreakKey(lib.TieBreakSigma, ledger.BranchTieBreakDraw(stemOut), seqOut.Inflation()), true
 }
 
-// lotteryRank is the branch's rank in the lottery of library upgrade 9 (ledger.BranchLotteryRank),
-// read off its stem and sequencer outputs as Branches.LotteryRank reads them. ok is false before
-// the upgrade or without the outputs.
+// LotteryRanker gives a branch's rank in the lottery of library upgrade 9 as the node's Branches
+// compute it, with the capital capped by the parent's state; set by the workflow. Without it (unit
+// tests) the rank is read off the branch's own outputs, uncapped.
+var LotteryRanker func(branchID base.TransactionID) (ledger.LotteryRank, bool)
+
+// lotteryRank is the branch's rank in the lottery of library upgrade 9. ok is false without the
+// branch's outputs.
 func (vid *WrappedTx) lotteryRank() (ledger.LotteryRank, bool) {
-	lib := ledger.L(vid.Slot())
-	if !lib.HasUpgrade9() {
-		return ledger.LotteryRank{}, false
+	if LotteryRanker != nil {
+		if r, ok := LotteryRanker(vid.id); ok {
+			return r, true
+		}
 	}
 	seqOut, stemOut := vid.branchSeqAndStemOutputs()
 	if seqOut == nil || stemOut == nil {
 		return ledger.LotteryRank{}, false
 	}
-	return ledger.BranchLotteryRank(lib.TieBreakSigma, seqOut, stemOut), true
+	return ledger.BranchLotteryRank(ledger.L(vid.Slot()).TieBreakSigma, seqOut, stemOut, vid.Slot(), 0), true
+}
+
+// branchDraw is the branch's draw U, from its stem.
+func (vid *WrappedTx) branchDraw() (uint64, bool) {
+	_, stemOut := vid.branchSeqAndStemOutputs()
+	if stemOut == nil {
+		return 0, false
+	}
+	return ledger.BranchDraw(stemOut), true
 }
 
 // branchSeqAndStemOutputs are the branch's sequencer and stem outputs, from the transaction or,

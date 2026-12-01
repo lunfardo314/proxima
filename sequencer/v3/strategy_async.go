@@ -218,6 +218,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			closingDone = false
 			finalConsolidationDone = false
 			seq.coverageSafe = false
+			seq.resetLazy(currentSlot)
 		}
 
 		// The factory targets the current slot. Non-branch milestones are built within the
@@ -371,10 +372,25 @@ func (seq *Sequencer) doSequencerSlot() bool {
 
 		// --- Pulse gate (timing): pulseInterval must have elapsed since anchor, except for the
 		// slot's first pulse, which goes out as soon as the slot allows a milestone. ---
+		// Quiet mode (library upgrade 9): decided at the slot's first pulse, which is the entry; after
+		// it the pulses are held but for the vote, unless the mode is reverted.
+		step := lazyPulse
+		if !firstPulseFired {
+			if !seq.lazy.decided {
+				seq.lazy.decided = true
+				seq.lazy.on = seq.decideLazy(currentSlot)
+				if seq.lazy.on {
+					seq.slotData.Count("quiet")
+				}
+			}
+		} else if step = seq.lazyStepAt(nowTs); step == lazyHold {
+			continue
+		}
+
 		seq.loopMu.Lock()
 		elapsedSinceAnchor := time.Since(seq.lastPulseAnchor)
 		seq.loopMu.Unlock()
-		if firstPulseFired && elapsedSinceAnchor < pulseInterval && !seq.settlementPulseDue(nowTs, lib.PreBranchConsolidationTicks) {
+		if firstPulseFired && step != lazyVote && elapsedSinceAnchor < pulseInterval && !seq.settlementPulseDue(nowTs, lib.PreBranchConsolidationTicks) {
 			continue
 		}
 
@@ -386,6 +402,15 @@ func (seq *Sequencer) doSequencerSlot() bool {
 		seq.loopMu.Lock()
 		seq.lastPulseAnchor = time.Now()
 		seq.loopMu.Unlock()
+		if fired && seq.lazy.on && !seq.lazy.reverted {
+			switch {
+			case !seq.lazy.entryDone:
+				seq.lazy.entryDone, seq.lazy.entryTime = true, time.Now()
+			case step == lazyVote:
+				seq.lazy.voteDone = true
+				seq.slotData.Count("quietVote")
+			}
+		}
 		seq.Tracef(TraceTagSeqPolicy, "pulse fired: elapsed=%v built=%v", elapsedSinceAnchor, fired)
 	}
 }

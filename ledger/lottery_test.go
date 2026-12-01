@@ -3,55 +3,93 @@ package ledger
 import (
 	"testing"
 
-	"github.com/lunfardo314/proxima/ledger/txbuildercore"
-
 	"github.com/stretchr/testify/require"
 )
 
 // The test vectors of Annex A of kb/library_upgrade9.md, produced by an independent reference
-// implementation with exact integer arithmetic: every node must compute these bits.
+// implementation with exact integer arithmetic: every node and the ledger must compute these bits.
 
-func TestLotteryDrawVectors(t *testing.T) {
-	for _, c := range []struct{ u, e uint64 }{
-		{0x0000000000000000, 274877906944},
-		{0x0000000000000001, 270582939648},
-		{0x0000000000000002, 268070544839},
-		{0x0000000000000003, 266287972352},
-		{0x00000000FFFFFFFF, 137438953472},
-		{0x0000000100000000, 137438953471},
-		{0x5555555555555555, 6807362106},
-		{0x7FFFFFFFFFFFFFFF, 4294967296},
-		{0x8000000000000000, 4294967296},
-		{0xAB54A98CEB1F0AD2, 2488332353},
-		{0xBFFFFFFFFFFFFFFF, 1782572487},
-		{0xFFFFFFFF00000000, 2},
-		{0xFFFFFFFFFFFFFFFE, 1},
-		{0xFFFFFFFFFFFFFFFF, 0},
+const vectorSupply uint64 = 99_484_886_000_000 // C1 = 904,408,054,545 motes, Ĉ1 = 862,510
+
+// The quantized curve and the gate's threshold at a participation of 90% and no gap.
+func TestLotteryGateVectors(t *testing.T) {
+	c1q := LotteryC1q(vectorSupply)
+	require.EqualValues(t, 862_510, c1q)
+	tc := vectorSupply * 18 / 10
+	for _, c := range []struct{ x, g, theta uint64 }{
+		{0, 0, 0},
+		{10_000_000_000, 4_820, 13_125},
+		{20_000_000_000, 9_747, 26_543},
+		{452_204_027_272, 323_441, 880_803},
+		{904_408_054_545, 862_510, 2_348_810},
+		{1_808_816_109_090, 1_725_020, 4_697_620},
+		{3_617_632_218_180, 2_587_531, 7_046_433},
+		{1_000_000_000_000_000, 477_699_668, 1 << 24},
 	} {
-		require.EqualValues(t, c.e, LotteryDraw(c.u), "U = %#016x", c.u)
+		require.EqualValues(t, c.g, LotteryGq(c.x, c1q), "x = %d", c.x)
+		theta, noGate := BranchGateThreshold(c.x, vectorSupply, tc, 0)
+		require.False(t, noGate)
+		require.EqualValues(t, c.theta, theta, "x = %d", c.x)
 	}
 }
 
+// Eligibility at the boundary and the term T.
 func TestLotteryTermVectors(t *testing.T) {
-	const sigma = 10_000_000
-	c1 := txbuildercore.LotteryC1(99_484_886_000_000)
-	for _, c := range []struct{ g, u, e, t uint64 }{
-		{904408054545, 0x5555555555555555, 6807362106, 3868528},
-		{904408054545, 0x7FFFFFFFFFFFFFFF, 4294967296, 5000000},
-		{1808816109090, 0x5555555555555555, 6807362106, 5578858},
-		{452204027272, 0xAB54A98CEB1F0AD2, 2488332353, 4632374},
-		{0, 0x0000000000000000, 274877906944, 0},
+	tc := vectorSupply * 18 / 10
+	for _, c := range []struct {
+		x, u     uint64
+		eligible bool
+		t        uint64
+	}{
+		{904_408_054_545, 0x0000000000000000, true, 10_000_000},
+		{904_408_054_545, 0x23D709FFFFFFFFFF, true, 8_771_929},
+		{904_408_054_545, 0x23D70A0000000000, false, 8_771_929},
+		{904_408_054_545, 0x5555555555555555, false, 7_500_000},
+		{452_204_027_272, 0x0A3D70A3D70A3D70, true, 9_036_143},
+		{20_000_000_000, 0x0067AEFFFFFFFFFF, true, 8_771_941},
+		{20_000_000_000, 0x0067AF0000000000, false, 8_771_941},
+		{20_000_000_000, 0x0000100000000000, true, 9_999_156},
 	} {
-		require.EqualValues(t, c.e, LotteryDraw(c.u))
-		require.EqualValues(t, c.t, LotteryTerm(sigma, c.g, c.e, c1), "g = %d, U = %#016x", c.g, c.u)
+		r := NewLotteryRank(10_000_000, c.u, c.x, vectorSupply, tc, 0)
+		require.Equal(t, c.eligible, r.Eligible, "x = %d, U = %#016x", c.x, c.u)
+		require.EqualValues(t, c.t, r.T, "x = %d, U = %#016x", c.x, c.u)
 	}
 }
 
-// Ties: equal T falls to the smaller E/g, then the smaller E; weight-0 branches all have T = 0 and
-// are ordered by the smaller E alone.
-func TestLotteryRankTies(t *testing.T) {
-	require.Equal(t, 1, LotteryRank{T: 5, E: 100, G: 10}.Compare(LotteryRank{T: 4, E: 1, G: 10}))
-	require.Equal(t, 1, LotteryRank{T: 5, E: 100, G: 20}.Compare(LotteryRank{T: 5, E: 100, G: 10}), "smaller E/g first")
-	require.Equal(t, 1, LotteryRank{T: 0, E: 3, G: 0}.Compare(LotteryRank{T: 0, E: 7, G: 0}), "weight 0: smaller E first")
-	require.Equal(t, 0, LotteryRank{T: 0, E: 3, G: 0}.Compare(LotteryRank{T: 0, E: 3, G: 0}))
+// Participation below 80% opens the gate, empty slots double it, and it is gone at 60% or after
+// four empty slots.
+func TestLotteryParticipationAndGapVectors(t *testing.T) {
+	const x = 904_408_054_545
+	for _, c := range []struct {
+		pPercent uint64
+		gap      uint32
+		theta    uint64
+		noGate   bool
+	}{
+		{90, 0, 2_348_810, false},
+		{80, 0, 2_348_810, false},
+		{75, 0, 3_131_746, false},
+		{70, 0, 4_697_620, false},
+		{65, 0, 9_395_240, false},
+		{62, 0, 23_488_095, false},
+		{60, 0, 0, true},
+		{80, 1, 4_697_620, false},
+		{80, 2, 9_395_240, false},
+		{80, 3, 18_790_480, false},
+		{80, 4, 0, true},
+	} {
+		tc := vectorSupply / 100 * 2 * c.pPercent
+		theta, noGate := BranchGateThreshold(x, vectorSupply, tc, c.gap)
+		require.Equal(t, c.noGate, noGate, "p = %d%%, gap %d", c.pPercent, c.gap)
+		require.EqualValues(t, c.theta, theta, "p = %d%%, gap %d", c.pPercent, c.gap)
+	}
+}
+
+// Ranks: an eligible branch first; equal T falls to the smaller U/G, then the smaller U.
+func TestLotteryRankOrder(t *testing.T) {
+	require.Equal(t, 1, LotteryRank{Eligible: true, T: 1}.Compare(LotteryRank{T: 9}))
+	require.Equal(t, 1, LotteryRank{Eligible: true, T: 5}.Compare(LotteryRank{Eligible: true, T: 4}))
+	require.Equal(t, 1, LotteryRank{T: 5, U: 100, G: 20}.Compare(LotteryRank{T: 5, U: 100, G: 10}), "smaller U/G first")
+	require.Equal(t, 1, LotteryRank{U: 3}.Compare(LotteryRank{U: 7}), "weight 0: smaller U first")
+	require.Equal(t, 0, LotteryRank{U: 3}.Compare(LotteryRank{U: 3}))
 }

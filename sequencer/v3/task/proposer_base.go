@@ -70,8 +70,9 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 			t.Name, t.targetTs.Slot, extend.IDStringShort(), err)
 		return nil
 	}
-	if upgrade9 && extBaselineSlot != 0 && !ledger.BranchEligibleProof(prop.SeqTxBuilder.VRFProof()) {
-		// the ledger would refuse the branch: not eligible in this slot on this parent
+	if upgrade9 && !t.branchEligible(prop) {
+		// the ledger would refuse the branch, or the nodes would rank it below every eligible one:
+		// not eligible in this slot on this parent
 		t.Tracef(TraceTagBaseProposerExit, "tryBranchProposal %s: not eligible in slot %d", t.Name, t.targetTs.Slot)
 		prop.Close()
 		return nil
@@ -106,6 +107,22 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 		return nil
 	}
 	return fp
+}
+
+// branchEligible tells whether the proposed branch passes the gate of library upgrade 9 with its
+// capital capped by the weight of the chain's output in the parent's state, the branch's baseline.
+func (t *taskData) branchEligible(prop *proposal) bool {
+	u, ok := ledger.BranchDrawFromProof(prop.SeqTxBuilder.VRFProof())
+	if !ok || prop.SeqTxBuilder.StemInput() == nil {
+		return false
+	}
+	var capCap uint64
+	if o, err := prop.SeqTxBuilder.StateReader().GetChainOutputWithID(t.SequencerID()); err == nil {
+		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
+			capCap = ledger.SeqOutputWeight(&oc, t.targetTs.Slot)
+		}
+	}
+	return ledger.BranchEligibleOn(u, prop.SeqTxBuilder.ChainInput(), prop.SeqTxBuilder.StemInput(), t.targetTs.Slot, capCap)
 }
 
 // tryBaseExtendProposal generates a non-branch transaction by extending the own latest milestone

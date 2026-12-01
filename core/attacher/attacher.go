@@ -1009,7 +1009,8 @@ var BonusTermActivationSlot uint32
 // coverage keeps the bonus as the tokens it is. With counted, the bonus is taken back only when the
 // sequencer output's weight entered the delta: over the shared part of a branch's delta a consumed
 // output counts only when its consumer is shared. From library upgrade 9 the term is the
-// baseline's lottery term T instead of sigma x u - B (ledger.LotteryScoreTerm).
+// baseline's lottery term T instead of sigma x u - B (ledger.LotteryScoreTerm), by the draw alone
+// in the upgrade's first two slots.
 func (a *attacher) scoreBonusAdjustment(counted func(vertex.WrappedOutput) bool) uint64 {
 	bl := a.pastCone.GetBaseline()
 	a.Assertf(bl != nil, "baseline != nil")
@@ -1018,6 +1019,12 @@ func (a *attacher) scoreBonusAdjustment(counted func(vertex.WrappedOutput) bool)
 		return a.coverageDeltaAdjustment()
 	}
 	if lib.HasUpgrade9() {
+		if !lib.LotteryStarted(bl.Slot()) {
+			// the first two slots of the upgrade: the draw alone
+			draw, _, found := a.Branches().TieBreakData(*bl)
+			a.Assertf(found, "can't find branch data for baseline %s", bl.StringShort)
+			return ledger.DrawScoreTerm(lib.TieBreakSigma, draw, a.baselineSeqOutputCounted(counted))
+		}
 		rank, found := a.Branches().LotteryRank(*bl)
 		a.Assertf(found, "can't find branch data for baseline %s", bl.StringShort)
 		return ledger.LotteryScoreTerm(rank.T, a.baselineSeqOutputCounted(counted))

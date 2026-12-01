@@ -35,6 +35,8 @@ type (
 		absCoverage uint64
 		// tieBreakDraw is the branch's VRF output read as U, for the tie-break of library upgrade 7
 		tieBreakDraw uint64
+		// lotteryRank is the branch's rank in the lottery of library upgrade 9, once computed
+		lotteryRank *ledger.LotteryRank
 	}
 
 	Branches struct {
@@ -618,17 +620,49 @@ func (b *Branches) TieBreakData(branchID base.TransactionID) (draw, bonus uint64
 	return bd.tieBreakDraw, bd.SequencerOutput.Output.Inflation(), true
 }
 
-// LotteryRank is the branch's rank in the lottery of library upgrade 9, read off its stored
-// sequencer and stem outputs.
+// LotteryRank is the branch's rank in the lottery of library upgrade 9 (kb/library_upgrade9.md):
+// read off its stored sequencer and stem outputs, its capital capped by the weight of its chain's
+// output in the parent branch's state (a point lookup), its eligibility recomputed with the capped
+// capital and the parent's total coverage. Depends only on the branch and its parent, so it is
+// computed once. Without the parent's data the capital is not capped and the branch is taken as
+// eligible, as the ledger admitted it; that rank is not kept.
 func (b *Branches) LotteryRank(branchID base.TransactionID) (ledger.LotteryRank, bool) {
 	b.mutex.Lock()
-	defer b.mutex.Unlock()
-
 	bd, found := b._getAndCacheNoLock(branchID)
+	if found && bd.lotteryRank != nil {
+		ret := *bd.lotteryRank
+		b.mutex.Unlock()
+		return ret, true
+	}
+	b.mutex.Unlock()
 	if !found {
 		return ledger.LotteryRank{}, false
 	}
-	return ledger.BranchLotteryRank(ledger.L(branchID.Slot()).TieBreakSigma, bd.SequencerOutput.Output, bd.Stem.Output), true
+	sigma := ledger.L(branchID.Slot()).TieBreakSigma
+	stem, ok := bd.Stem.Output.StemLock()
+	if !ok {
+		return ledger.LotteryRank{}, false
+	}
+	parentID := stem.PredecessorOutputID.TransactionID()
+	parent := b.Get(parentID)
+	if parent == nil {
+		return ledger.BranchLotteryRank(sigma, bd.SequencerOutput.Output, bd.Stem.Output, branchID.Slot(), 0), true
+	}
+	var capital uint64
+	if q, err := b.GetChainOutputFromBranch(parentID, bd.SequencerID); err == nil {
+		if qc, ok := ledger.AsOutputWithChainID(q.Output, q.ID); ok {
+			capital = ledger.SeqOutputWeight(&qc, branchID.Slot())
+		}
+	}
+	rank := ledger.BranchLotteryRank(sigma, bd.SequencerOutput.Output, bd.Stem.Output, branchID.Slot(), parent.TotalCoverage, capital)
+
+	b.mutex.Lock()
+	if cached, ok := b.m[branchID]; ok {
+		cached.lotteryRank = &rank
+		b.m[branchID] = cached
+	}
+	b.mutex.Unlock()
+	return rank, true
 }
 
 func (b *Branches) SequencerOutputID(branchID base.TransactionID) (base.OutputID, bool) {

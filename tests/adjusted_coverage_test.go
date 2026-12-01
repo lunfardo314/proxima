@@ -46,7 +46,7 @@ func unconsumedBonus(branch *transaction.Transaction) uint64 {
 		return bonus
 	}
 	if lib.HasUpgrade9() {
-		return ledger.LotteryScoreTerm(lotteryT(branch), false)
+		return upgrade9Term(branch, false)
 	}
 	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, ledger.BranchTieBreakDraw(branch.StemOutput().Output), bonus, false)
 }
@@ -60,7 +60,7 @@ func consumedBonusTerm(branch *transaction.Transaction) uint64 {
 		return 0
 	}
 	if lib.HasUpgrade9() {
-		return ledger.LotteryScoreTerm(lotteryT(branch), true)
+		return upgrade9Term(branch, true)
 	}
 	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, ledger.BranchTieBreakDraw(branch.StemOutput().Output),
 		branch.SequencerOutput().Output.Inflation(), true)
@@ -238,8 +238,18 @@ func TestAdjustedCoverageNonSequencerPayment(t *testing.T) {
 	td.stopAndWait()
 }
 
-// lotteryT is the branch's lottery term of library upgrade 9, read off its own outputs.
-func lotteryT(branch *transaction.Transaction) uint64 {
-	lib := ledger.L(branch.Timestamp().Slot)
-	return ledger.BranchLotteryRank(lib.TieBreakSigma, branch.SequencerOutput().Output, branch.StemOutput().Output).T
+// upgrade9Term is the score term of a baseline branch of library upgrade 9: the lottery term T as
+// the node ranks the branch (vertex.LotteryRanker, with the cap from the parent's state), or the
+// draw alone in the upgrade's first two slots.
+func upgrade9Term(branch *transaction.Transaction, consumed bool) uint64 {
+	slot := branch.Timestamp().Slot
+	lib := ledger.L(slot)
+	if !lib.LotteryStarted(slot) {
+		return ledger.DrawScoreTerm(lib.TieBreakSigma, ledger.BranchDraw(branch.StemOutput().Output), consumed)
+	}
+	r, ok := vertex.LotteryRanker(branch.ID())
+	if !ok {
+		panic("no lottery rank for the baseline branch")
+	}
+	return ledger.LotteryScoreTerm(r.T, consumed)
 }

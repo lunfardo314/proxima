@@ -319,6 +319,11 @@ func (txb *SeqTxBuilder) BranchInflationAmount() uint64 {
 	return uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
 }
 
+// StemInput is the stem the branch consumes, the parent's; nil on a non-branch.
+func (txb *SeqTxBuilder) StemInput() *ledger.OutputWithID {
+	return txb.stemInput
+}
+
 // VRFProof is the VRF proof of the branch this txbuilder builds, nil on a non-branch.
 func (txb *SeqTxBuilder) VRFProof() []byte {
 	return txb.vrfProof
@@ -690,7 +695,9 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// The capital fields of library upgrade 9 follow, set when the chain enters a slot and
 		// copied within it; written before the upgrade too, so the first branches after it find them.
 		commitment := ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, txb.TxData.Timestamp.Slot))
-		capital := ledger.NextSeqCapitalFields(txb.chainInput.Output, txb.chainInput.ID.Slot(), txb.TxData.Timestamp.Slot, txb.stemInput != nil)
+		// the builder keeps the chain's key, so this is never a key change
+		upgradeSlot, _ := txb.Library.Upgrade9Activation()
+		capital := ledger.NextSeqCapitalFields(txb.chainInput, txb.TxData.Timestamp.Slot, txb.stemInput != nil, false, upgradeSlot)
 		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(commitment, capital))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
 	}))

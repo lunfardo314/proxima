@@ -296,5 +296,12 @@ func printBranchStanding(consts *txbuildercore.Constants, seqUTXO *ledger.Output
 	marginal := float64(txbuildercore.LotteryCurve(coverage+d, c1)-txbuildercore.LotteryCurve(coverage, c1)) / float64(d)
 	glb.Infof("    lottery capital %s, efficient range %s to %s, marginal efficiency %.2f",
 		util.Prox(coverage), util.Prox(c1), util.Prox(2*c1), marginal)
+	// the chance of passing the gate in a slot right after the latest reliable branch, at its
+	// participation (kb/library_upgrade9.md, Annex A); the capital the ledger reads lags this one
+	if theta, noGate := ledger.BranchGateThreshold(coverage, lrb.Supply, lrb.TotalCoverage, 0); noGate {
+		glb.Infof("    eligibility: no gate at the current participation, every slot")
+	} else {
+		glb.Infof("    eligibility: about %.1f%% of slots", 100*min(1, float64(theta)/float64(1<<24)))
+	}
 	glb.Infof("    branch bonus: fixed %s on top of chain inflation (the bonus setting has no effect)", util.Prox(ledger.BranchBonus))
 }
