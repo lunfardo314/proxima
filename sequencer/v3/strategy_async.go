@@ -154,6 +154,8 @@ func (seq *Sequencer) doSequencerSlot() bool {
 	// the slot they apply to so they reset when the loop rolls into a new slot.
 	closingDone := false
 	finalConsolidationDone := false
+	// the ticks at which the final consolidation was tried in the slot, reported with its outcome
+	var finalTries []uint8
 	zoneSlot := uint32(0)
 	// whether the slot's first regular pulse has fired: that one is not held by the pulse interval
 	firstPulseFired := false
@@ -217,6 +219,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			firstPulseFired = false
 			closingDone = false
 			finalConsolidationDone = false
+			finalTries = finalTries[:0]
 			seq.coverageSafe = false
 		}
 
@@ -323,11 +326,11 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			if !finalConsolidationDone {
 				if ticksToSlotEnd > finalConsolidationLastTryTicks {
 					if !awaiting {
-						seq.slotData.Count(fmt.Sprintf("finalTry@%d", nowTs.Tick))
+						finalTries = append(finalTries, nowTs.Tick)
 					}
 					if !awaiting && seq.tryBuildAndSubmit(finalConsolidationTs, finalConsolidationTs) {
 						finalConsolidationDone = true
-						seq.slotData.ZoneMilestone("final", true)
+						seq.slotData.ZoneMilestone(finalZoneKind(finalTries), true)
 						seq.loopMu.Lock()
 						seq.lastPulseAnchor = time.Now()
 						seq.loopMu.Unlock()
@@ -335,7 +338,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 					continue
 				}
 				finalConsolidationDone = true
-				seq.slotData.ZoneMilestone("final", false)
+				seq.slotData.ZoneMilestone(finalZoneKind(finalTries), false)
 			}
 			// the branch at the last tick, so the final consolidation has attached and the branch
 			// extends it; if it has not, the branch extends the latest attached own milestone
@@ -663,4 +666,13 @@ func (seq *Sequencer) milestoneWatcher() {
 		lastSeen = vid.ID()
 		seq.onMilestoneConfirmed(vid)
 	}
+}
+
+// finalZoneKind names the final consolidation in SLOT STATS together with its tries, one entry for
+// all of them: "final" when not tried, else e.g. "final (12 tries, ticks 114-125)".
+func finalZoneKind(tries []uint8) string {
+	if len(tries) == 0 {
+		return "final"
+	}
+	return fmt.Sprintf("final (%d tries, ticks %d-%d)", len(tries), tries[0], tries[len(tries)-1])
 }
