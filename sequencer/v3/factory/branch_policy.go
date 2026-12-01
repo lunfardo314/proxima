@@ -47,6 +47,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/lunfardo314/proxima/core/attacher"
 	"github.com/lunfardo314/proxima/core/vertex"
@@ -57,9 +58,9 @@ import (
 )
 
 // passOverPolicy returns the first move's decision for the candidate branches: whether to pass over a
-// branch, logging the reason once per branch. The late-arrival policy is evaluated once per slot over
-// all its candidate branches, since a milestone's lateness counts only against the branches of its
-// slot that hold it.
+// branch, tracing the reason per branch and reporting chains that keep arriving late (lateLog). The
+// late-arrival policy is evaluated once per slot over all its candidate branches, since a milestone's
+// lateness counts only against the branches of its slot that hold it.
 func (f *Factory) passOverPolicy(branches []*vertex.WrappedTx) func(br *vertex.WrappedTx) bool {
 	bySlot := make(map[uint32][]*vertex.WrappedTx)
 	for _, br := range branches {
@@ -69,10 +70,13 @@ func (f *Factory) passOverPolicy(branches []*vertex.WrappedTx) func(br *vertex.W
 	}
 	late := make(map[*vertex.WrappedTx]string)
 	for _, slotBranches := range bySlot {
-		for br, reason := range lateBranches(slotBranches, f.Branches().Supply) {
+		branchReasons, tooLate := lateBranches(slotBranches, f.Branches().Supply)
+		for br, reason := range branchReasons {
 			late[br] = reason
 		}
+		f.lateLog.record(tooLate)
 	}
+	f.lateLog.report(f.Log().Warnf, ledger.TickDuration())
 	return func(br *vertex.WrappedTx) bool {
 		if br.Slot() < attacher.SharedScoreActivationSlot {
 			withheld, reason := withheldBranch(br)
@@ -82,14 +86,92 @@ func (f *Factory) passOverPolicy(branches []*vertex.WrappedTx) func(br *vertex.W
 			return withheld
 		}
 		reason, found := late[br]
-		if !found {
-			return false
+		if found {
+			f.Tracef(TraceTagFirstMove, "[late milestone] first move passes over branch %s: %s", br.IDShortString, reason)
 		}
-		if _, logged := f.lateLogged[br.ID()]; !logged && f.lateLogged != nil {
-			f.lateLogged[br.ID()] = struct{}{}
-			f.Log().Warnf("[late milestone] possible withholding attack: first move passes over branch %s: %s", br.IDShortString(), reason)
+		return found
+	}
+}
+
+// The log of the late-arrival policy. A line per branch passed over is noise: a slow chain makes
+// dozens a slot. Instead the policy keeps, per sequencer chain, its latest lateness in each slot where
+// one of its milestones was too late, and reports a chain late in lateReportMin or more of the last
+// lateReportSlots slots, once per lateReportSlots slots: a chain that keeps arriving late is either
+// badly placed or withholding, and either way its operator is the one to act. The per-branch reasons
+// are traced under TraceTagFirstMove.
+const (
+	lateReportSlots = 10
+	lateReportMin   = 4
+)
+
+type (
+	lateLog struct {
+		chains map[base.ChainID]*lateChain
+	}
+	lateChain struct {
+		name     string
+		bySlot   map[uint32]lateSlot // slot of the late milestones -> the worst of them
+		reported uint32              // slot of the last report, 0 if none
+	}
+	lateSlot struct {
+		ticks    float64 // the largest lateness of the chain's too-late milestones of the slot
+		branches int     // branches holding one of them, the largest count
+	}
+)
+
+func newLateLog() *lateLog {
+	return &lateLog{chains: make(map[base.ChainID]*lateChain)}
+}
+
+// record adds the too-late milestones of one slot's evaluation, with their lateness and the number of
+// branches holding each. Repeated evaluations of the same slot overwrite with the worst value.
+func (l *lateLog) record(tooLate map[*vertex.WrappedTx]lateMilestone) {
+	for ms, lm := range tooLate {
+		seqID := ms.SequencerID.Load()
+		if seqID == nil {
+			continue
 		}
-		return true
+		c := l.chains[*seqID]
+		if c == nil {
+			c = &lateChain{name: ms.SequencerName(), bySlot: make(map[uint32]lateSlot)}
+			l.chains[*seqID] = c
+		}
+		cur := c.bySlot[ms.Slot()]
+		c.bySlot[ms.Slot()] = lateSlot{ticks: max(cur.ticks, lm.ticks), branches: max(cur.branches, lm.branches)}
+	}
+}
+
+// report logs the chains late in lateReportMin or more of the last lateReportSlots slots, each at most
+// once per lateReportSlots slots, and forgets slots that have left the window.
+func (l *lateLog) report(logf func(string, ...any), tick time.Duration) {
+	latest := uint32(0)
+	for _, c := range l.chains {
+		for slot := range c.bySlot {
+			latest = max(latest, slot)
+		}
+	}
+	for seqID, c := range l.chains {
+		var ticks []float64
+		branches := 0
+		for slot, s := range c.bySlot {
+			if slot+lateReportSlots <= latest {
+				delete(c.bySlot, slot)
+				continue
+			}
+			ticks = append(ticks, s.ticks)
+			branches += s.branches
+		}
+		if len(c.bySlot) == 0 {
+			delete(l.chains, seqID)
+			continue
+		}
+		if len(ticks) < lateReportMin || (c.reported != 0 && c.reported+lateReportSlots > latest) {
+			continue
+		}
+		c.reported = latest
+		worst := slices.Max(ticks)
+		logf("[late sequencer] %s (%s) arrived too late in %d of the last %d slots, by up to %.0f ticks (%.2f s), median %.0f; first moves passed over %d branches holding its milestones",
+			seqID.StringShort(), c.name, len(ticks), lateReportSlots, worst, worst*tick.Seconds(), medianOf(ticks), branches)
 	}
 }
 
@@ -241,11 +323,18 @@ func lateBound(capital, supply uint64) float64 {
 	return lateMinTicks + (lateMaxTicks-lateMinTicks)*float64(capital)/float64(full)
 }
 
+// lateMilestone is a too-late milestone's lateness in ticks and the number of branches holding it.
+type lateMilestone struct {
+	ticks    float64
+	branches int
+}
+
 // lateBranches returns, for the branches of one slot, those holding a too-late milestone of the
-// previous slot that fewer than half of them hold, with the reason. supplyOf gives a branch's supply.
-func lateBranches(branches []*vertex.WrappedTx, supplyOf func(base.TransactionID) uint64) map[*vertex.WrappedTx]string {
+// previous slot that fewer than half of them hold, with the reason, and the too-late milestones
+// themselves. supplyOf gives a branch's supply.
+func lateBranches(branches []*vertex.WrappedTx, supplyOf func(base.TransactionID) uint64) (map[*vertex.WrappedTx]string, map[*vertex.WrappedTx]lateMilestone) {
 	if len(branches) < 2 {
-		return nil
+		return nil, nil
 	}
 	held := make(map[*vertex.WrappedTx][]*vertex.WrappedTx)
 	for _, br := range branches {
@@ -261,7 +350,7 @@ func lateBranches(branches []*vertex.WrappedTx, supplyOf func(base.TransactionID
 		}
 	}
 	if len(lateness) < lateMinSamples {
-		return nil
+		return nil, nil
 	}
 	sample := make([]float64, 0, len(lateness))
 	for _, l := range lateness {
@@ -274,6 +363,7 @@ func lateBranches(branches []*vertex.WrappedTx, supplyOf func(base.TransactionID
 	slow := median + lateMADFactor*medianOf(sample)
 
 	var ret map[*vertex.WrappedTx]string
+	var tooLate map[*vertex.WrappedTx]lateMilestone
 	for ms, l := range lateness {
 		if 2*len(held[ms]) >= len(branches) {
 			continue
@@ -285,13 +375,15 @@ func lateBranches(branches []*vertex.WrappedTx, supplyOf func(base.TransactionID
 		}
 		if ret == nil {
 			ret = make(map[*vertex.WrappedTx]string)
+			tooLate = make(map[*vertex.WrappedTx]lateMilestone)
 		}
+		tooLate[ms] = lateMilestone{ticks: l, branches: len(held[ms])}
 		for _, br := range held[ms] {
 			ret[br] = fmt.Sprintf("milestone %s arrived %.0f ticks after its timestamp (threshold %.1f, capital %s of supply %s), held by %d of %d branches",
 				ms.IDShortString(), l, threshold, util.Th(capital), util.Th(supply), len(held[ms]), len(branches))
 		}
 	}
-	return ret
+	return ret, tooLate
 }
 
 // milestoneCapital is the coverage the milestone's sequencer output presents, the weight its chain

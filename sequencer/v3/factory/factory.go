@@ -57,8 +57,8 @@ type (
 		checkedCombinations combinationSet
 		// own chain output committed in each branch, read once per target slot
 		committedOwn map[base.TransactionID]vertex.WrappedOutput
-		// branches the late-arrival policy has passed over in the target slot, logged once each
-		lateLogged map[base.TransactionID]struct{}
+		// the late-arrival policy's record of late sequencer chains, for its summary log line
+		lateLog *lateLog
 		// RankValue of the best skeleton posted in the target slot, and whether one of them endorses
 		// another sequencer's milestone. Guarded by slotMutex together with targetSlot: a round of the
 		// previous slot, still finishing when the slot changes, must not set them for the new slot.
@@ -79,6 +79,7 @@ func New(env environment, ctx context.Context) *Factory {
 		ctx:         ctx,
 		cancel:      cancel,
 		outCh:       make(chan *Skeleton, 4),
+		lateLog:     newLateLog(),
 	}
 }
 
@@ -173,7 +174,6 @@ func (f *Factory) Run() {
 			// reset per-slot dedup here, on the Run goroutine that owns it
 			f.checkedCombinations = newCombinationSet()
 			f.committedOwn = make(map[base.TransactionID]vertex.WrappedOutput)
-			f.lateLogged = make(map[base.TransactionID]struct{})
 			f.Tracef(TraceTag, "starting round for slot %d", slot)
 		}
 

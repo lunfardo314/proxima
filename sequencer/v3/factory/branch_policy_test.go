@@ -1,7 +1,11 @@
 package factory
 
 import (
+	"fmt"
 	"testing"
+	"time"
+
+	"github.com/lunfardo314/proxima/ledger/base"
 
 	"github.com/stretchr/testify/require"
 )
@@ -26,4 +30,43 @@ func TestLateBound(t *testing.T) {
 		require.GreaterOrEqual(t, b, prev)
 		prev = b
 	}
+}
+
+// TestLateLogReport checks the reporting rule of the late-arrival policy's log: a chain late in fewer
+// than lateReportMin of the last lateReportSlots slots is not reported, one late in lateReportMin is,
+// once per lateReportSlots slots, and slots leaving the window are forgotten.
+func TestLateLogReport(t *testing.T) {
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+
+	l := newLateLog()
+	var id base.ChainID
+	id[0] = 1
+	c := &lateChain{name: "slow", bySlot: make(map[uint32]lateSlot)}
+	l.chains[id] = c
+
+	// late in 3 of the last 10 slots: not reported
+	for _, s := range []uint32{100, 103, 106} {
+		c.bySlot[s] = lateSlot{ticks: 6, branches: 5}
+	}
+	l.report(logf, 80*time.Millisecond)
+	require.Empty(t, lines)
+
+	// a fourth late slot: reported once, with the worst lateness and the branches summed
+	c.bySlot[108] = lateSlot{ticks: 20, branches: 2}
+	l.report(logf, 80*time.Millisecond)
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0], "(slow) arrived too late in 4 of the last 10 slots, by up to 20 ticks")
+	require.Contains(t, lines[0], "passed over 17 branches")
+
+	// still late, but within lateReportSlots of the last report: not reported again
+	c.bySlot[109] = lateSlot{ticks: 6, branches: 1}
+	l.report(logf, 80*time.Millisecond)
+	require.Len(t, lines, 1)
+
+	// ten slots on, slots 100-108 have left the window: two late slots remain, not reported
+	c.bySlot[118] = lateSlot{ticks: 6, branches: 1}
+	l.report(logf, 80*time.Millisecond)
+	require.Len(t, lines, 1)
+	require.Len(t, c.bySlot, 2)
 }
