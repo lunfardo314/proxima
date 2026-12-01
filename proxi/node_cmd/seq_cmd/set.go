@@ -119,6 +119,9 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 		changed = true
 	}
 	if cmd.Flags().Changed("bonus") {
+		if glb.GetLedgerConstants().UpgradeIndex >= 9 {
+			glb.Infof("warning: from library upgrade 9 the branch bonus is fixed, the bonus setting has no effect")
+		}
 		v, _ := cmd.Flags().GetString("bonus")
 		if v == "default" {
 			newSD.RemoveBranchBonus()

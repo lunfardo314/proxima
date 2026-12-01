@@ -1316,6 +1316,9 @@ func (c *APIClient) TxLogRange(fromNs, toNs int64, max int) (*api.TxLogResponse,
 type SequencerOutput struct {
 	ledger.OutputWithSequencerData
 	Bootstrap bool
+	// Uptime and C1 as the node serves them for the delegation rating; 0 from a node that does not
+	Uptime uint32
+	C1     uint64
 }
 
 func (c *APIClient) GetAllSequencerOutputs() (map[base.ChainID]SequencerOutput, *base.TransactionID, error) {
@@ -1362,7 +1365,12 @@ func (c *APIClient) GetAllSequencerOutputs() (map[base.ChainID]SequencerOutput, 
 			return nil, nil, fmt.Errorf("inconsistency: chain IDs do not match (server: %s, parsed: %s)",
 				seqID.String(), parsed.SequencerOutputData.ChainConstraint.ChainID.String())
 		}
-		ret[seqID] = SequencerOutput{OutputWithSequencerData: *parsed, Bootstrap: data.Bootstrap}
+		ret[seqID] = SequencerOutput{
+			OutputWithSequencerData: *parsed,
+			Bootstrap:               data.Bootstrap,
+			Uptime:                  data.Uptime,
+			C1:                      txbuildercore.LotteryC1(res.Supply),
+		}
 	}
 	return ret, &lrbid, nil
 }

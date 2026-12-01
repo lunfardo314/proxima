@@ -496,13 +496,24 @@ func (b *Branches) _commitPendingBranchUnlocked(branchID base.TransactionID, pb 
 
 	// GC old transaction IDs: only prune txIDs whose unspent output set is empty. Retention is
 	// tiered by branch flag (kb/archive/shipped/txid_ttl_tiered.md): non-branch records are pruned at a short
-	// horizon, branch records at a far longer one. Each kind prunes the single slot that just
-	// crossed its horizon. Route the trie iteration through the cached state reader for the
+	// horizon, branch records at a far longer one. Each kind prunes the slot that just crossed its
+	// horizon. Route the trie iteration through the cached state reader for the
 	// baseline rather than upd.Readable() — the cached reader's trie node cache (sized
 	// stateReaderCacheLimit) survives across commits, so the top-of-trie nodes stay warm and
 	// PrunableTxIDsAtSlot doesn't pay full cold-cache I/O each time. See kb/archive/incidents/trie_iteration.md §2.a.
-	if branchID.Slot() > pb.TxIDTTLSlots {
-		gcSlot := branchID.Slot() - pb.TxIDTTLSlots
+	// From library upgrade 9 a branch prunes the horizon slot of every slot from its baseline's to its
+	// own, so a slot without a branch leaves no record behind (kb/library_upgrade9.md, pruning across
+	// gaps); before it, the single slot of the branch. A pure function of the two slots, as the
+	// committed root requires.
+	fromSlot := branchID.Slot()
+	if ledger.L(branchID.Slot()).HasUpgrade9() && pb.BaselineBranchID.Slot() < branchID.Slot() {
+		fromSlot = pb.BaselineBranchID.Slot() + 1
+	}
+	for slot := fromSlot; slot <= branchID.Slot(); slot++ {
+		if slot <= pb.TxIDTTLSlots {
+			continue
+		}
+		gcSlot := slot - pb.TxIDTTLSlots
 		gcTxIDs := b.prunableTxIDsAtSlotCached(pb.BaselineBranchID, gcSlot, false)
 		if gcTxIDs == nil {
 			// Fallback: cached reader unavailable (e.g., baseline state reader couldn't
@@ -511,7 +522,7 @@ func (b *Branches) _commitPendingBranchUnlocked(branchID base.TransactionID, pb 
 		}
 		muts.DeleteTxIDs(gcTxIDs...)
 		// Set GCSlotNonBranch so that inline output deletions also clean up non-branch TX records
-		// that missed the per-slot GC scan because they still had unspent outputs.
+		// that missed the per-slot GC scan because they still had unspent outputs (at or before it).
 		muts.GCSlotNonBranch = gcSlot
 	}
 	// Branch txID GC. Prune the branch record whose slot just crossed the branch horizon.
@@ -531,8 +542,11 @@ func (b *Branches) _commitPendingBranchUnlocked(branchID base.TransactionID, pb 
 	// later) it deletes that anchor's RootRecord too; the earliest-slot marker is advanced below so the
 	// floor follows, and FetchEarliestBranchIDList resolves the floor from the retained records rather
 	// than a since-pruned anchor.
-	if pb.BranchTxIDTTLSlots > 0 && branchID.Slot() > pb.BranchTxIDTTLSlots {
-		gcSlotBranch := branchID.Slot() - pb.BranchTxIDTTLSlots
+	for slot := fromSlot; slot <= branchID.Slot(); slot++ {
+		if pb.BranchTxIDTTLSlots == 0 || slot <= pb.BranchTxIDTTLSlots {
+			continue
+		}
+		gcSlotBranch := slot - pb.BranchTxIDTTLSlots
 		gcBranchIDs := b.prunableTxIDsAtSlotCached(pb.BaselineBranchID, gcSlotBranch, true)
 		if gcBranchIDs == nil {
 			gcBranchIDs = upd.Readable().PrunableTxIDsAtSlot(gcSlotBranch, true)
@@ -602,6 +616,19 @@ func (b *Branches) TieBreakData(branchID base.TransactionID) (draw, bonus uint64
 		return 0, 0, false
 	}
 	return bd.tieBreakDraw, bd.SequencerOutput.Output.Inflation(), true
+}
+
+// LotteryRank is the branch's rank in the lottery of library upgrade 9, read off its stored
+// sequencer and stem outputs.
+func (b *Branches) LotteryRank(branchID base.TransactionID) (ledger.LotteryRank, bool) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+
+	bd, found := b._getAndCacheNoLock(branchID)
+	if !found {
+		return ledger.LotteryRank{}, false
+	}
+	return ledger.BranchLotteryRank(ledger.L(branchID.Slot()).TieBreakSigma, bd.SequencerOutput.Output, bd.Stem.Output), true
 }
 
 func (b *Branches) SequencerOutputID(branchID base.TransactionID) (base.OutputID, bool) {

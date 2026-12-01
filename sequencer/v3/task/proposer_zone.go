@@ -213,7 +213,12 @@ func (t *taskData) ownFirstMilestoneOfSlot() vertex.WrappedOutput {
 // zoneExtendable tells whether a zone milestone at the target may extend the own output: of the same
 // slot and at the sequencer pace, as the ledger requires in the pre-branch zone.
 func (t *taskData) zoneExtendable(o vertex.WrappedOutput) bool {
-	return o.VID != nil && o.Slot() == t.targetTs.Slot && ledger.ValidSequencerPace(o.Timestamp(), t.targetTs)
+	if o.VID == nil || o.Slot() != t.targetTs.Slot || !ledger.ValidSequencerPace(o.Timestamp(), t.targetTs) {
+		return false
+	}
+	// from library upgrade 9 a zone milestone does not extend the own branch (R1; the bootstrap
+	// chain is exempt), so the capital enters the slot where the others can still take it in
+	return !(o.VID.IsBranchTransaction() && ledger.L(t.targetTs.Slot).HasUpgrade9() && t.SequencerID() != base.BoostrapSequencerID)
 }
 
 func (t *taskData) newZoneAttacher(extend vertex.WrappedOutput) *attacher.IncrementalAttacher {

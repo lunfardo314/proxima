@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"math"
 	"crypto/ed25519"
 	"encoding/binary"
 	"runtime"
@@ -360,11 +361,22 @@ type ParametersOption func(par *InitParameters)
 
 func InitWithTestingLedgerData(opts ...ParametersOption) ed25519.PrivateKey {
 	params, pk := GetTestingLedgerParams(31415926535)
+	// a test network of a few sequencers would have no eligible branch in most slots, so test
+	// ledgers open the gate of upgrade 9 unless a test asks for the production one
+	BranchEligibilityGate = math.MaxUint64
 	for _, opt := range opts {
 		opt(&params)
 	}
 	MustInitLibraryCacheFromJSON(LibraryJSONFromParameters(params, true))
 	return pk
+}
+
+// WithProductionBranchGate keeps the eligibility gate of upgrade 9 at its production value, for
+// a test of the gate itself.
+func WithProductionBranchGate() ParametersOption {
+	return func(_ *InitParameters) {
+		BranchEligibilityGate = ProductionBranchEligibilityGate
+	}
 }
 
 // WithoutFoldedUpgrades makes a genesis of upgrade 0 alone, for a test of an upgrade that

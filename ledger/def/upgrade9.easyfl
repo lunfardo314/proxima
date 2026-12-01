@@ -1,0 +1,205 @@
+// Library upgrade 9: the branch lottery (kb/library_upgrade9.md).
+//
+// Applied by BuildUpgrade9LibraryAt on top of the library of upgrade 8: every function
+// here replaces one of the same name and number of arguments, so the upgrade adds no
+// symbol. {{.UpgradeSlot}} is filled from the slot the upgrade is listed at, folded into a
+// genesis it is 0; {{.Gate}} is the eligibility threshold, ledger.BranchEligibilityGate.
+
+// ---- the bonus: a fixed 1 PROX, on top of chain inflation (invariant D10) ----
+
+// Replaced: the branch bonus is a fixed 1 PROX. The name is kept from upgrade 7, where the
+// sequencer chose the bonus, because a new name would be a new symbol.
+func _chosenBranchBonus : u64/1000000
+
+// Replaced: the sequencer output of a branch carries exactly its one slot of chain
+// inflation plus the bonus, never the bonus instead of it, so winning never costs the
+// winner anything. Every other cross-slot transition carries one slot of chain inflation.
+// $0 - predecessor output (input) index
+func _expectedInflationAmount:
+if(
+  isZero(sub(txSlot, slotOfInputByIndex($0))),
+  u64/0,
+  if(
+     and(isBranchTransaction, equal(selfOutputIndex, txSequencerOutputIndex)),
+     add(chainInflationOneSlot(_predecessorInflatableAmount, slotOfInputByIndex($0)), _chosenBranchBonus),
+     chainInflationOneSlot(_predecessorInflatableAmount, slotOfInputByIndex($0))
+  )
+)
+
+// Replaced: with a fixed bonus there is no bid to reveal.
+func _sealedBidRevealed : 0x01
+
+// ---- the capital fields ----
+
+// Replaced: a produced sequencer output carries the extension tuple with the bid commitment
+// (element 0, now unused) and the capital fields: element 1, the inflatable amount of the
+// output its chain entered the current slot from (8 bytes); element 2, the same of the
+// chain's previous slot of activity (8 bytes), except on a branch, where it is the branch's
+// lottery capital: the smaller of the predecessor's elements 1 and 2, or 0 when the
+// predecessor's chain entered its slot through its own branch (the previous winner sits
+// out); element 3, 1 if the chain entered the current slot through its own branch, else 0
+// (1 byte). Set when the chain enters a slot, copied through the rest of it. A predecessor
+// without the fields (made before the upgrade) reads as zeros.
+func _seqExtensionShape :
+and(
+   require(
+      lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(selfNumConstraints)),
+      !!!sequencer_output_must_carry_the_extension_element
+   ),
+   require(lessThan(u64/3, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields),
+   require(
+      or(
+         isZero(len(atTuple8(_selfSeqExtension, 0))),
+         equalUint(len(atTuple8(_selfSeqExtension, 0)), u64/20)
+      ),
+      !!!bid_commitment_must_be_20_bytes_or_empty
+   ),
+   require(
+      and(
+         equalUint(len(atTuple8(_selfSeqExtension, 1)), u64/8),
+         equalUint(len(atTuple8(_selfSeqExtension, 2)), u64/8),
+         equalUint(len(atTuple8(_selfSeqExtension, 3)), u64/1)
+      ),
+      !!!capital_fields_must_be_8_8_and_1_bytes
+   ),
+   require(
+      if(
+         equal(selfChainPredInputIndex, 0x),
+         and(
+            isZero(atTuple8(_selfSeqExtension, 1)),
+            isZero(atTuple8(_selfSeqExtension, 2)),
+            isZero(atTuple8(_selfSeqExtension, 3))
+         ),
+         if(
+            _inputSameSlot(selfChainPredInputIndex),
+            and(
+               equal(
+                  atTuple8(_selfSeqExtension, 1),
+                  if(
+                     and(
+                        lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+                        lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
+                     ),
+                     atTuple8(_predSeqExtension, 1),
+                     u64/0
+                  )
+               ),
+               equal(
+                  atTuple8(_selfSeqExtension, 2),
+                  if(
+                     and(
+                        lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+                        lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
+                     ),
+                     atTuple8(_predSeqExtension, 2),
+                     u64/0
+                  )
+               ),
+               equal(
+                  atTuple8(_selfSeqExtension, 3),
+                  if(
+                     and(
+                        lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+                        lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
+                     ),
+                     atTuple8(_predSeqExtension, 3),
+                     0x00
+                  )
+               )
+            ),
+            and(
+               equalUint(atTuple8(_selfSeqExtension, 1), _predecessorInflatableAmount),
+               equal(
+                  atTuple8(_selfSeqExtension, 2),
+                  if(
+                     and(
+                        lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+                        lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
+                     ),
+                     if(
+                        not(isBranchTransaction),
+                        atTuple8(_predSeqExtension, 1),
+                        if(
+                           equal(atTuple8(_predSeqExtension, 3), 0x01),
+                           u64/0,
+                           if(
+                              lessThan(atTuple8(_predSeqExtension, 1), atTuple8(_predSeqExtension, 2)),
+                              atTuple8(_predSeqExtension, 1),
+                              atTuple8(_predSeqExtension, 2)
+                           )
+                        )
+                     ),
+                     u64/0
+                  )
+               ),
+               equal(atTuple8(_selfSeqExtension, 3), if(isBranchTransaction, 0x01, 0x00))
+            )
+         )
+      ),
+      !!!wrong_capital_fields
+   )
+)
+
+// ---- capital enters a slot early (R1, R2) and the eligibility gate ----
+
+// Replaced (R1): as in upgrade 2, and in the pre-branch zone the chain predecessor is not
+// the sequencer's own branch, so a sequencer's capital enters a slot by tick 102, where
+// the others can still take it in. The bootstrap chain is exempt.
+func checkPreBranchConsolidationTicks :
+or(
+   lessOrEqualThan(
+      uint8Bytes(txTick),
+      sub(
+         constMaxTickValuePerSlot,
+         constPreBranchConsolidationTicks
+      )
+   ),
+   require(
+      and(
+         equal(numInputs, u64/1),
+         not(equal(selfChainPredInputIndex, 0x)),
+         _inputSameSlot(selfChainPredInputIndex),
+         or(
+            equal(_selfChainID, constBootstrapChainID),
+            not(_predIsBranch(selfChainPredInputIndex))
+         )
+      ),
+      !!!sequencer_transaction_violates_pre-branch_consolidation_ticks_constraint
+   )
+)
+
+// Replaced: as in upgrade 7 (a branch consumes only its stem and its chain predecessor), and:
+// the gate, a branch is valid only if bytes 8-15 of its stem's VRF output are below the
+// threshold, so that only some sequencers may branch in a slot (the first branch after genesis
+// exempt); R2, the chain predecessor
+// is a milestone, not a branch, of the parent branch's slot or later, so no capital enters
+// at the slot boundary. The bootstrap chain is exempt from R2, not from the gate.
+func _branchInputs :
+or(
+   not(isBranchTransaction),
+   and(
+      require(equalUint(numInputs, u64/2), !!!branch_must_consume_only_its_stem_and_chain_predecessor),
+      require(or(_consumedIsStem(0x00), _consumedIsStem(0x01)), !!!branch_must_consume_its_predecessor_stem),
+      or(
+         // the first branch after genesis, on the genesis stem, is exempt: it distributes the supply
+         isZero(slotOfInputByIndex(if(_consumedIsStem(0x00), 0x00, 0x01))),
+         require(
+            lessThan(slice(vrfProofToHash(vrfProofOnSuccessor), 8, 15), {{.Gate}}),
+            !!!branch_not_eligible_in_this_slot
+         )
+      ),
+      or(
+         equal(_selfChainID, constBootstrapChainID),
+         require(
+            and(
+               not(_predIsBranch(selfChainPredInputIndex)),
+               lessOrEqualThan(
+                  uint8Bytes(slotOfInputByIndex(if(_consumedIsStem(0x00), 0x00, 0x01))),
+                  uint8Bytes(slotOfInputByIndex(selfChainPredInputIndex))
+               )
+            ),
+            !!!branch_must_extend_a_milestone_of_the_parent_slot_or_later
+         )
+      )
+   )
+)

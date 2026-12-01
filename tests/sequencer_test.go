@@ -202,13 +202,15 @@ func Test5SequencersIdlePruner(t *testing.T) {
 // WithProduceBranches. seq0 must never issue a branch transaction, yet keep producing
 // (non-branch) milestones; meanwhile the rest of the network (bootstrap + seq1) keeps branching,
 // so the ledger still advances and seq0's milestones ride into committed state via those
-// branches. Runtime ≈ 20s.
+// branches. Runtime ≈ 20s. Before library upgrade 9 only: from it every eligible sequencer branches
+// and the option has no effect.
 func TestSeqDoNotProduceBranches(t *testing.T) {
 	const (
 		maxSlots    = 1000
 		nSequencers = 2 // in addition to bootstrap
 		runTime     = 15 * time.Second
 	)
+	withGenesisFoldingUpgrades(t, 8)
 	testData := initMultiSequencerTest(t, nSequencers, true)
 
 	var noBranchBranches, noBranchMilestones atomic.Int32

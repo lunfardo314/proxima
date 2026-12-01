@@ -121,6 +121,8 @@ type Monitor struct {
 	// observed is the contest window: mine-chain transits seen on the wire,
 	// newest last. Written by the stream subscription, read per request.
 	observed []mineObservation
+	// uptime keeps the per-branch lookups of the sequencers' uptime
+	uptime *api.UptimeCounter
 }
 
 // mineObservation is one transit seen on the mining stream. Transits that lost
@@ -138,7 +140,7 @@ type mineObservation struct {
 // Register wires the monitor page and its JSON endpoint, and starts the
 // background collector.
 func Register(addHandler func(string, func(http.ResponseWriter, *http.Request)), env Env) *Monitor {
-	m := &Monitor{env: env}
+	m := &Monitor{env: env, uptime: api.NewUptimeCounter()}
 	addHandler(api.PathMonitor, servePage)
 	addHandler(api.PathMonitorData, m.serveData)
 	env.SubscribeMiningTx(m.observeMiningTx)
@@ -365,9 +367,11 @@ type sequencerRow struct {
 	ChainID string `json:"chain_id"`
 	Name    string `json:"name"`
 	Balance uint64 `json:"balance"`
-	// AskedBonus is the branch bonus the sequencer asks, in motes: its `bonus` setting, the default
-	// when not set. It decides from library upgrade 7.
-	AskedBonus       uint64 `json:"asked_bonus,omitempty"`
+	// Capital is the sequencing capital: own balance plus the frozen coverage, the capital the
+	// lottery of library upgrade 9 weighs a branch by
+	Capital uint64 `json:"capital"`
+	// Uptime is the slots of the last 360 with an ordinary milestone in the agreed history
+	Uptime           uint32 `json:"uptime"`
 	DelegatedCapital uint64 `json:"delegated_capital"`
 	NumDelegations   int    `json:"num_delegations"`
 	LastActiveSlot   uint32 `json:"last_active_slot"`
@@ -640,11 +644,11 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 				row := &sequencerRow{
 					ChainID:        o.ChainID.StringHex(),
 					Balance:        o.Output.TokenBalance(),
+					Capital:        o.Output.TokenBalance() + uint64(max(o.Output.FrozenCoverage(0), 0)),
 					LastActiveSlot: o.ID.Slot(),
 				}
 				if sd, err := ledger.ParseSequencerData(o.Output); err == nil {
 					row.Name = sd.Name()
-					row.AskedBonus = sd.BranchBonus()
 				}
 				row.Bootstrap = api.ProducedByBootstrapTx(m.env.TxBytesStore(), o.ID)
 				seqRows[o.ChainID] = row
@@ -685,8 +689,18 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 	}
 
 	lrbSlot := br.Slot()
+	seqIDs := make([]base.ChainID, 0, len(seqRows))
+	for id := range seqRows {
+		seqIDs = append(seqIDs, id)
+	}
+	uptime := m.uptime.Count(m.env.StateStore(), br, seqIDs)
+	for i := range candidates {
+		candidates[i].Uptime = uptime[candidates[i].ID]
+		candidates[i].C1 = txbuildercore.LotteryC1(br.Supply)
+	}
 	ratings := api.DelegationRatings(candidates, lrbSlot)
 	for chainID, row := range seqRows {
+		row.Uptime = uptime[chainID]
 		row.DelegatedCapital = delegatedTo[chainID]
 		row.NumDelegations = delegationsTo[chainID]
 		row.Active = !row.Bootstrap && lrbSlot < row.LastActiveSlot+activeSequencerSlots
@@ -746,23 +760,15 @@ func fillMining(mn *fairLaunchLive, o *ledger.OutputWithChainID, lib *ledger.Lib
 }
 
 // fillNetworkAggregates derives the totals and the decentralization figures
-// from the collected sequencer rows, and orders the rows for the page: the
-// draw order of the delegation rating, the unrated after by capital.
+// from the collected sequencer rows, and orders the rows for the page by
+// capital, largest first; the page can reorder them by the delegation rating.
 func (m *Monitor) fillNetworkAggregates(ret *liveSection, lrbSlot uint32) {
 	nw := &ret.Network
-	position := func(r *sequencerRow) int {
-		if r.Rating != nil {
-			return r.Rating.Position
-		}
-		return 0
-	}
 	sort.Slice(nw.Sequencers, func(i, j int) bool {
-		pi, pj := position(&nw.Sequencers[i]), position(&nw.Sequencers[j])
-		if pi != pj {
-			return pj == 0 || (pi != 0 && pi < pj)
+		if nw.Sequencers[i].Capital != nw.Sequencers[j].Capital {
+			return nw.Sequencers[i].Capital > nw.Sequencers[j].Capital
 		}
-		return nw.Sequencers[i].Balance+nw.Sequencers[i].DelegatedCapital >
-			nw.Sequencers[j].Balance+nw.Sequencers[j].DelegatedCapital
+		return nw.Sequencers[i].ChainID < nw.Sequencers[j].ChainID
 	})
 	nw.NumSequencers = len(nw.Sequencers)
 	for i := range nw.Sequencers {

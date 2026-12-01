@@ -220,7 +220,14 @@ func New(par Params) (*SeqTxBuilder, error) {
 	if !ret.doNotInflateMainChain {
 		// calculate main chain inflation amount
 		if ret.IsSlotBoundary() {
-			if ret.Library.HasUpgrade7() {
+			if ret.Library.HasUpgrade9() {
+				// one slot of chain inflation on the predecessor plus the fixed bonus, never the
+				// bonus instead of it (invariant D10)
+				ret.chainOutAmounts[ledger.AmountIndexInflation] = int64(ret.Library.ChainInflationOneSlot(
+					ret.chainInput.Output.TokenBalance()+uint64(ret.chainInput.Output.FrozenCoverage(0)),
+					ret.chainInput.Timestamp().Slot,
+				) + ledger.BranchBonus)
+			} else if ret.Library.HasUpgrade7() {
 				// the bonus the chain predecessor committed to: its own sequencer data's
 				ret.chainOutAmounts[ledger.AmountIndexInflation] = int64(ret.origSeqData.BranchBonus())
 			} else {
@@ -310,6 +317,11 @@ func (txb *SeqTxBuilder) BranchInflationAmount() uint64 {
 		return 0
 	}
 	return uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
+}
+
+// VRFProof is the VRF proof of the branch this txbuilder builds, nil on a non-branch.
+func (txb *SeqTxBuilder) VRFProof() []byte {
+	return txb.vrfProof
 }
 
 func (txb *SeqTxBuilder) ChainInput() *ledger.OutputWithChainID {
@@ -640,8 +652,12 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// compute cumulative inflation values for the chain constraint
 		totalInflation := uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
 		var chainInflation, branchBonus uint64
-		if txb.stemInput != nil {
-			// branch transaction: all inflation is branch bonus
+		if txb.stemInput != nil && txb.Library.HasUpgrade9() {
+			// branch transaction from upgrade 9: chain inflation plus the fixed bonus
+			branchBonus = ledger.BranchBonus
+			chainInflation = totalInflation - branchBonus
+		} else if txb.stemInput != nil {
+			// branch transaction before upgrade 9: all inflation is branch bonus
 			branchBonus = totalInflation
 		} else {
 			// non-branch transaction: all inflation is chain inflation
@@ -671,8 +687,11 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// the extension element of library upgrade 7, committing to the bonus of this output's own
 		// sequencer data: the next branch extending this output reveals it. Written before the
 		// upgrade too, where it is plain inline data, so the first branches after it find one.
+		// The capital fields of library upgrade 9 follow, set when the chain enters a slot and
+		// copied within it; written before the upgrade too, so the first branches after it find them.
 		commitment := ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, txb.TxData.Timestamp.Slot))
-		idxExt := o.MustPushConstraint(ledger.SeqExtensionBytecode(commitment))
+		capital := ledger.NextSeqCapitalFields(txb.chainInput.Output, txb.chainInput.ID.Slot(), txb.TxData.Timestamp.Slot, txb.stemInput != nil)
+		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(commitment, capital))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
 	}))
 	if err != nil {
@@ -687,8 +706,9 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		txb.SetSequencerData(chainOutIdx, txbuildercore.SequencerOutputIndexNone)
 		return nil
 	}
-	if txb.Library.HasUpgrade7() {
-		// reveal the salt of the bid the chain predecessor committed to
+	if txb.Library.HasUpgrade7() && !txb.Library.HasUpgrade9() {
+		// reveal the salt of the bid the chain predecessor committed to (upgrade 7 only: from
+		// upgrade 9 the bonus is fixed and there is no bid)
 		util.Assertf(len(txb.TxData.TxConstraints) == ledger.BranchSaltTxConstraintIndex, "branch: the salt must be the first tx constraint")
 		salt := bidSalt(txb.privateKey, txb.chainInput.ID.Slot())
 		txb.PushTxConstraint(easyfl.InlineDataBytecode(salt[:]))

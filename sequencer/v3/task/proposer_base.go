@@ -31,7 +31,15 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 			extBaselineHex = extBaseline.StringHex()
 		}
 	}
-	if !extend.VID.IsBranchTransaction() && extend.VID.Slot()+1 != t.targetTs.Slot {
+	// From library upgrade 9 a branch extends a milestone, never the own branch (R2; the bootstrap
+	// chain is exempt), and after a slot without a branch the own milestone of the parent's slot,
+	// two slots back (kb/library_upgrade9.md).
+	upgrade9 := ledger.L(t.targetTs.Slot).HasUpgrade9()
+	if upgrade9 && extend.VID.IsBranchTransaction() && t.SequencerID() != base.BoostrapSequencerID {
+		t.Tracef(TraceTagBaseProposerExit, "tryBranchProposal %s: own latest %s is a branch (R2)", t.Name, extend.IDStringShort)
+		return nil
+	}
+	if !upgrade9 && !extend.VID.IsBranchTransaction() && extend.VID.Slot()+1 != t.targetTs.Slot {
 		t.Log().Warnf("tryBranchProposal-%s: OUT_OF_REACH target=%d extend=%s extSlot=%d extIsBranch=%v extIsVirtual=%v extBaselineSlot=%d",
 			t.Name, t.targetTs.Slot, extend.IDStringShort(), extend.VID.Slot(), extend.VID.IsBranchTransaction(), extend.VID.IsVirtualTx(), extBaselineSlot)
 		return nil
@@ -60,6 +68,12 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 	if err != nil {
 		t.Log().Warnf("tryBranchProposal-%s: PROPOSAL_FAIL target=%d extend=%s err=%v",
 			t.Name, t.targetTs.Slot, extend.IDStringShort(), err)
+		return nil
+	}
+	if upgrade9 && extBaselineSlot != 0 && !ledger.BranchEligibleProof(prop.SeqTxBuilder.VRFProof()) {
+		// the ledger would refuse the branch: not eligible in this slot on this parent
+		t.Tracef(TraceTagBaseProposerExit, "tryBranchProposal %s: not eligible in slot %d", t.Name, t.targetTs.Slot)
+		prop.Close()
 		return nil
 	}
 

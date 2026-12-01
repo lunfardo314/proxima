@@ -1008,7 +1008,8 @@ var BonusTermActivationSlot uint32
 // issuer whether its sequencer output is consumed or not (ledger.TieBreakScoreTerm); classical
 // coverage keeps the bonus as the tokens it is. With counted, the bonus is taken back only when the
 // sequencer output's weight entered the delta: over the shared part of a branch's delta a consumed
-// output counts only when its consumer is shared.
+// output counts only when its consumer is shared. From library upgrade 9 the term is the
+// baseline's lottery term T instead of sigma x u - B (ledger.LotteryScoreTerm).
 func (a *attacher) scoreBonusAdjustment(counted func(vertex.WrappedOutput) bool) uint64 {
 	bl := a.pastCone.GetBaseline()
 	a.Assertf(bl != nil, "baseline != nil")
@@ -1016,15 +1017,26 @@ func (a *attacher) scoreBonusAdjustment(counted func(vertex.WrappedOutput) bool)
 	if !lib.HasUpgrade7() || bl.Slot() < BonusTermActivationSlot {
 		return a.coverageDeltaAdjustment()
 	}
+	if lib.HasUpgrade9() {
+		rank, found := a.Branches().LotteryRank(*bl)
+		a.Assertf(found, "can't find branch data for baseline %s", bl.StringShort)
+		return ledger.LotteryScoreTerm(rank.T, a.baselineSeqOutputCounted(counted))
+	}
 	draw, bonus, found := a.Branches().TieBreakData(*bl)
 	a.Assertf(found, "can't find branch data for baseline %s", bl.StringShort)
-	seqOutID, _ := a.Branches().SequencerOutputID(*bl)
+	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, draw, bonus, a.baselineSeqOutputCounted(counted))
+}
+
+// baselineSeqOutputCounted tells whether the baseline branch's sequencer output is counted in the
+// delta: consumed in the past cone, and over the shared part of a branch's delta only when its
+// consumer is shared.
+func (a *attacher) baselineSeqOutputCounted(counted func(vertex.WrappedOutput) bool) bool {
+	seqOutID, _ := a.Branches().SequencerOutputID(*a.pastCone.GetBaseline())
 	wOut := AttachOutputID(seqOutID, a)
-	consumed := a.pastCone.IsConsumed(wOut)
 	if counted != nil {
-		consumed = counted(wOut)
+		return counted(wOut)
 	}
-	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, draw, bonus, consumed)
+	return a.pastCone.IsConsumed(wOut)
 }
 
 func (a *attacher) CheckConflicts(ctx context.Context) (*vertex.WrappedOutput, error) {

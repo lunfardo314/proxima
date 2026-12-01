@@ -41,7 +41,7 @@ A branch is valid only if
     U₂ < ⌊2^64 / 3⌋ = 6,148,914,691,236,517,205        U₂ = bytes 8-15, big-endian, of vrfProofToHash(the branch's stem VRF proof)
 
 - The VRF message is the parent's VRF output and the slot, so a sequencer knows its eligibility as soon as it has chosen its parent, and can compute it for the following slot on the same parent too.
-- No exemption, the bootstrap chain included.
+- One exemption: the first branch after genesis, on the genesis stem (slot 0), which distributes the initial supply; without it a new ledger folding the upgrade would fail to start two times in three. Every other branch, the bootstrap chain's included, passes the gate.
 - The lottery (3.5) reads bytes 0-7 of the same output: the gate and the lottery are independent draws.
 
 ### 3.2 The bonus (ledger, D10)
@@ -61,7 +61,7 @@ For this, every sequencer output carries three small fields. The sequencer write
 **The three fields.** They are elements 1, 2 and 3 of the sequencer output's extension tuple (the tuple at `seqExtensionConstraintIndex`, 6):
 
 - **e1 (8 bytes): the capital the chain had when it entered the current slot.** "Capital" here is the inflatable amount of the output it came from: its own balance plus its frozen coverage at epoch 0, the same amount chain inflation is computed on (`_predecessorInflatableAmount`).
-- **e2 (8 bytes): the same value one step earlier,** from the last slot before the current one in which the chain was active. It is the previous slot's e1, carried forward.
+- **e2 (8 bytes): the same value one step earlier,** from the last slot before the current one in which the chain was active. It is the previous slot's e1, carried forward. On a branch, e2 holds instead the branch's capital for the lottery (below), so that the lottery reads it from the branch itself.
 - **f (1 byte): 1 if the chain entered the current slot through its own branch,** which means that this sequencer won the previous slot; otherwise 0.
 
 **How they are filled in.** Let P be the output a sequencer output consumes from its own chain (its chain predecessor):
@@ -69,13 +69,13 @@ For this, every sequencer output carries three small fields. The sequencer write
 | the new sequencer output is | e1 | e2 | f |
 |---|---|---|---|
 | the first output of a new chain | 0 | 0 | 0 |
-| the first in a new slot, and a branch | the capital of P | P.e1 | 1 |
+| the first in a new slot, and a branch | the capital of P | the lottery capital: min(P.e1, P.e2), or 0 when P.f = 1 | 1 |
 | the first in a new slot, and an ordinary milestone | the capital of P | P.e1 | 0 |
 | a later milestone in the same slot | copied from P | copied from P | copied from P |
 
-So the values are set once, when the chain moves into a new slot, and then copied unchanged through the rest of that slot.
+So the values are set once, when the chain moves into a new slot, and then copied unchanged through the rest of that slot. A branch's own e2 is never carried forward: the chain's next entry into a slot takes e1, not e2.
 
-**How the lottery reads them.** A branch extends one milestone of its own chain, its chain predecessor P (rule R2, 3.4). The branch's capital for the lottery is:
+**How the lottery reads them.** A branch extends one milestone of its own chain, its chain predecessor P (rule R2, 3.4). The branch's capital for the lottery, which the ledger requires the branch to record as its own e2, is:
 
 - **min(P.e1, P.e2)** when P.f = 0: the smaller of the chain's capital at its last two entries into a slot;
 - **0** when P.f = 1: the chain won the previous slot and sits out this one (see below).
@@ -119,6 +119,8 @@ A branch commit prunes the spent transaction records of every horizon slot from 
 - **Lazy sequencers.** In slot t a sequencer is **lazy** when it is ineligible for both t+1 and t+2 on the current parent and has no tag-along or delegation request waiting at its first move. A lazy sequencer issues two milestones:
   1. **entry** at tick 9: extends its chain and endorses the branch; its sequencer data carries the lazy flag;
   2. **vote**, once, in the pre-branch zone: extends its chain and endorses the heaviest milestones it holds.
+
+  **A sequencer below the soft bound of upgrade 7** (less than 20,000 PROX of its own and less than 100,000 PROX of coverage, `QualifiesForBranch`) can never branch, so it is always lazy, whatever its draws. The same bound keeps it out of the pre-branch zone, so its vote goes out by tick 102. The bound itself is unchanged.
 
   It turns into a full sequencer (all milestones, no branch) for the rest of the slot as soon as a tag-along or delegation request arrives, or when its entry is not in the past cone of the leading lines by the time the eligible sequencers' closing milestones begin. Eligible sequencers prefer flagged milestones when choosing endorsements. A config key `sequencer.never_lazy` (default `false`) set to `true` turns laziness off.
 - **Synced:** a node reports synced while the latest branch is at most two slots old.
@@ -260,7 +262,7 @@ The constants C1/C2 (k = 110), κ and the lottery live in Go release constants, 
 ### 5.2 Node and sequencer
 
 - **Lottery term:** replaces σ·u − B in `ledger.TieBreakScoreTerm`, `ledger.TieBreakKey`, `attacher.scoreBonusAdjustment` and the exact tie-break of `core/vertex/cmp.go`, from slot X; the bonus is taken out of the score whether consumed or not (`TieBreakOffset` to settle). The curve g, the draw E and the term T are computed exactly as Annex A specifies, in integers (128-bit intermediate products, log2 in Q32.32); the annex's test vectors are unit tests.
-- **D9:** every value read is carried by a transaction (the capital fields on the consumed chain predecessor, the supply on the parent's stem, the branch's own VRF proof); nothing is summed over the state.
+- **D9:** every value read is carried by the branch itself (the lottery capital, its e2; the parent's supply, its stem's supply less the slot's inflation; its VRF proof), so a node holding only the stored branch ranks it like one holding the transaction; nothing is summed over the state.
 - **Pruning across gaps:** `core/core_modules/branches/branches.go`, the txID pruning.
 - **Uptime for the rating** (3.8): computed in the API from the last 360 branches of the latest reliable branch's lineage, a point lookup per branch and sequencer; served in `get_sequencers`. The rating itself (`ledger/txbuildercore/seq_rating.go`) drops balance, the frozen-to-balance ratio and the two transit criteria, and excludes a cut of 0.
 - **Monitor** (3.8): `api/monitor/monitor.go` (the sequencer rows: capital, delegated share and uptime instead of balance, asked bonus and the delegation count) and `monitor.html` (the columns and the two sort orders).
@@ -270,7 +272,7 @@ The constants C1/C2 (k = 110), κ and the lottery live in Go release constants, 
 
 ### 5.3 Activation
 
-One release lists the upgrade at slot X: the gate, the bonus, the capital fields, R1, R2, the lottery, pruning across gaps and the sequencer changes switch on together. Shared coverage is already in force. Wallet and rating changes ship in the same release and apply at once.
+X is tentatively slot 424000, Monday 2026-12-07 12:34:59 UTC. One release lists the upgrade at slot X: the gate, the bonus, the capital fields, R1, R2, the lottery, pruning across gaps and the sequencer changes switch on together. Shared coverage is already in force. Wallet and rating changes ship in the same release and apply at once.
 
 ### 5.4 Tests and rehearsal
 

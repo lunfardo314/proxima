@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"github.com/lunfardo314/proxima/sequencer/mine"
+	"github.com/lunfardo314/proxima/util/vrf"
 	"os"
 	"runtime"
 	"sync"
@@ -133,6 +134,14 @@ type (
 		loopCheckpoint *checkpoints.Checkpoints
 		// startSlot is the slot in which the sequencer started (see RankByScore)
 		startSlot atomic.Uint32
+		// eligibility caches eligibleForSlot per parent branch and slot
+		eligibilityMutex sync.Mutex
+		eligibility      map[eligibilityKey]bool
+	}
+
+	eligibilityKey struct {
+		parent base.TransactionID
+		slot   uint32
 	}
 
 	pendingSubmitStatus struct {
@@ -193,6 +202,7 @@ func New(env Environment, seqID base.ChainID, controllerKey ed25519.PrivateKey, 
 		sequencerID:   seqID,
 		controllerKey: controllerKey,
 		ownMilestones: make(map[*vertex.WrappedTx]outputsWithTime),
+		eligibility:   make(map[eligibilityKey]bool),
 		config:        cfg,
 		log:           log,
 		budgetLevel:   maxBudgetLevel, // start at full budget
@@ -1069,8 +1079,51 @@ func (seq *Sequencer) NumMilestones() int {
 func (seq *Sequencer) noBranchMode() bool {
 	// the branch is for the next slot, so the minimum is that slot's: at an upgrade raising it,
 	// the decision falls in the slot before
+	next := ledger.TimeNow().Slot + 1
+	if ledger.L(next).HasUpgrade9() {
+		// from library upgrade 9 every sequencer above the minimum branches when it is eligible:
+		// produce_branches has no effect
+		return seq.belowMinBalance(next) || !seq.eligibleForSlot(next)
+	}
 	return (!seq.config.ProduceBranches && seq.SequencerID() != base.BoostrapSequencerID) ||
 		seq.belowMinBalance(ledger.TimeNow().Slot+1)
+}
+
+// eligibleForSlot tells whether this sequencer's branch of slot would pass the gate of library
+// upgrade 9 on the stem of the branch its latest milestone is built on. The VRF proof is
+// deterministic, so it is computed once per parent and slot. True when it cannot tell.
+func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
+	ms := seq.GetLatestMilestone(seq.sequencerID)
+	if ms == nil {
+		return true
+	}
+	parent, ok := ms.BaselineBranch()
+	if !ok || parent.Slot() == 0 {
+		// the first branch after genesis is exempt from the gate
+		return true
+	}
+	seq.eligibilityMutex.Lock()
+	defer seq.eligibilityMutex.Unlock()
+
+	key := eligibilityKey{parent: parent, slot: slot}
+	if v, found := seq.eligibility[key]; found {
+		return v
+	}
+	bd := seq.Branches().Get(parent)
+	if bd == nil {
+		return true
+	}
+	stem, ok := bd.Stem.Output.StemLock()
+	if !ok {
+		return true
+	}
+	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
+	eligible := err == nil && ledger.BranchEligibleProof(proof)
+	if len(seq.eligibility) >= 64 {
+		clear(seq.eligibility)
+	}
+	seq.eligibility[key] = eligible
+	return eligible
 }
 
 // belowMinBalance tells whether the own balance on the latest milestone is under the ledger's

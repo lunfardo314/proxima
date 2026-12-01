@@ -24,37 +24,50 @@ func withLife(c SequencerCandidate, life uint32, transits uint64) SequencerCandi
 	return c
 }
 
-// Ranks under the five delegation criteria: share descending, balance
-// descending, frozen/balance ascending, transits and the transit rate, both
-// capped at the median, descending. Equal values share the rank of the first of
-// them (1, 2, 2, 4), and the rating is the weighted sum: the share six times,
-// balance and DE once, each liveness criterion twice. The list comes back best first. Candidate 2 issued three times the
-// transits of candidate 1, the median, and gains nothing for it: a pace faster
-// than the median's does not climb the rating.
+// Ranks under the three delegation criteria: the share left descending (the cut ascending), counted
+// twice, the uptime descending and the range fit descending, once each. Equal values share the rank
+// of the first of them, and the list comes back best first.
 func TestRateSequencersDelegation(t *testing.T) {
-	c := []SequencerCandidate{
-		withLife(cand(1, 900, 1000, 500, 0), 100, 100), // share 1, balance 1, DE 1/2 -> 3, transits 100, the median -> 1, rate 1, the median -> 1
-		withLife(cand(2, 900, 100, 10, 0), 600, 300),   // share 1, balance 3, DE 1/10 -> 1, transits 300, above the median -> 1, rate 1/2 -> 3
-		withLife(cand(3, 800, 500, 100, 0), 40, 50),    // share 3, balance 2, DE 1/5 -> 2, transits 50 -> 3, rate 5/4, above the median -> 1
+	const c1 = 1_000_000_000 // 1000 PROX; a delegation of 1 PROX is a small step on the curve
+	withUptime := func(c SequencerCandidate, uptime uint32) SequencerCandidate {
+		c.Uptime, c.C1 = uptime, c1
+		return c
 	}
-	rated := RateSequencers(c, DelegationCriteria)
+	c := []SequencerCandidate{
+		withUptime(cand(1, 900, c1/10, 0, 0), 300),   // cut 1, uptime 3, below the range: fit 0.6 -> 2
+		withUptime(cand(2, 900, c1+c1/2, 0, 0), 360), // cut 1, uptime 1, inside the range: fit 1 -> 1
+		withUptime(cand(3, 800, 3*c1, 0, 0), 360),    // cut 3, uptime 1, above the range: fit 1/2 -> 3
+	}
+	rated := RateSequencers(c, DelegationCriteria(0))
 	require.Len(t, rated, 3)
 
 	byID := map[byte]RatedSequencer{}
 	for _, r := range rated {
 		byID[last(&r)] = r
 	}
-	require.Equal(t, []int{1, 1, 3, 1, 1}, byID[1].Ranks)
-	require.Equal(t, []int{1, 3, 1, 1, 3}, byID[2].Ranks)
-	require.Equal(t, []int{3, 2, 2, 3, 1}, byID[3].Ranks)
-	require.Equal(t, 6*1+1+3+2*1+2*1, byID[1].Rating)
-	require.Equal(t, 6*1+3+1+2*1+2*3, byID[2].Rating)
-	require.Equal(t, 6*3+2+2+2*3+2*1, byID[3].Rating)
+	require.Equal(t, []int{1, 3, 2}, byID[1].Ranks)
+	require.Equal(t, []int{1, 1, 1}, byID[2].Ranks)
+	require.Equal(t, []int{3, 1, 3}, byID[3].Ranks)
+	require.Equal(t, 2*1+3+2, byID[1].Rating)
+	require.Equal(t, 2*1+1+1, byID[2].Rating)
+	require.Equal(t, 2*3+1+3, byID[3].Rating)
 
-	require.Equal(t, byte(1), last(&rated[0]))
-	require.Equal(t, byte(2), last(&rated[1]))
-	require.Equal(t, byte(3), last(&rated[2]))
+	require.Equal(t, []byte{2, 1, 3}, []byte{last(&rated[0]), last(&rated[1]), last(&rated[2])})
 	require.Equal(t, []int{3, 2, 1}, []int{rated[0].Weight, rated[1].Weight, rated[2].Weight})
+}
+
+// The range fit follows the curve: inside [C1, C2] a delegation adds its full amount, below C1 less
+// than itself, above C2 half of it.
+func TestRangeFit(t *testing.T) {
+	const c1 = 1_000_000_000
+	at := func(capital uint64) SequencerCandidate { return SequencerCandidate{Balance: capital, C1: c1} }
+	inside, below, above := at(c1+c1/2), at(c1/10), at(3*c1)
+	const d = 1_000_000
+	require.EqualValues(t, d, inside.RangeFit(d))
+	require.Less(t, below.RangeFit(d), uint64(d))
+	require.EqualValues(t, d/2, above.RangeFit(d))
+	// without C1 the fit is 0 for everyone and decides nothing
+	require.Zero(t, (&SequencerCandidate{Balance: c1}).RangeFit(d))
 }
 
 // The tag-along criteria are the minimum fee ascending, counted five times,
@@ -114,29 +127,11 @@ func TestTransitRateCappedAtMedian(t *testing.T) {
 	require.Equal(t, []int{1, 2}, []int{two[0].Ranks[0], two[1].Ranks[0]})
 }
 
-// The frozen-to-balance comparison is exact on products that overflow 64
-// bits, and a zero balance is the worst ratio, behind any candidate with a
-// balance, however much is frozen on it.
-func TestFrozenToBalanceCompare(t *testing.T) {
-	big := uint64(1) << 62
-	a := cand(1, 0, big, big-1, 0)   // just under 1
-	b := cand(2, 0, big-1, big-1, 0) // exactly 1
-	require.True(t, lessFrozenToBalance(&a, &b))
-	require.False(t, lessFrozenToBalance(&b, &a))
-	require.False(t, lessFrozenToBalance(&a, &a))
-
-	zero := cand(3, 0, 0, 0, 0)
-	full := cand(4, 0, 1, 1<<63, 0)
-	require.True(t, lessFrozenToBalance(&full, &zero))
-	require.False(t, lessFrozenToBalance(&zero, &full))
-	require.False(t, lessFrozenToBalance(&zero, &zero))
-}
-
 // The draw is linear in position: of N(N+1)/2 tickets the best holds N, the
 // worst one. Every ticket lands on exactly one candidate.
 func TestDrawSequencer(t *testing.T) {
 	c := []SequencerCandidate{cand(1, 900, 3, 0, 0), cand(2, 900, 2, 0, 0), cand(3, 900, 1, 0, 0)}
-	rated := RateSequencers(c, DelegationCriteria)
+	rated := RateSequencers(c, DelegationCriteria(0))
 	require.Equal(t, 6, DrawWeightTotal(len(rated)))
 
 	hits := map[byte]int{}
@@ -149,15 +144,15 @@ func TestDrawSequencer(t *testing.T) {
 	}
 	require.Equal(t, map[byte]int{1: 3, 2: 2, 3: 1}, hits)
 
-	single := RateSequencers(c[:1], DelegationCriteria)
+	single := RateSequencers(c[:1], DelegationCriteria(0))
 	require.Equal(t, byte(1), last(DrawSequencer(single, func(n int) int { return 0 })))
 }
 
-// A delegation candidate must leave something and at least the wallet's
+// A delegation candidate must leave something, keep a cut itself, and leave at least the wallet's
 // floor; activity is measured from the LRB slot.
 func TestDelegationCandidatesAndActivity(t *testing.T) {
-	c := []SequencerCandidate{cand(1, 0, 1, 0, 0), cand(2, 500, 1, 0, 0), cand(3, 900, 1, 0, 0)}
-	require.Len(t, DelegationCandidates(c, 0, 0), 2)
+	c := []SequencerCandidate{cand(1, 0, 1, 0, 0), cand(2, 500, 1, 0, 0), cand(3, 900, 1, 0, 0), cand(4, 1000, 1, 0, 0)}
+	require.Len(t, DelegationCandidates(c, 0, 0), 2, "neither the one keeping everything nor the one keeping nothing")
 	require.Len(t, DelegationCandidates(c, 900, 0), 1)
 	require.Len(t, DelegationCandidates(c, 901, 0), 0)
 
@@ -165,6 +160,20 @@ func TestDelegationCandidatesAndActivity(t *testing.T) {
 	require.True(t, s.Active(100))
 	require.True(t, s.Active(100+ActiveSequencerSlots))
 	require.False(t, s.Active(101+ActiveSequencerSlots))
+}
+
+// A delegation is not placed where it lifts the target above C2, unless every target is there.
+func TestWithinLotteryRange(t *testing.T) {
+	const c1 = 1000
+	at := func(id byte, capital uint64) SequencerCandidate {
+		c := cand(id, 500, capital, 0, 0)
+		c.C1 = c1
+		return c
+	}
+	c := []SequencerCandidate{at(1, 1500), at(2, 1900), at(3, 2500)}
+	require.Len(t, WithinLotteryRange(c, 100), 2, "the one already above C2 is left out")
+	require.Len(t, WithinLotteryRange(c, 200), 1, "the one the delegation would lift above C2 too")
+	require.Len(t, WithinLotteryRange(c, 1000), 3, "none stays within: all are kept")
 }
 
 // The max_frozen bound: absent is unlimited, 0 leaves no room, and a bound

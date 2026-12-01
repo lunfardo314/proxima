@@ -173,7 +173,7 @@ func printSequencerData(seqUTXO *ledger.OutputWithChainID) {
 	glb.Infof("    pace           pace, ticks:               %d", sd.Pace())
 	glb.Infof("    freeze_bounds  enforce freeze bounds:     %v", sd.IsFreezeBoundsEnforced())
 	glb.Infof("    min_topup      minimum top-up request:    %s (floor %s)", util.Prox(max(sd.MinimumTopUp(), txbuildercore.MinimumTopUpAmount)), util.Prox(txbuildercore.MinimumTopUpAmount))
-	glb.Infof("    bonus          branch bonus asked:        %s (from library upgrade 7; at most %s)", util.Prox(sd.BranchBonus()), util.Prox(seqdata.DefaultBranchBonus))
+	glb.Infof("    bonus          branch bonus asked:        %s (library upgrades 7 and 8 only; at most %s)", util.Prox(sd.BranchBonus()), util.Prox(seqdata.DefaultBranchBonus))
 	frozen := seqUTXO.Output.FrozenCoverage(0)
 	if bound, limited := sd.MaxFrozenCoverage(); limited {
 		glb.Infof("    max_frozen     frozen coverage bound:     %s (frozen now %s)", util.Prox(bound), util.ProxSigned(frozen))
@@ -282,4 +282,19 @@ func printBranchStanding(consts *txbuildercore.Constants, seqUTXO *ledger.Output
 	} else {
 		glb.Infof("    under the bound: no branches and no fresh freezes; milestones and tag-alongs continue")
 	}
+	if consts.UpgradeIndex < 9 {
+		return
+	}
+	// the branch lottery of library upgrade 9: where the capital sits against the efficient range
+	lrb, _, err := glb.GetClient().GetLatestReliableBranch()
+	if err != nil {
+		glb.Infof("    (cannot read the latest reliable branch: %v)", err)
+		return
+	}
+	c1 := txbuildercore.LotteryC1(lrb.Supply)
+	const d = base.PROX
+	marginal := float64(txbuildercore.LotteryCurve(coverage+d, c1)-txbuildercore.LotteryCurve(coverage, c1)) / float64(d)
+	glb.Infof("    lottery capital %s, efficient range %s to %s, marginal efficiency %.2f",
+		util.Prox(coverage), util.Prox(c1), util.Prox(2*c1), marginal)
+	glb.Infof("    branch bonus: fixed %s on top of chain inflation (the bonus setting has no effect)", util.Prox(ledger.BranchBonus))
 }

@@ -72,9 +72,18 @@ var Upgrades = []*UpgradeDefinition{
 		Build:       BuildUpgrade8LibraryAt(Upgrade8Slot),
 		Fold:        BuildUpgrade8LibraryAt(0),
 	},
+	{
+		Slot:        Upgrade9Slot,
+		Description: "the branch lottery: eligibility gate, fixed bonus on top of chain inflation, capital fields, capital entering a slot early",
+		Build:       BuildUpgrade9LibraryAt(Upgrade9Slot),
+		Fold:        BuildUpgrade9LibraryAt(0),
+	},
 }
 
 // Upgrade8Slot is the activation slot of library upgrade 8: Sunday 2026-11-29 14:00:19 UTC.
+// Upgrade9Slot is the activation slot of library upgrade 9: Monday 2026-12-07 12:34:59 UTC (tentative).
+const Upgrade9Slot = 424000
+
 const Upgrade8Slot = 357000
 
 // Upgrade7Slot is the activation slot of library upgrade 7: 2026-11-20 19:30:59 UTC.

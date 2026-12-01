@@ -130,14 +130,20 @@ func target(idByte byte, share uint16, balance uint64) txbuildercore.SequencerCa
 
 // A pinned target is used when it is active and leaves anything. A random
 // draw goes by the delegation rating over the candidates leaving anything:
-// here the shares tie, so the balance decides the order and the best is
-// drawn 3 times out of 6, the worst once. A sequencer leaving nothing is
+// here the shares tie and the range fit decides nothing (no C1), so the uptime
+// decides the order and the best is drawn 3 times out of 6, the worst once. A sequencer leaving nothing is
 // never drawn. The delegation requires exactly what the drawn target leaves:
 // the wallet is a price taker.
 func TestSelectDelegationTarget(t *testing.T) {
-	active := []txbuildercore.SequencerCandidate{target(1, 600, 10), target(2, 0, 1000), target(3, 600, 100), target(4, 600, 1)}
+	withUptime := func(c txbuildercore.SequencerCandidate, uptime uint32) txbuildercore.SequencerCandidate {
+		c.Uptime = uptime
+		return c
+	}
+	active := []txbuildercore.SequencerCandidate{
+		withUptime(target(1, 600, 10), 300), target(2, 0, 1000), withUptime(target(3, 600, 100), 360), withUptime(target(4, 600, 1), 100),
+	}
 
-	// eligible are 1, 3, 4 (rating by balance: 3, 1, 4), tickets 3, 2, 1
+	// eligible are 1, 3, 4 (rating by uptime: 3, 1, 4), tickets 3, 2, 1
 	for r, want := range map[int]byte{0: 3, 2: 3, 3: 1, 4: 1, 5: 4} {
 		got, err := SelectDelegationTarget(active, nil, 0, func(n int) int {
 			require.Equal(t, 6, n)

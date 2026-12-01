@@ -64,6 +64,10 @@ func withheldBranch(br *vertex.WrappedTx) (withheld bool, reason string) {
 	if seen, ok := final.FirstSeen(); ok && seen.After(ledger.ClockTime(base.T(slot, 0))) {
 		return true, "its final milestone arrived after the slot boundary"
 	}
+	if ledger.L(slot).HasUpgrade9() {
+		// from library upgrade 9 the bonus is fixed: there is no bid to fork
+		return false, ""
+	}
 
 	// a fork of the chain in the previous slot committing to another bid: with several published
 	// commitments the issuer could choose its bid after seeing the others' branches. The reference

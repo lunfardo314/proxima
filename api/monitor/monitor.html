@@ -170,11 +170,6 @@ function prox(motes, digits) {
   return (Number(motes) / 1e6).toLocaleString(undefined,
     {minimumFractionDigits: d, maximumFractionDigits: d}) + ' PROX';
 }
-// bonusProx shows a bonus in PROX to the mote, without trailing zeros
-function bonusProx(motes) {
-  if (motes === undefined || motes === null) return '-';
-  return (Number(motes) / 1e6).toLocaleString(undefined, {maximumFractionDigits: 6}) + ' PROX';
-}
 function num(n) {
   if (n === undefined || n === null || Number.isNaN(Number(n))) return '-';
   return Number(n).toLocaleString();
@@ -642,24 +637,44 @@ function copyHex(td) {
 
 // renderSequencers lives in the census section: the sequencer chains are where
 // the chained capital sits, so they are reported here rather than as accounts.
+// seqSort is the order of the sequencer table: 'capital' (largest first, the
+// order the rows come in) or 'rating' (the draw order of the delegation rating,
+// the unrated last); remembered in this browser when storage allows
+let seqSort = 'capital';
+try { seqSort = localStorage.getItem('monitor.seqSort') || 'capital'; } catch (e) {}
+let lastSeqData = null;
+function setSeqSort(v) {
+  seqSort = v;
+  try { localStorage.setItem('monitor.seqSort', v); } catch (e) {}
+  if (lastSeqData) renderSequencers(lastSeqData);
+}
+
 function renderSequencers(d) {
-  const rows = (d.network && d.network.sequencers) || [];
+  lastSeqData = d;
+  let rows = ((d.network && d.network.sequencers) || []).slice();
   // the fold is static markup, folded by default; only its title and table are
   // rebuilt, so a fold someone opened stays open across polls
   const n = d.network || {};
   el('sequencers-fold').style.display = n.num_sequencers ? '' : 'none';
-  // P% is the probability a wallet drawing a random delegation target picks
-  // the sequencer (the delegation rating); the rows come in that order, the
-  // unrated last.
   // the counts cover every sequencer output, the list only those seen in the
-  // last 100 slots, top of the rating first
+  // last 100 slots
   el('sequencers-title').textContent = 'Sequencers · ' + num(n.num_sequencers) + ' sequencer outputs in total · ' +
           num(n.num_sequencers_active) + ' active · ' + num(rows.length) + ' listed, seen in the last 100 slots';
   if (!rows.length) { el('sequencers').innerHTML = ''; return; }
-  let h = '<div class="scroll"><table><tr>' +
+  if (seqSort === 'rating') {
+    const pos = s => s.rating ? s.rating.position : Infinity;
+    rows.sort((a, b) => pos(a) - pos(b));
+  }
+  const toggle = '<div style="margin:4px 0">sort by ' +
+    (seqSort === 'capital' ? '<b>capital</b>' : '<a href="#" onclick="setSeqSort(\'capital\');return false">capital</a>') + ' · ' +
+    (seqSort === 'rating' ? '<b>delegation rating</b>' : '<a href="#" onclick="setSeqSort(\'rating\');return false">delegation rating</a>') + '</div>';
+  // P% is the probability a wallet drawing a random delegation target picks the
+  // sequencer (the delegation rating)
+  let h = toggle + '<div class="scroll"><table><tr>' +
           '<th>#</th><th>Name</th><th>Chain ID</th><th title="draw probability as a random delegation target">P%</th>' +
-          '<th>Balance</th><th title="branch bonus the sequencer asks: its bonus setting, 5 PROX when not set; decides ties from library upgrade 7">Bonus asked</th>' +
-          '<th>Delegated (frozen)</th><th>Delegations</th>' +
+          '<th title="own balance plus frozen coverage: the capital the branch lottery weighs">Capital</th>' +
+          '<th title="frozen coverage, the delegated part of the capital">Delegated</th>' +
+          '<th title="slots of the last 360 with an ordinary milestone in the agreed history">Uptime</th>' +
           '<th>Coverage delta</th><th>Last active, slots ago</th></tr>';
   // the coverage delta reaching the list's maximum is shown in green: the
   // sequencers on the heaviest milestone
@@ -667,11 +682,12 @@ function renderSequencers(d) {
   rows.forEach(s => { if (s.coverage_delta !== undefined) maxCov = Math.max(maxCov, Number(s.coverage_delta)); });
   rows.forEach((s, i) => {
     const covTop = s.coverage_delta !== undefined && maxCov > 0 && Number(s.coverage_delta) === maxCov;
+    const capital = Number(s.capital || 0), frozen = Math.max(0, capital - Number(s.balance || 0));
     h += '<tr><td>' + (i + 1) + '</td><td>' + esc(s.name || '-') + '</td><td class="mono">' + esc(shortHex(s.chain_id)) + '</td><td>' +
          (s.rating ? s.rating.probability.toFixed(1) + '%' : '-') + '</td><td>' +
-         prox(s.balance) + '</td><td>' + bonusProx(s.asked_bonus) + '</td><td>' + prox(s.delegated_capital) +
-         (s.max_frozen === undefined ? '' : ' / max ' + prox(s.max_frozen)) + '</td><td>' + num(s.num_delegations) +
-         (s.max_frozen_delegations === undefined ? '' : ' (max ' + num(s.max_frozen_delegations) + '/epoch)') +
+         prox(capital) + (s.max_frozen === undefined ? '' : ' / max frozen ' + prox(s.max_frozen)) + '</td><td>' +
+         (capital > 0 ? (100 * frozen / capital).toFixed(1) + '%' : '-') + '</td><td>' +
+         (100 * Number(s.uptime || 0) / 360).toFixed(1) + '%' +
          '</td><td' + (covTop ? ' class="ok" style="font-weight:600"' : '') + '>' + (s.coverage_delta === undefined ? '-' : prox(s.coverage_delta)) +
          // the stalled/active signal keeps its colour on the age, now that it
          // has no column of its own

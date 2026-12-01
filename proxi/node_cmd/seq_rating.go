@@ -43,7 +43,7 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 	active, inactive, err := glb.FetchSequencerCandidates()
 	glb.AssertNoError(err)
 
-	criteria := txbuildercore.DelegationCriteria
+	criteria := txbuildercore.DelegationCriteria(0)
 	candidates := active
 	var excluded []txbuildercore.SequencerCandidate
 	if tagAlong {
@@ -52,11 +52,11 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 	} else {
 		candidates = txbuildercore.DelegationCandidates(active, 0, 0)
 		for _, c := range active {
-			if c.ShareLeft == 0 {
+			if c.ShareLeft == 0 || c.ShareLeft == 1000 {
 				excluded = append(excluded, c)
 			}
 		}
-		glb.Infof("delegation rating of the %d sequencers active in the last %d slots and leaving delegators anything",
+		glb.Infof("delegation rating of the %d sequencers active in the last %d slots, leaving delegators anything and keeping a cut",
 			len(candidates), txbuildercore.ActiveSequencerSlots)
 	}
 	names := make([]string, len(criteria))
@@ -70,7 +70,7 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 	rated := txbuildercore.RateSequencers(candidates, criteria)
 	total := txbuildercore.DrawWeightTotal(len(rated))
 	glb.Infof("%3s  %-50s  %-12s  %6s  %-14s  %6s  %5s  %12s  %20s  %20s  %7s  %10s  %6s",
-		"#", "sequencer", "name", "rating", "ranks", "draw", "share", "min fee", "balance", "frozen", "DE", "transits", "rate")
+		"#", "sequencer", "name", "rating", "ranks", "draw", "share", "min fee", "balance", "frozen", "uptime", "transits", "rate")
 	for p, r := range rated {
 		ranks := make([]string, len(r.Ranks))
 		for i, rk := range r.Ranks {
@@ -78,12 +78,12 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 		}
 		glb.Infof("%3d  %s  %-12s  %6d  %-14s  %5.1f%%  %5d  %12s  %20s  %20s  %7s  %10s  %6.2f",
 			p+1, r.ID.String(), r.Name, r.Rating, strings.Join(ranks, "/"), 100*float64(r.Weight)/float64(total),
-			r.ShareLeft, util.Th(r.MinimumFee, ","), prox2(r.Balance), prox2(r.FrozenCoverage), deRatio(&r.SequencerCandidate),
+			r.ShareLeft, util.Th(r.MinimumFee, ","), prox2(r.Balance), prox2(r.FrozenCoverage), fmt.Sprintf("%d/%d", r.Uptime, txbuildercore.UptimeWindowSlots),
 			util.Th(r.Transits, ","), float64(r.Transits)/float64(r.LifeSlots()))
 	}
 	if len(excluded) > 0 {
 		glb.Infof("")
-		glb.Infof("active but leaving delegators nothing:")
+		glb.Infof("active but leaving delegators nothing, or keeping no cut:")
 		for _, c := range excluded {
 			glb.Infof("     %s  %-12s", c.ID.String(), c.Name)
 		}
@@ -104,13 +104,4 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 // prox2 renders motes as PROX with two decimals, truncated.
 func prox2(motes uint64) string {
 	return fmt.Sprintf("%s.%02d", util.Th(motes/base.PROX, ","), motes%base.PROX*100/base.PROX)
-}
-
-// deRatio is the frozen-to-balance ratio for display; the rating itself
-// compares it exactly, without division.
-func deRatio(c *txbuildercore.SequencerCandidate) string {
-	if c.Balance == 0 {
-		return "n/a"
-	}
-	return fmt.Sprintf("%.3f", float64(c.FrozenCoverage)/float64(c.Balance))
 }

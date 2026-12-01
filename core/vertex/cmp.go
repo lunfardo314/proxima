@@ -8,9 +8,9 @@ import (
 )
 
 // IsPreferredMilestoneAgainstTheOther returns if vid1 is strongly better than vid2: bigger
-// ledger coverage; between two branches of equal coverage, the bigger branch inflation bonus, or
-// from library upgrade 7 the larger sigma x u - B (ledger.TieBreakKey); otherwise the transaction
-// ID, only to keep the order total.
+// ledger coverage; between two branches of equal coverage, the bigger branch inflation bonus, from
+// library upgrade 7 the larger sigma x u - B (ledger.TieBreakKey), from upgrade 9 the lottery rank
+// (ledger.LotteryRank); otherwise the transaction ID, only to keep the order total.
 //
 // Competing branches of a slot tie on coverage as a rule, and every sequencer must break the
 // tie the same way. The bonus is a VRF output of the issuer's key and the slot, which nobody
@@ -44,6 +44,14 @@ func isPreferredMilestone(vid1, vid2 *WrappedTx, lc1, lc2 *uint64) bool {
 		if vid1.IsBranchTransaction() && vid2.IsBranchTransaction() {
 			// from library upgrade 7 the larger sigma x u - B, a smaller bonus a better chance; before
 			// it the larger bonus. The same rule for both sides keeps the order antisymmetric.
+			if r1, ok1 := vid1.lotteryRank(); ok1 {
+				if r2, ok2 := vid2.lotteryRank(); ok2 {
+					if c := r1.Compare(r2); c != 0 {
+						return c > 0
+					}
+					return base.LessTxID(vid2.id, vid1.id)
+				}
+			}
 			k1, ok1 := vid1.tieBreakKey()
 			k2, ok2 := vid2.tieBreakKey()
 			switch {
@@ -71,7 +79,31 @@ func (vid *WrappedTx) tieBreakKey() (uint64, bool) {
 	if !lib.HasUpgrade7() {
 		return 0, false
 	}
-	var seqOut, stemOut *ledger.Output
+	seqOut, stemOut := vid.branchSeqAndStemOutputs()
+	if seqOut == nil || stemOut == nil {
+		return 0, false
+	}
+	return ledger.TieBreakKey(lib.TieBreakSigma, ledger.BranchTieBreakDraw(stemOut), seqOut.Inflation()), true
+}
+
+// lotteryRank is the branch's rank in the lottery of library upgrade 9 (ledger.BranchLotteryRank),
+// read off its stem and sequencer outputs as Branches.LotteryRank reads them. ok is false before
+// the upgrade or without the outputs.
+func (vid *WrappedTx) lotteryRank() (ledger.LotteryRank, bool) {
+	lib := ledger.L(vid.Slot())
+	if !lib.HasUpgrade9() {
+		return ledger.LotteryRank{}, false
+	}
+	seqOut, stemOut := vid.branchSeqAndStemOutputs()
+	if seqOut == nil || stemOut == nil {
+		return ledger.LotteryRank{}, false
+	}
+	return ledger.BranchLotteryRank(lib.TieBreakSigma, seqOut, stemOut), true
+}
+
+// branchSeqAndStemOutputs are the branch's sequencer and stem outputs, from the transaction or,
+// for a virtual transaction, the outputs it keeps.
+func (vid *WrappedTx) branchSeqAndStemOutputs() (seqOut, stemOut *ledger.Output) {
 	vid.RUnwrap(UnwrapOptions{
 		Vertex: func(v *Vertex) {
 			seqOut, stemOut = branchOutputs(v.Transaction)
@@ -83,10 +115,7 @@ func (vid *WrappedTx) tieBreakKey() (uint64, bool) {
 			seqOut, stemOut = v.SequencerOutputs()
 		},
 	})
-	if seqOut == nil || stemOut == nil {
-		return 0, false
-	}
-	return ledger.TieBreakKey(lib.TieBreakSigma, ledger.BranchTieBreakDraw(stemOut), seqOut.Inflation()), true
+	return
 }
 
 func branchOutputs(tx *transaction.Transaction) (seqOut, stemOut *ledger.Output) {
