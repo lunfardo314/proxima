@@ -504,7 +504,26 @@ At a supply of 100M PROX (C1 about 0.91M, C2 about 1.82M), against a sequencer i
 
 The efficient size is thus 1% to 2% of the supply, between p·k/2 and p·k sequencers for a participating share p, about 50 to 100 at the participation expected (4.4).
 
-### B.4 What softens it
+### B.4 Neither endless splitting nor endless consolidation
+
+The curve bounds useful chain size from both sides:
+
+- **Splitting stops at C1.** Pieces kept within [C1, C2] lose nothing, since g = x there; pieces below C1 lose weight: a C1 chain split into two of 0.5·C1 goes from g = C1 to 2 × 0.375·C1 = 0.75·C1, a quarter less. Endless splitting drives the efficiency towards 0.5.
+- **Consolidation stops at C2.** Merging up to C2 loses nothing; beyond it every further token counts half: two chains of 2·C1 merged into one of 4·C1 go from 4·C1 to 3·C1, a quarter less. Endless consolidation drives the efficiency towards 0.5 too.
+- **The optimum is a band.** Any division of a holding X into pieces within [C1, C2] gives the full weight, and the width factor of 2 guarantees one for any X ≥ C1: ⌈X/C2⌉ pieces of X/⌈X/C2⌉ each. A chain costs something (a machine, 20,000 PROX of its own capital), so a holder above the band splits into the fewest pieces that fit. A holder below C1 has no efficient size alone and gains by pooling, in practice by delegating.
+- **Inside the band the curve pushes neither way.** Two second-order effects pull in opposite directions and roughly cancel: the sit-out favours more pieces slightly (after a win only the winning piece sits out), Nxt's linear rule favours larger chains slightly (1-5%, growing with the share).
+- **The band moves with the supply.** C1 is a fraction of the supply, which grows about tenfold during mining (about 103M PROX in December 2026, about 1,047M at the end of mining). A chain in the range today falls below C1 unless its capital grows with the supply: a steady pull to attract delegations or merge while mining lasts, and a stable band after it.
+
+### B.5 When a chain costs nothing
+
+The curve rewards the size of a chain, not of an owner. If running one more chain costs next to nothing (several nodes on one machine, the own-capital minimum small next to C1), a large holder splits into in-range chains and wins in proportion to its capital, as it would without the curve. A holder of 20% of the supply, about 22·C1, has g = 12·C1 as one chain and 22·C1 as 11 to 22 chains in the range.
+
+- **Control by one owner is unchanged.** The same capital carries the same consensus weight and the same share of wins, spread over more chains. No rule can tell that several chains share an owner: in a permissionless ledger concentration of ownership is a Sybil question, which no curve settles. The top end of the curve limits concentration only as far as splitting costs something.
+- **What the curve still does:** chain sizes even out in [C1, C2], so the number of chains is bounded by the participating capital, about 50 to 100, not by how cheap chains are; the branches a slot stay about τ·Σg/C1, since eligibility is in proportion to g and a split chain's pieces are admitted together about as often as the whole; small holders gain by pooling through delegation.
+- **The one real cost is liveness.** Many chains on one machine or one provider fail together, and the empty-slot figures (4.2) assume independent sequencers. Correlated outages raise the empty-slot rate, which stays bounded by the doubling per empty slot (3.1) and by the bootstrap chain while it runs.
+- **What can spread ownership lies outside consensus:** delegators choosing targets by cut and uptime (the rating, 3.8) and default wallets steering delegations into the range. Neither binds a determined large holder.
+
+### B.6 What softens it
 
 - **Only the bonus lottery is affected.** Chain inflation and delegation income do not depend on the curve, so the incentive is as strong as the 1 PROX bonus a slot makes it: large while the supply is small, small after mining (4.3).
 - **At the top,** Nxt's linear rule gives large sequencers slightly more than g/Σg (about 5% more at 15% of the weight, 4.1), and eligibility is capped at 1, reached at about 7·C1. Both are small next to the curve: splitting 4·C1 in two still gains about a third.
