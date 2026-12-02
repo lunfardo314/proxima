@@ -252,8 +252,8 @@ anything.
 - **A node endpoint.** Not a wallet path, but the node shows the rating
   since 2026-09-21: the chain explorer's sequencer view carries a `rating`
   column (`N (P%)`, the rank sum and the draw probability, with a "sort by
-  rating" checkbox) and the monitor's sequencer list a `P%` column in draw
-  order, both from `api.DelegationRatings` over every sequencer in the LRB
+  rating" checkbox) and the monitor's sequencer list a `P%` column (the list
+  ordered by sequencing capital since v1.8.2p2), both from `api.DelegationRatings` over every sequencer in the LRB
   state, the same `RateSequencers` the wallet runs. The wallet keeps
   computing its own, so nobody has to trust the node's policy.
 - **Uptime from history.** An exact "average uptime" criterion needs history
