@@ -146,10 +146,21 @@ func (f *Factory) getTargetSlot() uint32 {
 	return f.targetSlot
 }
 
+// release, when the factory stops, closes the channel and the skeletons still in it and forgets the
+// committed own outputs: a stopped sequencer must not keep vertices of its last slots alive through
+// its factory. Deferred in Run, which owns committedOwn, so no round is running.
+func (f *Factory) release() {
+	close(f.outCh)
+	for sk := range f.outCh {
+		sk.Close()
+	}
+	f.committedOwn = nil
+}
+
 // Run is the main TSF goroutine. It waits for a target slot to be set,
 // then continuously tries to produce skeletons with increasing coverage.
 func (f *Factory) Run() {
-	defer close(f.outCh)
+	defer f.release()
 
 	ticker := time.NewTicker(RunLoopPollInterval)
 	defer ticker.Stop()
