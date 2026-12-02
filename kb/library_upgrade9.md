@@ -122,6 +122,7 @@ R1 and R2 constrain timestamps, not delivery: that the others have time to take 
 
     T = σ · g / (g + u · C1)                      σ = constBranchTieBreakSigma = 10 PROX
 
+- **The curve and the efficient range** are explained in Annex B.
 - **The curve is in the ledger,** since the gate needs g. The parent's supply is the branch's own stem supply less the slot's inflation; capital and C1 are taken in units of 2^20 motes (Annex A).
 - **The ranking:** the larger T first, which is the smaller U/g. Equal T: compare U_a·g_b with U_b·g_a in 128 bits (the smaller U/g first), then the smaller U, then the transaction ID. T lies between 0 (g = 0) and σ (U = 0); a branch at the eligibility boundary has T close to σ/(1+τ) = 8,771,929 motes whatever its weight (the quantization of Annex A moves it by a few motes), so eligible branches have T above about that value.
 - **In the score,** T replaces upgrade 7's σ·u − B as the baseline branch's tie-break term. When two scores are equal, the lottery ranking above decides between branches, then the transaction ID.
@@ -268,7 +269,7 @@ A ramp from 0.4 to 4 PROX over the mining period was the alternative: 11-18% of 
 
 **The cap from the parent's state.** The ledger checks the fields over one chain's own history, which siblings need not share. If an entry may re-attach unpublished milestones of earlier slots, an output spent privately in k chains could be counted in k siblings. The parent's state holds exactly one output per chain, own balances are disjoint and a live freeze counts for one target, so with every branch's capital capped by its chain's output in that state the total over all siblings is at most the parent's total weight. Requiring every entry to start from the parent's state would give the same bound, but would forbid the recovery of left-out milestones after a lost branch race.
 
-**Splitting and merging.** Since each chain wins close to its share of the curved weight, the change in total chance when capital A+B splits into A and B follows the sign of g(A) + g(B) − g(A+B):
+**Splitting and merging** (the curve's efficiency, Annex B). Since each chain wins close to its share of the curved weight, the change in total chance when capital A+B splits into A and B follows the sign of g(A) + g(B) − g(A+B):
 
 | capital | 0.25·C1 | 0.5·C1 | C1 | 1.5·C1 | 2·C1 | 3·C1 | 4·C1 |
 |---|---|---|---|---|---|---|---|
@@ -459,3 +460,52 @@ With S = 99,484,886 PROX, so ⌊S/110⌋ = 904,408,054,545 motes and Ĉ1 = 862,5
 | 0.80 | 4 | no gate | always |
 
 The vectors were produced by an independent reference implementation in Python with exact integer arithmetic.
+
+## Annex B: the efficiency curve
+
+### B.1 One draw, used twice
+
+Each branch has one draw U, the first 8 bytes of its VRF output, read as u = U / 2^64, uniform in [0, 1), and a weight g = g(x), its lottery capital x passed through the curve. Both rules compare the same ratio U/g:
+
+1. **Eligibility (ledger):** a branch is valid only if u · C1 < τ · g, that is, U/g below a fixed threshold. A sequencer is eligible in a share τ·g/C1 of the slots, in proportion to g, capped at 1; at x = C1 and τ = 0.14, in 14% of them.
+2. **The winner (node):** among the eligible siblings, the smallest U/g wins, the best draw relative to the weight.
+
+g therefore counts twice: in how often a sequencer is admitted and in how well it ranks once admitted. Each sequencer wins close to g / Σg of the slots (within about 2%, 4.1).
+
+**In the score,** the ranking becomes the term T = σ·g / (g + u·C1), between 0 and σ = 10 PROX, added to the branch's score. Siblings that took in the same public content tie exactly on shared coverage, and T decides among them; a branch ahead on shared coverage by more than σ wins anyway. The lottery decides between equals and does not override coverage.
+
+### B.2 The weight grows everywhere; the efficiency has its maximum in the range
+
+With C1 = S/110, about 0.91% of the supply, and C2 = 2·C1, about 1.82%:
+
+| capital x | g(x) | efficiency g(x)/x | each further token counts |
+|---|---|---|---|
+| below C1 | x·(1 + x/C1)/2, growing slower than x | below 1, rising from 0.5 towards 1 | from 0.5 up to 1 |
+| C1 to C2 | x | exactly 1, the flat maximum | 1 |
+| above C2 | (x + C2)/2, still growing | below 1, falling towards 0.5 | 0.5 |
+
+g itself never levels off: more capital always gives more weight, and a larger sequencer always has a better chance than a smaller one, so the curve caps no one. What has its maximum on [C1, C2] is the efficiency, the weight per token. Since wins are close to g/Σg, a sequencer's bonus income per token it holds is proportional to g/x.
+
+At a supply of 100M PROX (C1 about 0.91M, C2 about 1.82M), against a sequencer in the range:
+
+| capital | g/x | wins per PROX |
+|---|---|---|
+| 45,000 PROX (0.05·C1) | 0.53 | about half |
+| 0.45M (0.5·C1) | 0.75 | three quarters |
+| 0.91M to 1.82M | 1.00 | full |
+| 3.6M (4·C1) | 0.75 | three quarters |
+| 9.1M (10·C1) | 0.60 | 60% |
+
+### B.3 Why this sets the size of sequencers
+
+- **Below the range** (under about 1% of the supply) every token weighs less than one. Two sequencers of 0.5·C1 have g = 0.375·C1 each, 0.75·C1 together; merged into one of C1 they have g = C1, a third more wins. Merging, or attracting delegations, pays until C1.
+- **Inside the range** g = x: splitting or merging changes nothing.
+- **Above the range** (over about 2%) every token beyond C2 counts half. One sequencer of 4·C1 has g = 3·C1; split into two of 2·C1 it has 4·C1, a third more. Splitting, or shedding delegations, pays. Delegators move the same way: the rating's range fit ranks a target by what one more PROX adds to its g, and placement avoids taking a target above C2 (3.8).
+
+The efficient size is thus 1% to 2% of the supply, between p·k/2 and p·k sequencers for a participating share p, about 50 to 100 at the participation expected (4.4).
+
+### B.4 What softens it
+
+- **Only the bonus lottery is affected.** Chain inflation and delegation income do not depend on the curve, so the incentive is as strong as the 1 PROX bonus a slot makes it: large while the supply is small, small after mining (4.3).
+- **At the top,** Nxt's linear rule gives large sequencers slightly more than g/Σg (about 5% more at 15% of the weight, 4.1), and eligibility is capped at 1, reached at about 7·C1. Both are small next to the curve: splitting 4·C1 in two still gains about a third.
+
