@@ -523,7 +523,50 @@ The curve rewards the size of a chain, not of an owner. If running one more chai
 - **The one real cost is liveness.** Many chains on one machine or one provider fail together, and the empty-slot figures (4.2) assume independent sequencers. Correlated outages raise the empty-slot rate, which stays bounded by the doubling per empty slot (3.1) and by the bootstrap chain while it runs.
 - **What can spread ownership lies outside consensus:** delegators choosing targets by cut and uptime (the rating, 3.8) and default wallets steering delegations into the range. Neither binds a determined large holder.
 
-### B.6 What softens it
+### B.6 Against a linear weight
+
+The aim is a bounded number of sequencers and no high concentration. Compared with a linear weight g = x under the same gate and ranking:
+
+**The number of sequencers.** With a linear weight splitting and merging are neutral, or, under Nxt's rule, merging is slightly favoured: nothing but the fixed cost of a chain moves its size, and the number of chains can be anything from a few large ones to thousands of small ones. With the curve, small chains (below C1) gain by pooling through delegation and large ones (above C2) by splitting, so the number settles in a band set by the supply, between about p·k/2 and p·k: about 47 to 105 at participation 0.85 to 0.95.
+
+**Concentration in one chain.** The curve reverses the incentive (figures from 4.1 and B.4, the linear column from the size bias of Nxt's rule):
+
+| | linear weight, Nxt's rule | the curve |
+|---|---|---|
+| the top sequencer at 15.6% of the capital (the network of 4.1) | wins about 16.4%: its size is rewarded | wins 13.6% |
+| one chain of 4·C1 split into two of 2·C1 | about −1 to −2%: growing pays | +33%: splitting pays |
+| one chain of C1 split into two of 0.5·C1 | about 0 | −25%: pooling pays |
+
+With a linear weight the bias of Nxt's rule pushes towards fewer, larger chains; with the curve every chain above about 2% of the supply has a reason to shrink.
+
+**Concentration in one owner.** Neither weight prevents it: an owner can run many chains, and nothing tells (B.5). With chains costing next to nothing it keeps its full share under both; the curve only makes it spread that share over chains in the range, which also spreads its weight in consensus over more nodes.
+
+**Strength.** The curve acts through the bonus lottery alone, so its force is the bonus's share of a sequencer's income: dominant early, about half at the end of mining, smaller after (B.8). The direction holds throughout; the force fades as the delegation cut grows.
+
+In short: against a linear weight the curve bounds the number of sequencers and the size of chains; the spread of ownership is left to delegators and wallets.
+
+### B.7 Against a bonus depending on the number of sequencers (an open alternative)
+
+An alternative proposal makes the bonus depend on the number of sequencers, counted in the branch's past cone as an oracle value the nodes check (`numSeq` of the stem's oracle data already carries the count of distinct sequencers; the ledger cannot count a past cone in EasyFL, so the nodes recompute and check it, as they do the coverage delta). It can be combined with the curve. It answers another question than the lottery:
+
+| | the capital-weighted lottery with the curve | a bonus depending on the count of sequencers in the past cone |
+|---|---|---|
+| decides | who wins the bonus | how much the winning branch pays |
+| rewards | capital, best at 1-2% of the supply a chain | consolidating many sequencers into the branch |
+| splitting a chain | adds no weight (Sybil-resistant) | adds one to the count (Sybil-sensitive) |
+| the number of sequencers | bounded by the efficient band, about 47 to 105 (B.6) | pushed up if the bonus grows with the count |
+| D9 and enforcement | read from the branch's own outputs, checked by the ledger | read from the stem's oracle data, recomputed and checked by the nodes |
+
+**The weak point of a pure count is Sybil.** The count is of chains, not owners: anyone can raise it by creating cheap chains (20,000 PROX of own capital and a node each) and folding them into its branch. A bonus growing with the count subsidises such chains, the opposite of a bounded number. The lottery resists this by construction, since splitting adds no weight.
+
+**Two goals it could serve:**
+
+- **(a) Rewarding broad consolidation.** Shared coverage makes leaving other sequencers out worthless; a bonus growing with the count would make taking them in profitable, the "paying for consolidation" the outside review raised. To resist Sybil, the count would include only chains with lottery capital of at least C1 (read from the capital fields of the chains in the past cone, at most the participating capital over C1 of them, about 105), or use a capital-weighted count, the effective number (Σx)²/Σx², with the same floor; and the bonus would saturate, for example the full bonus from half of the in-range chains on. Measure first, as the review suggests: whether issuers leave useful milestones out at all.
+- **(b) Regulating the number of sequencers**, a bonus that falls as they multiply (a fixed total B shared as B/N, or a total depending on N). With one winner a slot, a flat bonus already gives each of N sequencers about B/N a slot, so making the total depend on N mostly changes the total issuance, not the incentive to join; and a count of chains can be inflated by splitting, in the direction the bonus favours. The curve already bounds the number of sequencers, from capital, which splitting cannot inflate.
+
+**Status:** open. The preference of 2026-12-02 leans to (b); the analysis above finds the curve's bound more robust and (b) mainly a lever on issuance. To be settled before the activation slot is set; a count used in consensus would need the node-side check and its rehearsal.
+
+### B.8 What softens it
 
 - **Only the bonus lottery is affected.** Chain inflation and delegation income do not depend on the curve, so the incentive is as strong as the 1 PROX bonus a slot makes it: large while the supply is small, small after mining (4.3).
 - **At the top,** Nxt's linear rule gives large sequencers slightly more than g/Σg (about 5% more at 15% of the weight, 4.1), and eligibility is capped at 1, reached at about 7·C1. Both are small next to the curve: splitting 4·C1 in two still gains about a third.
