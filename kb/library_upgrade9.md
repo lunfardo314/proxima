@@ -545,26 +545,32 @@ With a linear weight the bias of Nxt's rule pushes towards fewer, larger chains;
 
 In short: against a linear weight the curve bounds the number of sequencers and the size of chains; the spread of ownership is left to delegators and wallets.
 
-### B.7 Against a bonus depending on the number of sequencers (an open alternative)
+### B.7 A considered alternative: a bonus depending on the number of sequencers
 
-An alternative proposal makes the bonus depend on the number of sequencers, counted in the branch's past cone as an oracle value the nodes check (`numSeq` of the stem's oracle data already carries the count of distinct sequencers; the ledger cannot count a past cone in EasyFL, so the nodes recompute and check it, as they do the coverage delta). It can be combined with the curve. It answers another question than the lottery:
+The alternative makes the bonus depend on the number of sequencers, counted in the branch's past cone as an oracle value the nodes check (`numSeq` of the stem's oracle data already carries the count of distinct sequencers; the ledger cannot count a past cone in EasyFL, so the nodes recompute and check it, as they do the coverage delta). It can be combined with the curve. It answers another question than the lottery:
 
 | | the capital-weighted lottery with the curve | a bonus depending on the count of sequencers in the past cone |
 |---|---|---|
 | decides | who wins the bonus | how much the winning branch pays |
 | rewards | capital, best at 1-2% of the supply a chain | consolidating many sequencers into the branch |
 | splitting a chain | adds no weight (Sybil-resistant) | adds one to the count (Sybil-sensitive) |
-| the number of sequencers | bounded by the efficient band, about 47 to 105 (B.6) | pushed up if the bonus grows with the count |
+| the number of sequencers | bounded by the efficient band, about 47 to 105 (B.6) | pushed up if the bonus grows with the count, down if it falls |
 | D9 and enforcement | read from the branch's own outputs, checked by the ledger | read from the stem's oracle data, recomputed and checked by the nodes |
 
-**The weak point of a pure count is Sybil.** The count is of chains, not owners: anyone can raise it by creating cheap chains (20,000 PROX of own capital and a node each) and folding them into its branch. A bonus growing with the count subsidises such chains, the opposite of a bounded number. The lottery resists this by construction, since splitting adds no weight.
+**Pros:**
 
-**Two goals it could serve:**
+- **It can reward broad consolidation.** Shared coverage makes leaving other sequencers out worthless; a bonus growing with the count makes taking them in profitable, the "paying for consolidation" the outside review raised.
+- **It can act on the number of sequencers directly.** A bonus falling as sequencers multiply pays less for joining a crowded network and more for joining a thin one.
+- **The count is already there.** `numSeq` is part of the stem's oracle data and nodes already check such values.
 
-- **(a) Rewarding broad consolidation.** Shared coverage makes leaving other sequencers out worthless; a bonus growing with the count would make taking them in profitable, the "paying for consolidation" the outside review raised. To resist Sybil, the count would include only chains with lottery capital of at least C1 (read from the capital fields of the chains in the past cone, at most the participating capital over C1 of them, about 105), or use a capital-weighted count, the effective number (Σx)²/Σx², with the same floor; and the bonus would saturate, for example the full bonus from half of the in-range chains on. Measure first, as the review suggests: whether issuers leave useful milestones out at all.
-- **(b) Regulating the number of sequencers**, a bonus that falls as they multiply (a fixed total B shared as B/N, or a total depending on N). With one winner a slot, a flat bonus already gives each of N sequencers about B/N a slot, so making the total depend on N mostly changes the total issuance, not the incentive to join; and a count of chains can be inflated by splitting, in the direction the bonus favours. The curve already bounds the number of sequencers, from capital, which splitting cannot inflate.
+**Cons:**
 
-**Status:** open. The preference of 2026-12-02 leans to (b); the analysis above finds the curve's bound more robust and (b) mainly a lever on issuance. To be settled before the activation slot is set; a count used in consensus would need the node-side check and its rehearsal.
+- **Sybil.** The count is of chains, not owners: anyone can raise it with cheap chains (20,000 PROX of own capital and a node each) folded into its own branch. A bonus growing with the count subsidises such chains; one falling with it can be steered by the same means. Resisting this needs a capital floor on what counts (only chains with lottery capital of at least C1, at most the participating capital over C1 of them, about 105) or a capital-weighted count such as the effective number (Σx)²/Σx² with the same floor, and a bonus that saturates.
+- **It changes issuance rather than incentives.** With one winner a slot, a flat bonus already gives each of N sequencers about B/N a slot; making the total depend on N mostly moves the total issuance, not the incentive to join, and adds an input to the tokenomics.
+- **A new consensus check on the nodes,** outside EasyFL, with its own rehearsal.
+- **The curve already bounds the number of sequencers,** from capital, which splitting cannot inflate (B.4, B.6).
+
+Measuring first, as the review suggests, would show whether issuers leave useful milestones out at all, the case in which the consolidation reward would earn its cost.
 
 ### B.8 What softens it
 
