@@ -76,6 +76,13 @@ func forgedBranchWithoutStem(t *testing.T) (*transaction.Transaction, error) {
 		require.NoError(t, err)
 		txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
 			b.PutAmounts(int64(o.TokenBalance()-setAside), int64(o.Inflation()))
+			if lib := ledger.L(1); lib.HasUpgrade9() {
+				// the capital fields of upgrade 9 count the output's own weight, now smaller
+				upgradeSlot, _ := lib.Upgrade9Activation()
+				f := ledger.NextSeqCapitalFields(txb.ChainInput(), 1, o.TokenBalance()-setAside, false, upgradeSlot)
+				lottery := ledger.NextLotteryCapital(txb.ChainInput(), 1, upgradeSlot)
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(lottery), f), ledger.SeqExtensionFixedIndex)
+			}
 		}).Bytes()
 		_, err = txb.ProduceOutput(ledger.NewOutput(func(b *ledger.OutputBuilder) {
 			b.WithAmounts(setAside).WithLock(addr)

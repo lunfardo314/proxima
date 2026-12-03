@@ -689,16 +689,23 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		util.Assertf(idxSeq == ledger.SequencerConstraintFixedIndex, "idxSeq == SequencerConstraintFixedIndex")
 		idxMsData := o.MustPushConstraint(easyfl.InlineDataBytecode(txb.nextSeqData.Bytes()))
 		util.Assertf(idxMsData == ledger.SeqMilestoneDataFixedIndex, "idxMsData == SeqMilestoneDataFixedIndex")
-		// the extension element of library upgrade 7, committing to the bonus of this output's own
-		// sequencer data: the next branch extending this output reveals it. Written before the
-		// upgrade too, where it is plain inline data, so the first branches after it find one.
-		// The capital fields of library upgrade 9 follow, set when the chain enters a slot and
-		// copied within it; written before the upgrade too, so the first branches after it find them.
-		commitment := ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, txb.TxData.Timestamp.Slot))
-		// the builder keeps the chain's key, so this is never a key change
+		// the extension element. Before library upgrade 9, element 0 commits to the bonus of this
+		// output's own sequencer data, which the next branch reveals; from it, element 0 is empty, or
+		// the lottery capital on a branch. The capital fields of upgrade 9 follow, written before the
+		// upgrade too (unchecked), so the builder needs no switch for them. The builder keeps the
+		// chain's key, so this is never a key change.
 		upgradeSlot, _ := txb.Library.Upgrade9Activation()
-		capital := ledger.NextSeqCapitalFields(txb.chainInput, txb.TxData.Timestamp.Slot, txb.stemInput != nil, false, upgradeSlot)
-		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(commitment, capital))
+		slot := txb.TxData.Timestamp.Slot
+		selfWeight := uint64(max(txb.chainOutAmounts[ledger.AmountIndexTokenBalance]+txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage], 0))
+		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, false, upgradeSlot)
+		var elem0 []byte
+		switch {
+		case !txb.Library.HasUpgrade9():
+			elem0 = ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, slot))
+		case txb.stemInput != nil:
+			elem0 = ledger.LotteryCapitalBytes(ledger.NextLotteryCapital(txb.chainInput, slot, upgradeSlot))
+		}
+		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
 	}))
 	if err != nil {

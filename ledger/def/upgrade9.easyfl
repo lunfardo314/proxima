@@ -3,7 +3,7 @@
 // Applied by BuildUpgrade9LibraryAt on top of the library of upgrade 8: every function
 // here replaces one of the same name and number of arguments, so the upgrade adds no
 // symbol. {{.UpgradeSlot}} is filled from the slot the upgrade is listed at, folded into a
-// genesis it is 0; {{.LotteryStartSlot}} is two slots later; {{.GateOff}} removes the
+// genesis it is 0; {{.LotteryStartSlot}} is one 60-slot period later; {{.GateOff}} removes the
 // eligibility gate on test ledgers (ledger.BranchGateOff).
 
 // ---- the bonus: a fixed 1 PROX, on top of chain inflation (invariant D10) ----
@@ -32,109 +32,111 @@ func _sealedBidRevealed : 0x01
 
 // ---- the capital fields ----
 
-// Replaced: a produced sequencer output carries the extension tuple with the bid commitment
-// (element 0, now unused) and the capital fields of kb/library_upgrade9.md: element 1 (e1), the
-// weight of the output its chain entered the current slot from, read by the entering transaction;
-// element 2 (e2), the same of the chain's previous slot of activity, except on a branch, where it
-// is the branch's lottery capital, min(e1, e2, weight now) of the predecessor, 0 when the
-// predecessor's chain entered its slot through its own branch (the sit-out) or predates the
-// upgrade; element 3 (f), 1 if the chain entered the current slot through its own branch. Zeros on
-// a chain origin and on an output moved to another key than the transaction's signer. Set when
-// the chain enters a slot, copied through the rest of it. The weight of the predecessor is its
-// balance plus its frozen coverage at the transaction's epoch, 0 beyond its frozen span.
+// Replaced, the name kept from upgrade 7 (a new name would be a new symbol): w_t(P), the weight of
+// the chain predecessor read by this transaction, its balance plus its frozen coverage at the
+// transaction's epoch offset, 0 beyond its frozen span.
+func _branchSalt :
+add(
+   predecessorTokenBalance,
+   frozenCoverageAt(
+      atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
+      if(lessThanUint(sub(
+         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
+         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
+      ), u64/255), byte(sub(
+         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
+         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
+      ), 7), 0xff)
+   )
+)
+
+// Replaced, the name kept from upgrade 7 (a new name would be a new symbol): the chain predecessor
+// carries capital fields the ledger checked, an extension tuple of at least three elements on an
+// output of the upgrade's slot or later. Before the upgrade the fields were written unchecked.
+func constBranchSaltTxConstraintIndex :
+and(
+   lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+   lessThan(u64/2, uint8Bytes(tupleLen(_predSeqExtension))),
+   not(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}}))
+)
+
+// Replaced: a produced sequencer output carries the extension tuple with the capital fields of
+// kb/library_upgrade9.md: element 1 (M1), the least weight the chain held since the start of the
+// current 60-slot period; element 2 (M0), the same since the start of the previous one. Each output
+// takes m, the smaller of its own weight and its predecessor's at this transaction, into running
+// minima advanced by the number b of period boundaries since the predecessor: b = 0 keeps both,
+// b = 1 moves M1 into M0, b >= 2 restarts both at m. A chain origin carries zeros; a key change, and
+// a predecessor without checked fields, start M1 at m and M0 at 0. Element 0, the bid commitment of
+// upgrade 7, is empty, except on the sequencer output of a branch, where it is the branch's lottery
+// capital (8 bytes): the least the chain held since the start of the period before the branch's,
+// and no more than the predecessor's weight now, 0 on a predecessor without checked fields.
 func _seqExtensionShape :
 and(
    require(
       lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(selfNumConstraints)),
       !!!sequencer_output_must_carry_the_extension_element
    ),
-   require(lessThan(u64/3, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields),
-   require(
-      or(
-         isZero(len(atTuple8(_selfSeqExtension, 0))),
-         equalUint(len(atTuple8(_selfSeqExtension, 0)), u64/20)
-      ),
-      !!!bid_commitment_must_be_20_bytes_or_empty
-   ),
+   require(lessThan(u64/2, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields),
    require(
       and(
          equalUint(len(atTuple8(_selfSeqExtension, 1)), u64/8),
-         equalUint(len(atTuple8(_selfSeqExtension, 2)), u64/8),
-         equalUint(len(atTuple8(_selfSeqExtension, 3)), u64/1)
+         equalUint(len(atTuple8(_selfSeqExtension, 2)), u64/8)
       ),
-      !!!capital_fields_must_be_8_8_and_1_bytes
+      !!!capital_fields_must_be_8_bytes_each
    ),
    require(
       if(
-         or(equal(selfChainPredInputIndex, 0x), not(equal(selfIndexValue(0), txHolderID(txSignatureData)))),
-         and(isZero(atTuple8(_selfSeqExtension, 1)), isZero(atTuple8(_selfSeqExtension, 2)), isZero(atTuple8(_selfSeqExtension, 3))),
-         if(
-            _inputSameSlot(selfChainPredInputIndex),
-            and(
-               equal(atTuple8(_selfSeqExtension, 1), if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 1), u64/0)),
-               equal(atTuple8(_selfSeqExtension, 2), if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 2), u64/0)),
-               equal(atTuple8(_selfSeqExtension, 3), if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 3), 0x00))
-            ),
-            and(
-               equalUint(atTuple8(_selfSeqExtension, 1), add(
-      predecessorTokenBalance,
-      frozenCoverageAt(
-         atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
-         if(lessThanUint(sub(
-         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
-         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), u64/255), byte(sub(
-         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
-         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), 7), 0xff)
-      )
-   )),
-               equal(
-                  atTuple8(_selfSeqExtension, 2),
+         and(isBranchTransaction, equal(selfOutputIndex, txSequencerOutputIndex)),
+         and(
+            equalUint(len(atTuple8(_selfSeqExtension, 0)), u64/8),
+            equalUint(
+               atTuple8(_selfSeqExtension, 0),
+               if(
+                  not(constBranchSaltTxConstraintIndex),
+                  u64/0,
                   if(
-                     isBranchTransaction,
+                     equalUint(div(txSlot, constControllerChangeSlots), div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots)),
+                     min(atTuple8(_predSeqExtension, 2), _branchSalt),
                      if(
-                        or(equal(if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 3), 0x00), 0x01), lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}})),
-                        u64/0,
-                        min(min(if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 1), u64/0), if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 2), u64/0)), add(
-      predecessorTokenBalance,
-      frozenCoverageAt(
-         atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
-         if(lessThanUint(sub(
-         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
-         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), u64/255), byte(sub(
-         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
-         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), 7), 0xff)
-      )
-   ))
-                     ),
-                     if(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}}), u64/0, if(and(
-         lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-         lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
-      ), atTuple8(_predSeqExtension, 1), u64/0))
+                        equalUint(div(txSlot, constControllerChangeSlots), add(div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots), u64/1)),
+                        min(atTuple8(_predSeqExtension, 1), _branchSalt),
+                        _branchSalt
+                     )
                   )
+               )
+            )
+         ),
+         isZero(len(atTuple8(_selfSeqExtension, 0)))
+      ),
+      !!!wrong_lottery_capital
+   ),
+   require(
+      if(
+         equal(selfChainPredInputIndex, 0x),
+         and(isZero(atTuple8(_selfSeqExtension, 1)), isZero(atTuple8(_selfSeqExtension, 2))),
+         if(
+            or(not(equal(selfIndexValue(0), txHolderID(txSignatureData))), not(constBranchSaltTxConstraintIndex)),
+            and(
+               equalUint(atTuple8(_selfSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+               isZero(atTuple8(_selfSeqExtension, 2))
+            ),
+            if(
+               equalUint(div(txSlot, constControllerChangeSlots), div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots)),
+               and(
+                  equalUint(atTuple8(_selfSeqExtension, 1), min(atTuple8(_predSeqExtension, 1), min(_branchSalt, _selfSeqCoverage))),
+                  equalUint(atTuple8(_selfSeqExtension, 2), min(atTuple8(_predSeqExtension, 2), min(_branchSalt, _selfSeqCoverage)))
                ),
-               equal(atTuple8(_selfSeqExtension, 3), if(isBranchTransaction, 0x01, 0x00))
+               and(
+                  equalUint(atTuple8(_selfSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+                  equalUint(
+                     atTuple8(_selfSeqExtension, 2),
+                     if(
+                        equalUint(div(txSlot, constControllerChangeSlots), add(div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots), u64/1)),
+                        min(atTuple8(_predSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+                        min(_branchSalt, _selfSeqCoverage)
+                     )
+                  )
+               )
             )
          )
       ),
@@ -172,10 +174,10 @@ or(
 
 // Replaced: as in upgrade 7 (a branch consumes only its stem and its chain predecessor), and:
 // R2, the chain predecessor is a milestone, not a branch, of the parent branch's slot or later,
-// so no capital enters at the slot boundary (the bootstrap chain exempt); and, from two slots
-// after the upgrade, the eligibility gate of kb/library_upgrade9.md (Annex A): bytes 0-7 of the
+// so no capital enters at the slot boundary (the bootstrap chain exempt); and, from one 60-slot
+// period after the upgrade, the eligibility gate of kb/library_upgrade9.md (Annex A): bytes 0-7 of the
 // stem's VRF output, to 24 bits, below a threshold proportional to the branch's curved lottery
-// capital (its own e2), with C1 = supply/110 and capital in units of 2^20 motes, tau = 0.14 at a
+// capital (element 0 of its sequencer output's extension tuple), with C1 = supply/110 and capital in units of 2^20 motes, tau = 0.14 at a
 // participation p (the parent stem's total coverage over twice its supply) of 80% or more,
 // opening to 0.14*0.2/(p-0.6) below it, doubled per empty slot before the branch. No gate at
 // p <= 60%, after four empty slots, for the bootstrap chain{{if .GateOff}} and on this test ledger{{end}}.
@@ -210,24 +212,24 @@ or(
       lessOrEqualThan(mul(u64/8, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/20)), mul(u64/5, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 3, #stemLock)), u64/20))),
       min(
          div(lshift64(mul(u64/14, if(
-               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
-               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(atTuple8(_selfSeqExtension, 2), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
+               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(atTuple8(_selfSeqExtension, 0), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
                if(
-                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
-                  rshift64(atTuple8(_selfSeqExtension, 2), u64/20),
-                  div(add(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
+                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+                  rshift64(atTuple8(_selfSeqExtension, 0), u64/20),
+                  div(add(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
                )
             )), u64/24), mul(u64/100, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
          u64/16777216
       ),
       div(mul(min(
          div(lshift64(mul(u64/14, if(
-               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
-               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), rshift64(atTuple8(_selfSeqExtension, 2), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
+               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(atTuple8(_selfSeqExtension, 0), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
                if(
-                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
-                  rshift64(atTuple8(_selfSeqExtension, 2), u64/20),
-                  div(add(rshift64(atTuple8(_selfSeqExtension, 2), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
+                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+                  rshift64(atTuple8(_selfSeqExtension, 0), u64/20),
+                  div(add(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
                )
             )), u64/24), mul(u64/100, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
          u64/16777216

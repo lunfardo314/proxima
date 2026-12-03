@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"fmt"
 	"text/template"
 
 	"github.com/lunfardo314/proxima/ledger/base"
@@ -13,7 +14,7 @@ import (
 // Library upgrade 9: the branch lottery (kb/library_upgrade9.md). A fixed 1 PROX bonus on
 // top of the branch output's chain inflation (invariant D10 of kb/dag_semantics.md), no
 // sealed bid, the capital fields on every sequencer output, capital entering a slot by tick
-// 102 (R1, R2), and, two slots after the upgrade, the eligibility gate in proportion to the
+// 102 (R1, R2), and, one 60-slot period after the upgrade, the eligibility gate in proportion to the
 // branch's curved capital. Pure EasyFL, every function replacing one of the same name: no new
 // symbol. Built on the library of upgrade 8.
 
@@ -29,9 +30,10 @@ var BranchGateOff bool
 // chain inflation. It mirrors the library's _chosenBranchBonus.
 const BranchBonus = 1_000_000
 
-// LotteryStartOffset is how many slots after upgrade 9 the gate and the lottery start, so that the
-// capital fields the first gated branch reads were checked by the ledger (two-phase activation).
-const LotteryStartOffset = 2
+// LotteryStartOffset is how many slots after upgrade 9 the gate and the lottery start: one full
+// period of the capital fields, so that every chain active since the upgrade has a period of fields
+// the ledger checked when the first gated branch reads them (two-phase activation).
+const LotteryStartOffset = CapitalPeriodSlots
 
 // HasUpgrade9 tells whether the library carries upgrade 9. The upgrade adds no symbol to
 // look up, so it reads the library's upgrade index: the upgrades folded into the genesis
@@ -92,7 +94,7 @@ func BranchEligibleOn(u uint64, chainPred *OutputWithChainID, parentStem *Output
 		return false
 	}
 	upgradeSlot, _ := lib.Upgrade9Activation()
-	x := min(NextSeqCapitalFields(chainPred, slot, true, false, upgradeSlot).E2, capCap)
+	x := min(NextLotteryCapital(chainPred, slot, upgradeSlot), capCap)
 	var gap uint32
 	if parentSlot := parentStem.ID.Slot(); slot > parentSlot+1 {
 		gap = slot - parentSlot - 1
@@ -106,6 +108,10 @@ func BranchEligibleOn(u uint64, chainPred *OutputWithChainID, parentStem *Output
 // the upgrade is folded into a genesis.
 func BuildUpgrade9LibraryAt(slot uint32) func(prevJSON []byte) ([]byte, error) {
 	return func(prevJSON []byte) ([]byte, error) {
+		// the capital fields count periods from the upgrade's slot, so it must start one
+		if slot%CapitalPeriodSlots != 0 {
+			return nil, fmt.Errorf("upgrade 9 must be listed at the first slot of a %d-slot period, not at %d", CapitalPeriodSlots, slot)
+		}
 		var src bytes.Buffer
 		err := template.Must(template.New("upgrade9").Parse(upgrade9Source)).Execute(&src, struct {
 			UpgradeSlot      uint32

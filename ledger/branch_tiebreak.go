@@ -120,16 +120,21 @@ type LotteryRank struct {
 func NewLotteryRank(sigma, u, x, supply, totalCoverage uint64, gap uint32) LotteryRank {
 	c1q := LotteryC1q(supply)
 	gq := LotteryGq(x, c1q)
-	return LotteryRank{
+	ret := LotteryRank{
 		Eligible: BranchGatePasses(u, x, supply, totalCoverage, gap),
-		T:        LotteryTerm(sigma, u, gq, c1q),
 		U:        u,
 		G:        gq,
 	}
+	// a branch that does not pass the gate with this capital, the bootstrap chain's or one passing
+	// only with an uncapped capital, wins only by a lead in score: its term is 0
+	if ret.Eligible {
+		ret.T = LotteryTerm(sigma, u, gq, c1q)
+	}
+	return ret
 }
 
-// Compare orders two lottery ranks: +1 when r ranks first, -1 when o does, 0 when the transaction
-// ID must decide. An eligible branch first; then the larger T; equal T, the smaller U/G
+// Compare orders two lottery ranks of branches with equal scores: +1 when r ranks first, -1 when o
+// does, 0 when the transaction ID must decide. An eligible branch first; then the larger T; equal T, the smaller U/G
 // (U_r·G_o < U_o·G_r in 128 bits); then the smaller U.
 func (r LotteryRank) Compare(o LotteryRank) int {
 	if r.Eligible != o.Eligible {
@@ -170,7 +175,7 @@ func BranchDraw(stem *Output) uint64 {
 }
 
 // BranchLotteryRank is the lottery rank of a branch from its own outputs, its capital uncapped: the
-// lottery capital recorded on its sequencer output (its e2), the draw of its stem, and, from the stem,
+// lottery capital recorded in element 0 of its sequencer output's extension tuple, the draw of its stem, and, from the stem,
 // the parent's supply (the branch's supply less the slot's inflation) and the gap to the parent. The
 // parent's total coverage is not on the branch: it is given, or 0 when unknown, which puts the
 // participation below 60% and so treats the branch as eligible, as the ledger did when it admitted it.
@@ -187,7 +192,14 @@ func BranchLotteryRank(sigma uint64, seqOut, stemOut *Output, branchSlot uint32,
 	if parentSlot := stem.PredecessorOutputID.Slot(); branchSlot > parentSlot+1 {
 		gap = branchSlot - parentSlot - 1
 	}
-	return NewLotteryRank(sigma, BranchDraw(stemOut), x, stem.TotalSupply-stem.SlotInflation, parentTotalCoverage, gap)
+	supply := stem.TotalSupply - stem.SlotInflation
+	ret := NewLotteryRank(sigma, BranchDraw(stemOut), x, supply, parentTotalCoverage, gap)
+	if BranchGateOff && !ret.Eligible {
+		// a test ledger without the gate admits every branch, so every branch is eligible
+		c1q := LotteryC1q(supply)
+		ret.Eligible, ret.T = true, LotteryTerm(sigma, ret.U, ret.G, c1q)
+	}
+	return ret
 }
 
 // LotteryScoreTerm is what a baseline branch of upgrade 9 adds to the score of a milestone built

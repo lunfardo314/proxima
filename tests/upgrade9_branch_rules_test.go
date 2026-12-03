@@ -102,7 +102,7 @@ func withExtension(t *testing.T, txb *txbuilder_seq.SeqTxBuilder, ext []byte) {
 //
 // A branch's sequencer output carries exactly one slot of chain inflation on its predecessor plus
 // the fixed 1 PROX bonus (invariant D10), split so on the cumulative counters; there is no salt.
-// Every sequencer output carries the capital fields, set when its chain enters a slot.
+// Every sequencer output carries the capital fields, and a branch its lottery capital in element 0.
 func TestUpgrade9BranchInflationAndCapitalFields(t *testing.T) {
 	s := newU9State(t)
 	lib := ledger.L(1)
@@ -122,18 +122,14 @@ func TestUpgrade9BranchInflationAndCapitalFields(t *testing.T) {
 	require.EqualValues(t, ledger.BranchBonus, cc.CumulativeBranchBonus)
 	require.Empty(t, tx.MustBytesAtPath(ledger.PathToTxConstraints), "no salt is revealed from upgrade 9")
 
+	// the genesis output carries no capital fields, so the first branch starts M1 at what the chain
+	// holds (the smaller of the predecessor and the new output) and M0 at 0; its lottery capital is 0
 	f, ok := ledger.SeqCapitalFieldsOf(out)
 	require.True(t, ok)
-	require.Equal(t, ledger.SeqCapitalFields{E1: predInflatable, E2: 0, Branch: true}, f)
-	require.Zero(t, ledger.LotteryCapital(out), "the genesis output carries no capital fields")
-
-	// the next branch extends the first one: its chain entered slot 1 through its own branch, so it
-	// sits out, lottery capital 0
-	firstOut := out
-	tx, err = s.branch(2, nil, true)
+	require.Equal(t, ledger.SeqCapitalFields{M1: predInflatable}, f)
+	require.Zero(t, ledger.LotteryCapital(out))
+	_, err = s.branch(2, nil, true)
 	require.NoError(t, err)
-	f, _ = ledger.SeqCapitalFieldsOf(tx.SequencerOutput().Output)
-	require.Equal(t, ledger.SeqCapitalFields{E1: firstOut.TokenBalance(), E2: 0, Branch: true}, f)
 
 	refused := func(name, msg string, alter func(txb *txbuilder_seq.SeqTxBuilder)) {
 		t.Run(name, func(t *testing.T) {
@@ -159,20 +155,24 @@ func TestUpgrade9BranchInflationAndCapitalFields(t *testing.T) {
 		withInflation(t, txb, txb.BranchInflationAmount()-ledger.BranchBonus, 0)
 	})
 
-	// capital fields of the branch at slot 3, entering from the branch of slot 2
-	predOut, err := s.reader().GetChainOutputWithChainID(s.seqID)
+	// capital fields and lottery capital of the branch at slot 3, as the honest builder writes them
+	honestTx, err := s.branch(3, nil, false)
 	require.NoError(t, err)
-	honest := ledger.NextSeqCapitalFields(&predOut, 3, true, false, 0)
+	honest, _ := ledger.SeqCapitalFieldsOf(honestTx.SequencerOutput().Output)
+	lottery := ledger.LotteryCapital(honestTx.SequencerOutput().Output)
 	for _, c := range []struct {
-		name string
-		f    ledger.SeqCapitalFields
+		name  string
+		elem0 []byte
+		f     ledger.SeqCapitalFields
+		msg   string
 	}{
-		{"E1 one mote off", ledger.SeqCapitalFields{E1: honest.E1 + 1, E2: honest.E2, Branch: true}},
-		{"E2 one mote off", ledger.SeqCapitalFields{E1: honest.E1, E2: honest.E2 + 1, Branch: true}},
-		{"the flag cleared", ledger.SeqCapitalFields{E1: honest.E1, E2: honest.E2}},
+		{"M1 one mote off", ledger.LotteryCapitalBytes(lottery), ledger.SeqCapitalFields{M1: honest.M1 + 1, M0: honest.M0}, "wrong capital fields"},
+		{"M0 one mote off", ledger.LotteryCapitalBytes(lottery), ledger.SeqCapitalFields{M1: honest.M1, M0: honest.M0 + 1}, "wrong capital fields"},
+		{"lottery capital one mote off", ledger.LotteryCapitalBytes(lottery + 1), honest, "wrong lottery capital"},
+		{"no lottery capital on a branch", nil, honest, "wrong lottery capital"},
 	} {
-		refused("capital fields: "+c.name, "wrong capital fields", func(txb *txbuilder_seq.SeqTxBuilder) {
-			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, c.f))
+		refused("capital fields: "+c.name, c.msg, func(txb *txbuilder_seq.SeqTxBuilder) {
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(c.elem0, c.f))
 		})
 	}
 	refused("an extension without the capital fields", "sequencer extension must hold the capital fields", func(txb *txbuilder_seq.SeqTxBuilder) {
@@ -208,9 +208,9 @@ func newSeq2(t *testing.T, s *u9State, keyIdx int) *seq2 {
 }
 
 // pred is a predecessor of the chain, the output of a transaction at ts, holding balance, with the
-// given capital fields (E1 and E2 both the balance when none are given).
+// given capital fields (M1 and M0 both the balance when none are given).
 func (q *seq2) pred(ts base.LedgerTime, balance uint64, fields ...ledger.SeqCapitalFields) *ledger.OutputWithChainID {
-	f := ledger.SeqCapitalFields{E1: balance, E2: balance}
+	f := ledger.SeqCapitalFields{M1: balance, M0: balance}
 	if len(fields) > 0 {
 		f = fields[0]
 	}
@@ -271,7 +271,7 @@ func (q *seq2) draw(slot uint32) uint64 {
 // capital on the parent's supply and participation, gap empty slots before it: the ledger agrees with
 // the Go mirror (ledger.BranchEligibleOn) on every branch, and both outcomes occur. Chains of 2M PROX
 // on a 60M supply are eligible in about 40% of slots; each key gives an independent draw. The
-// bootstrap chain is exempt.
+// bootstrap chain is exempt. Folded into the genesis, the gate applies from slot 60, one period on.
 func TestUpgrade9EligibilityGate(t *testing.T) {
 	extraLedgerOptions = []ledger.ParametersOption{ledger.WithProductionBranchGate()}
 	reinitTestLedger()
@@ -282,7 +282,7 @@ func TestUpgrade9EligibilityGate(t *testing.T) {
 	require.False(t, ledger.BranchGateOff)
 
 	s := newU9State(t)
-	for slot := uint32(1); slot <= 4; slot++ {
+	for slot := uint32(1); slot <= ledger.LotteryStartOffset+1; slot++ {
 		_, err := s.branch(slot, nil, true)
 		require.NoError(t, err, "the bootstrap chain is exempt from the gate, slot %d", slot)
 	}
@@ -317,9 +317,9 @@ func TestUpgrade9EligibilityGate(t *testing.T) {
 
 // R2: a branch of any chain but the bootstrap one extends a milestone, not a branch, of the parent
 // branch's slot or later. R1: a milestone in the pre-branch zone (after tick 102) does not extend the
-// sequencer's own branch. The branch records its lottery capital as E2: the smallest of the
-// predecessor's two entries and its weight now, 0 for the previous winner. An output moved to another
-// key carries zeros.
+// sequencer's own branch. The branch records its lottery capital in element 0: within the
+// predecessor's period, the smaller of its M0 and its weight now. An output moved to another key
+// restarts its running minima: M1 at what it holds, M0 at 0.
 func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 	s := newU9State(t)
 	for slot := uint32(1); slot <= 3; slot++ {
@@ -353,22 +353,17 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 		_, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 0), own))
 		refused(err, r2)
 	})
-	t.Run("lottery capital: the smaller of the last two entries", func(t *testing.T) {
-		// capital moved in after the earlier entry does not count yet
-		tx, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 50), own, ledger.SeqCapitalFields{E1: own, E2: own / 3}))
+	t.Run("lottery capital: the least held since the start of the previous period", func(t *testing.T) {
+		// capital moved in during the current or the previous period does not count yet
+		tx, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 50), own, ledger.SeqCapitalFields{M1: own, M0: own / 3}))
 		require.NoError(t, err)
 		require.EqualValues(t, own/3, capitalOf(tx))
 	})
 	t.Run("lottery capital: no more than the chain holds now", func(t *testing.T) {
 		// capital that left the chain during the slot counts at once
-		tx, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 50), own, ledger.SeqCapitalFields{E1: 2 * own, E2: 2 * own}))
+		tx, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 50), own, ledger.SeqCapitalFields{M1: 2 * own, M0: 2 * own}))
 		require.NoError(t, err)
 		require.EqualValues(t, own, capitalOf(tx))
-	})
-	t.Run("lottery capital: the previous winner sits out", func(t *testing.T) {
-		tx, err := q.build(base.T(next, 0), q.pred(base.T(parentSlot, 50), own, ledger.SeqCapitalFields{E1: own, E2: own, Branch: true}))
-		require.NoError(t, err)
-		require.Zero(t, capitalOf(tx))
 	})
 	t.Run("R1: a zone milestone extending a milestone", func(t *testing.T) {
 		_, err := q.build(base.T(next, 110), q.pred(base.T(next, 50), own))
@@ -383,7 +378,8 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	// a key change, allowed in a slot divisible by 60: the output moved to another key carries zeros
+	// a key change, allowed in a slot divisible by 60: the output moved to another key restarts its
+	// running minima, M1 at what the chain holds (no inflation within the slot), M0 at 0
 	const window = 60
 	moveKey := func(fields ledger.SeqCapitalFields) func(txb *txbuilder_seq.SeqTxBuilder) {
 		return func(txb *txbuilder_seq.SeqTxBuilder) {
@@ -394,12 +390,110 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 			}).Bytes()
 		}
 	}
-	t.Run("key change: zeros", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{}))
+	t.Run("key change: M1 restarted, M0 zero", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{M1: own}))
 		require.NoError(t, err)
 	})
 	t.Run("key change: the fields carried over", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{E1: own, E2: own}))
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{M1: own, M0: own}))
 		refused(err, "wrong capital fields")
 	})
+	t.Run("key change: zeros", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{}))
+		refused(err, "wrong capital fields")
+	})
+}
+
+// The running minima of the capital fields advance by the number of 60-slot periods started since
+// the chain predecessor: within its period both are kept (each lowered to what the chain holds now),
+// one period on M1 moves into M0, two or more periods on both restart at what the chain holds. The
+// builder writes exactly what the ledger requires, and the ledger refuses one mote off. Milestones,
+// so the cases are free of the branch rules.
+func TestUpgrade9CapitalFieldsByPeriod(t *testing.T) {
+	s := newU9State(t)
+	_, err := s.branch(1, nil, true)
+	require.NoError(t, err)
+	q := newSeq2(t, s, 11)
+	const own = 30_000 * base.PROX
+	predFields := ledger.SeqCapitalFields{M1: own / 2, M0: own / 3}
+	pred := func() *ledger.OutputWithChainID { return q.pred(base.T(70, 50), own, predFields) }
+
+	for _, c := range []struct {
+		name string
+		ts   base.LedgerTime
+		want ledger.SeqCapitalFields
+	}{
+		{"same slot: both kept", base.T(70, 60), predFields},
+		{"same period: both kept", base.T(110, 10), predFields},
+		{"next period: M1 into M0, M1 restarted", base.T(125, 10), ledger.SeqCapitalFields{M1: own, M0: own / 2}},
+		{"two periods on: both restarted", base.T(190, 10), ledger.SeqCapitalFields{M1: own, M0: own}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx, err := q.build(c.ts, pred())
+			require.NoError(t, err)
+			f, ok := ledger.SeqCapitalFieldsOf(tx.SequencerOutput().Output)
+			require.True(t, ok)
+			require.Equal(t, c.want, f)
+			require.Zero(t, ledger.LotteryCapital(tx.SequencerOutput().Output), "a milestone carries no lottery capital")
+
+			_, err = q.build(c.ts, pred(), func(txb *txbuilder_seq.SeqTxBuilder) {
+				withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: c.want.M1, M0: c.want.M0 + 1}))
+			})
+			require.Error(t, err)
+			require.NoError(t, util.MustErrorWith(err, "wrong capital fields"))
+		})
+	}
+	t.Run("capital leaving lowers both at once", func(t *testing.T) {
+		p := q.pred(base.T(70, 50), own, ledger.SeqCapitalFields{M1: own, M0: own})
+		tx, err := q.build(base.T(70, 60), p, func(txb *txbuilder_seq.SeqTxBuilder) {
+			// the milestone's output keeps a third of the chain's balance, the rest to a plain output
+			o, idx := seqOutputOf(t, txb)
+			left := o.TokenBalance() / 3
+			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
+				b.PutAmounts(int64(left), int64(o.Inflation()))
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: left, M0: left}), ledger.SeqExtensionFixedIndex)
+			}).Bytes()
+			txb.TxData.OutputBytes = append(txb.TxData.OutputBytes, ledger.NewOutput(func(b *ledger.OutputBuilder) {
+				b.WithAmounts(int64(o.TokenBalance() - left)).WithLock(q.addr)
+			}).Bytes())
+		})
+		require.NoError(t, err)
+		f, _ := ledger.SeqCapitalFieldsOf(tx.SequencerOutput().Output)
+		require.Equal(t, ledger.SeqCapitalFields{M1: own / 3, M0: own / 3}, f)
+	})
+}
+
+// A branch's lottery capital, element 0 of its sequencer output, is the least its chain held since the
+// start of the period before the branch's: with the predecessor in the branch's period, its M0; one
+// period earlier, its M1; earlier still, what it holds now. Always no more than the predecessor's
+// weight now.
+func TestUpgrade9LotteryCapitalAcrossPeriods(t *testing.T) {
+	s := newU9State(t)
+	for slot := uint32(1); slot < ledger.CapitalPeriodSlots; slot++ {
+		_, err := s.branch(slot, nil, true)
+		require.NoError(t, err)
+	}
+	q := newSeq2(t, s, 13)
+	parentSlot := q.stem.ID.Slot()
+	require.EqualValues(t, ledger.CapitalPeriodSlots-1, parentSlot)
+	const own = 30_000 * base.PROX
+	fields := ledger.SeqCapitalFields{M1: own / 2, M0: own / 3}
+	capitalOf := func(tx *transaction.Transaction) uint64 { return ledger.LotteryCapital(tx.SequencerOutput().Output) }
+
+	for _, c := range []struct {
+		name string
+		slot uint32
+		want uint64
+	}{
+		{"next period: the predecessor's M1", parentSlot + 1, own / 2},
+		{"two periods on: what the chain holds", parentSlot + 1 + ledger.CapitalPeriodSlots, own},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := q.pred(base.T(parentSlot, 50), own, fields)
+			require.EqualValues(t, c.want, ledger.NextLotteryCapital(p, c.slot, 0))
+			tx, err := q.build(base.T(c.slot, 0), p)
+			require.NoError(t, err)
+			require.EqualValues(t, c.want, capitalOf(tx))
+		})
+	}
 }

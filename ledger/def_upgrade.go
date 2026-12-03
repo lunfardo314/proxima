@@ -81,8 +81,9 @@ var Upgrades = []*UpgradeDefinition{
 }
 
 // Upgrade8Slot is the activation slot of library upgrade 8: Sunday 2026-11-29 14:00:19 UTC.
-// Upgrade9Slot is the activation slot of library upgrade 9: Monday 2026-12-07 12:34:59 UTC (tentative).
-const Upgrade9Slot = 424000
+// Upgrade9Slot is the activation slot of library upgrade 9: Monday 2026-12-07 12:38:23 UTC (tentative).
+// It is the first slot of a 60-slot period, as the capital fields require.
+const Upgrade9Slot = 424020
 
 const Upgrade8Slot = 357000
 

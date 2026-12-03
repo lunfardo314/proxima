@@ -33,7 +33,7 @@ func TestLotteryGateVectors(t *testing.T) {
 	}
 }
 
-// Eligibility at the boundary and the term T.
+// Eligibility at the boundary and the term T; a rank carries T only when eligible.
 func TestLotteryTermVectors(t *testing.T) {
 	tc := vectorSupply * 18 / 10
 	for _, c := range []struct {
@@ -52,7 +52,15 @@ func TestLotteryTermVectors(t *testing.T) {
 	} {
 		r := NewLotteryRank(10_000_000, c.u, c.x, vectorSupply, tc, 0)
 		require.Equal(t, c.eligible, r.Eligible, "x = %d, U = %#016x", c.x, c.u)
-		require.EqualValues(t, c.t, r.T, "x = %d, U = %#016x", c.x, c.u)
+		c1q := LotteryC1q(vectorSupply)
+		require.EqualValues(t, c.t, LotteryTerm(10_000_000, c.u, LotteryGq(c.x, c1q), c1q), "x = %d, U = %#016x", c.x, c.u)
+		// the rank carries the term only for a branch that passes the gate; otherwise 0, so that it
+		// wins only by a lead in score
+		wantT := c.t
+		if !c.eligible {
+			wantT = 0
+		}
+		require.EqualValues(t, wantT, r.T, "x = %d, U = %#016x", c.x, c.u)
 	}
 }
 
