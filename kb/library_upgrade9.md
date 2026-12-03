@@ -1,15 +1,15 @@
 # Library upgrade 9: the branch lottery
 
-> **SPEC, not built in this form.** Draft of 2026-11-30, revised 2026-12-01 after an outside review: eligibility proportional to capital, one draw for admission and ranking, capital fields reset on a key change and weighed at the reading transaction's epoch, a cap from the parent's state, quiet sequencing driven by waiting work, a gate that opens as participation falls and with every empty slot. The activation slot is set after the revision is built and rehearsed. A library upgrade with node and sequencer changes switched on at the same slot. No new EasyFL symbol. Builds on shared coverage (`kb/shared_coverage.md`, release v1.8.2). Read before touching the branch bonus, branch validity, the score's tie-break term, the sequencer's branch and milestone policy, or the sequencer rating.
+> **SPEC, not built in this form.** Draft of 2026-11-30, revised 2026-12-01 and 2026-12-03 after two outside reviews (the second: capital and keys weigh only once held through a full 60-slot period, so a run of wins cannot renew itself): eligibility proportional to capital, one draw for admission and ranking, capital fields reset on a key change and weighed at the reading transaction's epoch, a cap from the parent's state, quiet sequencing driven by waiting work, a gate that opens as participation falls and with every empty slot. The activation slot is set after the revision is built and rehearsed. A library upgrade with node and sequencer changes switched on at the same slot. No new EasyFL symbol. Builds on shared coverage (`kb/shared_coverage.md`, release v1.8.2). Read before touching the branch bonus, branch validity, the score's tie-break term, the sequencer's branch and milestone policy, or the sequencer rating.
 
 ## Summary
 
 Every slot, sequencers each produce a branch, and one of them becomes part of the agreed history; its sequencer receives the branch bonus. This upgrade changes who may branch, how the winner is chosen, and what it earns.
 
-1. **Eligibility in proportion to capital.** A branch is valid only if its sequencer's VRF draw for the slot falls below a threshold proportional to the sequencer's capital passed through an **efficiency curve**. About 12 branches a slot are expected when 81% of the supply takes part, whatever the number of sequencers. The gate opens as participation falls below 80% and is gone at 60%; it doubles with every slot left without a branch and is gone after four. The bootstrap chain may always branch, as the network's fallback.
+1. **Eligibility in proportion to capital.** A branch is valid only if its sequencer's VRF draw for the slot falls below a threshold proportional to the sequencer's capital passed through an **efficiency curve**. About 12 branches a slot are expected when 81% of the supply takes part, whatever the number of sequencers. The gate opens as participation falls below 80% and is gone at 60%; it doubles with every slot left without a branch and is gone after four, so the gate alone never leaves more than four slots in a row empty. The bootstrap chain may always branch, as the network's fallback.
 2. **Fixed bonus on top of chain inflation.** The winning branch's sequencer output carries exactly its one slot of chain inflation plus 1 PROX. Bids are gone. Winning never costs the winner anything (invariant D10 of `kb/dag_semantics.md`).
-3. **The Nxt principle.** Among the eligible branches equal on shared coverage, the one with the smallest draw relative to its weight wins: the same draw admits and ranks. Each sequencer wins close to its share of the curved capital (within about 2%), and splitting a holding does not pay inside the curve's range.
-4. **Capital is fixed before the draw is known.** The capital a branch weighs with is read from fields the ledger checks, fixed before the slot's random input exists, weighed at the branch's own epoch, reset when the chain moves to another key, and capped by the chain's capital in the parent branch's state.
+3. **The Nxt principle.** Among the eligible branches equal on shared coverage, the one with the smallest draw relative to its weight wins: the same draw admits and ranks. Each sequencer wins close to its share of the curved capital (within about 2% in a dispersed network of in-range sequencers under the gate, up to about 5% more for one holding a large share), and splitting a holding does not pay inside the curve's range.
+4. **Capital and keys are fixed long before the draw is known.** A branch weighs only with capital held continuously in its chain, and a key held, through at least one full 60-slot period: the least the chain held since the start of the previous period. Capital moved in waits 60-120 slots; capital moved out stops counting at once. The fields are checked by the ledger, reset for a new chain or key, and capped by the chain's capital in the parent branch's state.
 5. **Capital enters early.** A sequencer's capital enters a slot through a milestone stamped by tick 102 (R1, R2), leaving the others time to take it in.
 6. **Quiet sequencers.** A sequencer with nothing to process issues only two milestones in a slot, whatever its eligibility, so its pattern reveals nothing about its draws.
 
@@ -30,6 +30,7 @@ Finality, branch health and the choice of the final history are unchanged.
 Every guarantee below is argued against these, not against today's network:
 
 - **The attacker** controls any share α of the capital, split over any number of chains, with any software and any number of keys; sees all public data at once and computes its own draws for any situation; publishes when it likes, to whom it likes, conflicting transactions included; may create content honest sequencers cannot take in; moves its own tokens between its chains freely (delegated coverage only as fast as delegations move).
+- **The share it can hold.** The lottery is designed to withstand an attacker holding up to about a third of the online curved weight (m = A/H ≤ 0.5, 4.4): a run of wins renewing itself then starts less than once in a billion years. Above it the bound weakens, and at a majority of the curved weight the attacker wins by its weight anyway.
 - **The ledger** gives one VRF value per key and input (RFC 9381), counts delegated coverage once (the frozen-coverage bound), and keeps every token in one chain at the end of a slot.
 - **Honest sequencers** hold most of the capital and run the reference rules; participation stays above 7/12 of the supply. Where the design relies on shared coverage, the attacker holds less than half of what the parent consolidated (less than 7/24 of the supply suffices, given a parent that consolidated at least 7/12).
 
@@ -46,13 +47,13 @@ Let U be bytes 0-7, big-endian, of the VRF output of the branch's stem proof (`v
 computed in integers exactly as Annex A specifies, with τ = 0.14 when participation is at least 80% and no gap precedes the branch (below). The same U ranks the eligible branches (3.5): the gate admits the branches whose U/g is below a threshold, and the smallest U/g wins.
 
 - **Participation opens the gate.** p is the parent's participation, its stem's total coverage over twice its supply (`TotalCoverage` / (2·`TotalSupply`), a value the parent's stem carries; in steady state the total coverage is about twice a slot's coverage delta). For p ≥ 0.8, τ = 0.14; for 0.6 < p < 0.8, τ = 0.14 · 0.2 / (p − 0.6), so 0.28 at 70% and 0.56 at 65%; for p ≤ 0.6 there is no gate: every branch is eligible, as before this upgrade.
-- **Gaps open the gate.** With d the number of slots without a branch between the parent and the branch (the branch's slot less the parent's, less one), the threshold is multiplied by 2^d; for d ≥ 4 there is no gate. A run of empty slots therefore ends within four slots whatever the draws, the weights or the software, the bootstrap sequencer running or not.
+- **Gaps open the gate.** With d the number of slots without a branch between the parent and the branch (the branch's slot less the parent's, less one), the threshold is multiplied by 2^d; for d ≥ 4 there is no gate. The gate alone therefore never leaves more than four slots in a row empty, whatever the draws, the weights or the software, the bootstrap sequencer running or not; a branch still needs an online issuer with a valid milestone, and the latest reliable branch a healthy one.
 
-- **Expected branches:** τ·G/C1 a slot, G the summed weight of the online chains, whatever the number of chains or how the capital is split (while τ·g ≤ C1 for each chain). A chain above about 7·C1 is always eligible.
+- **Expected branches:** τ·G/C1 a slot, G the summed weight of the online chains, whatever the number of chains or how the capital is split, while τ·g ≤ C1 for each chain; in general Σ min(1, θ_i/2^24). A chain of about 12.3·C1 of capital or more (weight 7.14·C1) is always eligible.
 - **The bootstrap chain is exempt.** It may branch in every slot and ranks by U/g like any other; when it is not eligible by the formula it ranks below every branch that is, so it wins only a slot no other eligible branch reaches. It keeps the network alive at genesis, where it is the only chain, and in any slot where nobody else is eligible; it gains nothing beyond those slots. The first branch after genesis, the bootstrap chain's, distributes the initial supply.
 - **Weight 0 means no branch** while the gate applies, for every other chain: a new chain, a chain after a key change and a chain whose capital fields are not mature (3.3) cannot branch until they are, and neither can the previous winner (sit-out, 3.3).
 - **No gate** (p ≤ 0.6, d ≥ 4) admits every branch, weight 0 included; the ranking (3.5) still orders them, weight 0 last.
-- **Activation in two phases.** The gate applies from slot X + 2; the capital fields are enforced from slot X (5.3).
+- **Activation in two phases.** The capital fields are enforced from slot X, the first slot of a 60-slot window; the gate and the lottery apply from X + 60, when every chain active since X has a full period checked by the ledger (5.3).
 
 ### 3.2 The bonus (ledger, D10)
 
@@ -63,47 +64,61 @@ The sequencer output of a branch carries **exactly** one slot of chain inflation
 **What they are for.** Eligibility and the lottery depend on how much capital a sequencer has. That value must be:
 
 - **checked by the ledger**, so that a sequencer cannot claim more than it has;
-- **fixed before the draw is known**, so that nobody can add capital to a chain, or move the chain to a better key, after seeing the draws (4.4);
+- **fixed long before the draw is known**, together with the key that draws, so that nobody can bring capital or a key to a chain after foreseeing a seed (4.4): the value a branch weighs with is capital held continuously, under the same key, since the start of the previous 60-slot period;
 - **readable from the branch transaction itself**, without searching the ledger state (invariant D9).
 
-For this, every sequencer output carries three small fields. The sequencer writes them and the ledger checks them. Together they record how much capital the chain had at the two most recent moments it entered a new slot, and whether it won.
+For this, every sequencer output carries three small fields, which the sequencer writes and the ledger checks, and a branch records its lottery capital in a fourth.
+
+**Periods.** The periods are the 60-slot windows of library upgrade 5 (`constControllerChangeSlots`): period π covers slots 60π to 60π + 59. A chain may move to another key only in the first slot of a period, so one constant governs both rules.
 
 **The weight of an output.** w_t(o), the weight of a chain output o read by a transaction of slot t, is its balance plus its frozen coverage at the epoch offset of slot t: the cell of the output's frozen-coverage vector for the number of the chain's delegation epochs between the output's slot and t (`frozenCoverageAt`, 0 beyond the vector). A freeze that ran out before t, even while the chain was inactive, no longer counts.
 
-**The three fields.** They are elements 1, 2 and 3 of the sequencer output's extension tuple (the tuple at `seqExtensionConstraintIndex`, 6):
+**The fields.** They are elements 1, 2 and 3 of the sequencer output's extension tuple (the tuple at `seqExtensionConstraintIndex`, 6):
 
-- **e1 (8 bytes): the capital the chain had when it entered the current slot,** the weight of the output it came from, read by the entering transaction.
-- **e2 (8 bytes): the same value one step earlier,** from the last slot before the current one in which the chain was active: the previous slot's e1, carried forward. On a branch, e2 holds instead the branch's lottery capital (below), so that eligibility and the lottery read it from the branch itself.
-- **f (1 byte): 1 if the chain entered the current slot through its own branch,** which means that this sequencer won the previous slot; otherwise 0.
+- **M1 (8 bytes): the least the chain held since the start of the current period,** the minimum of the weights of its outputs in the period and of the output it entered the period from.
+- **M0 (8 bytes): the same since the start of the previous period.** It spans 60 to 120 slots, so there is never a short window right after a period starts.
+- **f (1 byte): 1 if the chain entered the current slot through its own branch,** which means that this sequencer won the previous slot; otherwise 0. Set at the chain's first output in a slot, copied through the rest of it.
 
-**How they are filled in.** Let P be the output a sequencer output consumes from its own chain (its chain predecessor), t the slot of the transaction:
+**How they are filled in.** Let P be the chain predecessor of a sequencer output o of slot t, and m = min(w_t(P), w_t(o)): what the chain held just before and just after o.
 
-| the new sequencer output is | e1 | e2 | f |
-|---|---|---|---|
-| the first output of a new chain | 0 | 0 | 0 |
-| locked to another key than the one signing the transaction (a key change) | 0 | 0 | 0 |
-| the first in a new slot, and a branch | w_t(P) | the lottery capital: min(P.e1, P.e2, w_t(P)), or 0 when P.f = 1 | 1 |
-| the first in a new slot, and an ordinary milestone | w_t(P) | P.e1, or 0 when P was produced before slot X | 0 |
-| a later milestone in the same slot | copied from P | copied from P | copied from P |
+| the new sequencer output o is | M0 | M1 |
+|---|---|---|
+| the first output of a new chain | 0 | 0 |
+| locked to another key than the one signing the transaction (a key change, first slot of a period) | 0 | m |
+| the first after X, its predecessor from before X (P's fields read as zero, whatever they hold) | 0 | m |
+| in the same period as P | min(P.M0, m) | min(P.M1, m) |
+| in a later period than P | min(P.M1, m) | m |
 
-So the values are set once, when the chain moves into a new slot, and then copied unchanged through the rest of that slot. A branch's own e2 is never carried forward: the chain's next entry into a slot takes e1, not e2.
+A new chain may be created in any slot, so its M1 starts at 0: the period it starts in does not count, and it weighs from the start of the second period after its creation, 60 to 120 slots later. A key changes only at the start of a period, and X is the start of one, so those rows start M1 at m and weigh after exactly one period.
 
-**The lottery capital** of a branch extending P (its chain predecessor, rule R2) is
+**The lottery capital** of a branch of slot s extending P (its chain predecessor, rule R2), with d the number of empty slots before the branch (3.1):
 
-- **min(P.e1, P.e2, w_t(P))** when P.f = 0: the smaller of the chain's capital at its last two entries into a slot, and no more than it holds now;
-- **0** when P.f = 1: the chain won the previous slot and sits out this one.
+- **min(P.M0, w_s(P))**: the least the chain held, without interruption, since the start of the period before P's, and no more than it holds now;
+- **0** when P.f = 1 and d = 0: the chain won the previous slot and sits out this one;
+- **0** when P was produced before X: its fields were never checked.
 
-Taking the smallest value means that capital moved into the chain recently does not count yet, while capital moved out lowers the weight at once, within the slot too. A chain therefore cannot raise its weight once the draw is known.
+A branch records it as element 0 of its sequencer output's tuple (8 bytes; element 0, the bid commitment of upgrade 7, is unused since the bid is gone, and is empty on other outputs), so that eligibility and the lottery read it from the branch itself. M0 and M1 carry their running values through branches.
 
-**Example.** A chain enters slot 100 with 1.0M PROX, so its outputs in slot 100 carry e1 = 1.0M. During slot 100 it receives a new delegation of 0.5M. It enters slot 101 with 1.5M, so its outputs in slot 101 carry e1 = 1.5M and e2 = 1.0M. Its branch at the start of slot 102 extends one of those outputs and has capital min(1.5M, 1.0M, 1.5M) = 1.0M. The new delegation counts from the branch after that. Had 0.3M left the chain during slot 101, w_t(P) = 1.2M, and the capital would still be 1.0M; had 0.8M left, it would be 0.7M.
+**Increases wait, decreases count at once.** Capital moved into a chain counts only once it has stayed through a whole period, 60 to 120 slots; capital moved out lowers the weight in the same slot, through w_s(P) and the minimum. Capital moved from chain A to chain B therefore stops counting in A at once and counts in B only after the maturing period: meanwhile it counts nowhere, and never twice. Nothing is flagged: an exit simply lowers the weight to what the chain holds.
 
-**Key change.** An output locked to another key than the transaction's signer carries zeros (row 2), and the chain counts as new: weight 0 for the branch of the next slot, and for the one after (its first entry sets e1, but e2 is still 0). Its new key first weighs in the branch of the third slot, whose seed is the VRF output of a branch published after the key was chosen (4.4).
+**Example.** A chain holds 1.0M PROX through period A. During period B it receives 0.5M at slot 20 of the period and loses 0.3M at slot 40. Throughout B and C its weight stays 1.0M: the 0.5M is not counted, and 1.0M is still below the 1.2M held. In period C, 0.4M more leaves at slot 30: the weight drops to 0.8M at once. In period D the weight is 0.8M, the least held since the start of C.
 
-**Outputs from before the upgrade.** The ledger checks the fields from slot X. An entry whose predecessor was produced before X takes e2 = 0 (row 4), so a chain returning after X with an old output needs two entries before it weighs, like a new chain; a predecessor without the fields reads as zeros.
+**A large delegation.** A delegation frozen into a sequencer is an increase like any other: it reaches eligibility and the lottery only after the maturing period, 60 to 120 slots. Coverage (the ledger and branch coverage, health, the latest reliable branch), the delegator's advance and the sequencer's cut count it at once, as before this upgrade. A delegation that stays with its sequencer leaves the weight once per freeze term, for the safe revocation window and one maturing period.
 
-**Size and layout.** The three fields add 17 bytes to each sequencer output. Element 0 of the tuple, the bid commitment of upgrade 7, stays in place and is no longer used.
+**Boundary cases.**
 
-**Sit-out.** The sequencer whose branch won slot s−1 has weight 0 in slot s: it cannot branch in slot s, and it competes normally again from slot s+1. The random input of every draw of slot s is that winning branch's VRF output, which its sequencer knows first, while it can still withhold the branch; with weight 0 in slot s, its own draw for slot s gives it no reason to. Only one sequencer sits out in a slot, and the sit-out lapses after a slot with no branch (the chain then enters through an ordinary milestone). The bootstrap chain sits out like any other, which, with its exemption from the gate, makes it the fallback of the slot.
+| case | when it first weighs |
+|---|---|
+| a new chain | from the start of the second period after its creation: 60-120 slots |
+| a key change | after one period: 60 slots |
+| capital moved in | once held through a full period: 60-120 slots |
+| capital moved out | at once, lower |
+| a dormant chain returning | at once, with what it held throughout |
+| chains active at X | from X + 60 |
+
+**Size and layout.** The three fields add 17 bytes to each sequencer output, and the lottery capital 8 bytes to each branch.
+
+**Sit-out.** The sequencer whose branch won slot s−1 has weight 0 in slot s: it cannot branch in slot s, and it competes normally again from slot s+1. The random input of every draw of slot s is that winning branch's VRF output, which its sequencer knows first, while it can still withhold the branch; with weight 0 in slot s, its own draw for slot s gives it no reason to. Only one sequencer sits out in a slot. After an empty slot (d ≥ 1) the sit-out no longer applies: the winner's own draw matters for a later slot only if a slot stays empty, which is too rare to make withholding pay. The bootstrap chain sits out like any other, which, with its exemption from the gate, makes it the fallback of the slot.
 
 ### 3.4 Capital enters early (ledger)
 
@@ -124,10 +139,11 @@ R1 and R2 constrain timestamps, not delivery: that the others have time to take 
 
 - **The curve and the efficient range** are explained in Annex B.
 - **The curve is in the ledger,** since the gate needs g. The parent's supply is the branch's own stem supply less the slot's inflation; capital and C1 are taken in units of 2^20 motes (Annex A).
+- **Eligibility first among siblings.** E is one Boolean per branch: it passes the ordinary formula of 3.1 with its capped capital x' (below). Among siblings, branches of the same slot on the same parent, a branch with E ranks before every branch without it, whatever their scores; then the score decides, with T settling ties within σ. A branch without E is the bootstrap chain's when it is not eligible by the formula, or one that passed the ledger's gate with x but not with x'. So the bootstrap chain wins only a slot no eligible branch reaches, and neither the quantization of T nor a coverage lead upsets that. Between lineages (different parents), in health and in the latest reliable branch, E plays no part: coverage and D8 decide as before.
 - **The ranking:** the larger T first, which is the smaller U/g. Equal T: compare U_a·g_b with U_b·g_a in 128 bits (the smaller U/g first), then the smaller U, then the transaction ID. T lies between 0 (g = 0) and σ (U = 0); a branch at the eligibility boundary has T close to σ/(1+τ) = 8,771,929 motes whatever its weight (the quantization of Annex A moves it by a few motes), so eligible branches have T above about that value.
 - **In the score,** T replaces upgrade 7's σ·u − B as the baseline branch's tie-break term. When two scores are equal, the lottery ranking above decides between branches, then the transaction ID.
-- **The cap from the parent's state (node).** Siblings may carry conflicting histories, and an entry may re-attach its own chain's milestones of earlier slots that are not in the parent's state (a sequencer does so after a lost branch race, `kb/research/split_slots.md`). A chain could then spend a plain output privately in several chains and have each sibling count it. So every node caps a branch's lottery capital by the weight of the chain's output in the parent branch's state, a point lookup by chain ID (allowed by D9): x' = min(x, w_t(Q)), Q that output, 0 when there is none. A branch that passes the ledger's gate with x but not with x' ranks below every branch that passes with x'; the ranking uses x'. The sum of x' over all siblings is then bounded by the parent's state.
-- **In slots X and X+1,** before the gate applies, tied branches are ordered by U alone.
+- **The cap from the parent's state (node).** Siblings may carry conflicting histories, and an entry may re-attach its own chain's milestones of earlier slots that are not in the parent's state (a sequencer does so after a lost branch race, `kb/research/split_slots.md`). A chain could then spend a plain output privately in several chains and have each sibling count it. So every node caps a branch's lottery capital by the weight of the chain's output in the parent branch's state, a point lookup by chain ID (allowed by D9): x' = min(x, w_t(Q)), Q that output, 0 when there is none. A branch that passes the ledger's gate with x but not with x' has E false; the ranking uses x'. The sum of x' over all siblings is then bounded by the parent's state.
+- **In slots X to X + 59,** before the gate applies, tied branches are ordered by U alone: what is at stake is those slots' bonuses, about 60 PROX.
 
 ### 3.6 Pruning across gaps (consensus)
 
@@ -180,7 +196,7 @@ The model is S. Popov, *A Probabilistic Analysis of the Nxt Forging Algorithm*, 
 
 The upgrade uses Nxt's rule on curved weights g(x), with the target as the eligibility gate: the same U admits a branch (U/g below the threshold) and ranks it (the smallest U/g wins). It needs only multiplication, so the ledger checks it exactly with the symbols it has. The cost is that shares are not exact: a participant's share is close to, not exactly, g/G.
 
-*Illustration* (τ = 0.14, 59 chains of 1.5·C1 and the owner's chains, 200,000 slots; ratio of the owner's share of wins to g/G): one chain of 2·C1 1.02; the same split into two of C1 0.99; four chains of C1 0.99; one chain of 4·C1 1.01; two of 2·C1 1.01. Deviations are within about 2%, and splitting is neutral or slightly penalised, where a gate independent of capital rewards it (4.4).
+*Illustration* (τ = 0.14, 59 chains of 1.5·C1 and the owner's chains, 200,000 slots; ratio of the owner's share of wins to g/G): one chain of 2·C1 1.02; the same split into two of C1 0.99; four chains of C1 0.99; one chain of 4·C1 1.01; two of 2·C1 1.01. Deviations are within about 2% in such a dispersed network of in-range sequencers under the gate, and splitting is neutral or slightly penalised, where a gate independent of capital rewards it (4.4). Shares are not exact elsewhere: in a concentrated network the largest sequencer wins about 5% more than its curved weight (below), and without the gate (p ≤ 0.6 or d ≥ 4) Nxt's rule alone applies: of two tied chains with weights 2:1, the larger wins 3/4 of the time, not 2/3.
 
 *Illustration,* a concentrated network: 20 sequencers holding 70% of the supply, each holding 0.85 times the next larger one, the largest 12·C1 (sit-out not simulated):
 
@@ -198,7 +214,7 @@ The curve moves about 2 points from the largest sequencers to those in the range
 
 **Purpose:** every qualifying sequencer branches every slot today, about 60 branches a slot, all but one orphaned after every node attached, scored and gossiped them. A gate admitting each chain with a fixed chance would let the branch count grow with the number of chains (a third of 30,000 sequencers is 10,000 branches a slot) and make empty slots depend on how many chains are online. In proportion to capital, the expected count is τ·G/C1 whatever the number of chains, and an attacker splitting its capital over many chains gains no branches.
 
-**Empty slots.** A slot has no eligible branch with probability Π(1 − τ·g_i/C1), at most e^(−τ·G/C1), over the online chains, independently from slot to slot. With τ = 0.14:
+**Empty slots.** A slot has no eligible branch with probability Π(1 − τ·g_i/C1), at most e^(−τ·G/C1), over the online chains. Draws on fresh inputs are independent, but after an empty slot the threshold doubles, so the rates below are those of a first empty slot and a second in a row is far rarer. With τ = 0.14:
 
 | network | expected branches a slot | one empty slot every |
 |---|---|---|
@@ -263,9 +279,19 @@ A ramp from 0.4 to 4 PROX over the mining period was the alternative: 11-18% of 
 
 ### 4.4 Capital, keys and the curve
 
-**The capital lag.** A sequencer knows its draw for slot s during slot s−1, and a group of chains can compute its draws conditional on winning the slot before. Capital read at entry into s−1 could be moved during s−1 into the chain that drew best. min(e1, e2) is fixed before the parent's VRF output exists, and w_t(P) only lowers it: capital moved in later cannot raise it, capital moved away lowers it at once, and a freeze that ran out is not counted again. The fields count slots of activity, so an empty slot zeroes nothing.
+**Why credentials must mature: a run renews itself.** The seed of slot s is the VRF output of the winning branch of s−1. In slot t an attacker knows the seed of t+1, which of its own chains would win t+1 and that chain's output, the seed of t+2, and so which of its chains would win t+2 and the seed of t+3: it knows the seed of t+3 exactly in the event that it wins t+1 and t+2. If a key and capital chosen in slot t could weigh at t+3, the attacker could, every slot, try many fresh keys against that seed, create a chain with the best and move a tranche into it. If it then wins t+1 and t+2, the new chain wins t+3 almost surely, and each win reveals the next seed, so the run renews itself until its first loss. Under the outside review's model (81% of the supply online, three tranches of 0.37·C1 in rotation), an attacker with 10% of the supply trying 10⁵ keys a slot, about one core, would win 80% of slots instead of 11.4%. The bet is placed every slot, not once.
 
-**Key changes.** The draw is the VRF output under the key that signs the branch, and the seed of slot 60k+1 is public during slot 60k, the slot in which a chain may move to another key. Without a rule, a chain could try keys during slot 60k for one that draws well on that seed and keep its capital; a holder of J chains could fix in advance a run of wins over slots 60k+1 to 60k+J. With the fields reset on a key change, the new key weighs only from the branch of slot 60k+3, whose seed comes from the branch of 60k+2. To know that seed when choosing the key, the holder would have to win both slots 60k+1 and 60k+2 with its other chains, with probability about α², and choose the key on that bet. A chain that changes its key cannot branch for two slots. The rule covers new chains the same way: a new chain's key is chosen when seeds are public, and the chain weighs only from its third slot. The same hole exists in today's σ·u − B tie-break; only a ledger change closes it.
+**The lag is the parameter.** A run can start only after the attacker wins k slots in a row unaided, k the number of seed-producing branches between fixing a credential and using it. Let A be the attacker's curved weight and H the honest one. Each of its credentials beats the best honest draw with probability at most a/H, so the expected number of winning continuations per step is m ≤ A/H, and by the first-moment bound a run of k starts with probability at most m^k, with no independence needed between paths. A slot with no branch is a retry on the same parent and counts as a step. With periods of 60 slots and capital held since the start of the previous period, k is at least 60 less the empty slots of the period, which are rare and end within four. Expected run starts a year, over about 3·10⁸ starting points (every chain and slot of a year):
+
+| m | k = 20 | k = 30 | k = 60 |
+|---|---|---|---|
+| 0.143 (10% of the supply, the review's example) | 4·10⁻⁹ | 10⁻¹⁷ | 10⁻⁴³ |
+| 0.5 (a third of the curved weight, §2) | 290 | 0.3 | 3·10⁻¹⁰ |
+| 0.7 | 2.4·10⁵ | 7 | 0.15 |
+
+60 is a margin, not a derivation: about 20 would do for the review's example, and 60 holds up to m ≈ 0.6. It costs a wait of 60 to 120 slots, 10 to 20 minutes, before new capital, a new chain or a new key weighs. A snapshot of the capital would not do: a chain could be emptied and refilled between two snapshots, and one tranche could count in several chains at their own snapshot times. Hence the minimum over every output of the chain since the start of the previous period. Moving the seed elsewhere would not help either: any seed is predictable conditional on the attacker winning the slots that produce it; only the lag between fixing a credential and using it sets the probability of a run's start.
+
+**Key changes.** A chain may move to another key only in the first slot of a period (library upgrade 5), and the new key weighs after one full period. The same rule covers new chains, whose key is chosen when it is created, and the reset makes them weigh 60 to 120 slots later. The same hole exists in today's σ·u − B tie-break; only a ledger change closes it.
 
 **The cap from the parent's state.** The ledger checks the fields over one chain's own history, which siblings need not share. If an entry may re-attach unpublished milestones of earlier slots, an output spent privately in k chains could be counted in k siblings. The parent's state holds exactly one output per chain, own balances are disjoint and a live freeze counts for one target, so with every branch's capital capped by its chain's output in that state the total over all siblings is at most the parent's total weight. Requiring every entry to start from the parent's state would give the same bound, but would forbid the recovery of left-out milestones after a lost branch race.
 
@@ -279,12 +305,21 @@ Below the range merging or attracting delegations pays, inside it nothing does, 
 
 **The range.** It is a fraction of the supply, so the number of sequencers does not depend on it: with every sequencer in [S/k, 2S/k] and a share p of the supply participating, there are between p·k/2 and p·k of them. k = 110 gives 47-105 sequencers at p = 0.85-0.95, likely the lower part (each sequencer costs a machine), the target being 50-100 throughout the mining period. The range is 0.90-1.81M PROX at 100M supply and 10-20M at 1.1 billion.
 
+**Why this range, and when to widen it.** No single range is best; each consideration fixes one of its ends:
+
+- **Decentralization fixes the top.** C2 = S/55, about 1.82% of the supply, is the largest share one chain holds at full efficiency, so a healthy branch (7/12) needs at least 32 chains of in-range size. A higher top concentrates; a lower one, 1.5% (S/66), would need about 39. The top stays where it is. The count of chains is not the count of owners (B.5): a higher upper count buys more chains, not proven independence.
+- **Consolidation limits the count.** A milestone endorses at most 8 others, and the closing and final milestones of a slot give two levels, about 64 chains reached directly and more through quiet milestones and chains endorsing one another. Above about 100 chains, shared coverage needs more levels within a slot, and branches risk missing content and health. Nothing has been measured above 100.
+- **The price limits what the count can be.** The flat bonus pays each sequencer about 3.08M/N PROX a year: 61,600 at N = 50, 30,800 at N = 100, 20,500 at N = 150, which needs about 1.5 times the N = 100 market cap of 4.7 to break even on the bonus alone. The curve bounds the count but cannot make more sequencers pay. If the price carries fewer than 50 sequencers, they sit above the range at somewhat lower efficiency and nothing breaks, so a wider range costs nothing while the price is low; it matters only when more want to join than the range admits.
+- **The curve's force fades.** It acts through the bonus only, which falls from about 30% of the chain-inflation cap, what the whole supply earns in a slot, in December 2026 to about 3% after mining (4.3). The range shapes the network most in the first year, when the price carries the fewest sequencers.
+
+So the upgrade launches with 50-100 (k = 110, C2 = 2·C1), which fits what one slot can consolidate and what the price can carry in the first year. Widening the lower end is a later step: 50-150 with C1 = S/165, C2 = 3·C1 = S/55 (the top unchanged) and τ ≈ 0.093 (0.14 · 110/165, keeping the expected branches and the empty-slot rates), once a rehearsal shows healthy branches with 120-150 sequencers and the market cap carries more than 100 of them. The constants are inline in one EasyFL body, so the change is a body replacement with no new symbols, though Annex A's vectors and the tables of Annex B change with it. Widening lowers the gain from splitting below 3·C1 (4·C1 split in two gains 14% instead of 33%), while the push to split still begins at the same 1.82% of the supply. A step in between, width 2.5 (C1 = S/137, τ ≈ 0.11), gives about 50-125 at 90% participation.
+
 ### 4.5 What the lottery guarantees
 
-- Shares within about 2% of g(x)/Σg among the branches compared as equal, for any distribution (4.1).
+- Shares close to g(x)/Σg among the branches compared as equal: within about 2% in a dispersed network of in-range sequencers under the gate, up to about 5% more for a large share, Nxt's rule alone without the gate (4.1).
 - The sit-out adds at most b²/(1+b) of the slots as a reason to split, for a share b: under 0.05 percentage points for an in-range sequencer.
 - **Seed suppression.** A sequencer whose branch would win slot s−1 can withhold it, so that the runner-up's VRF output becomes the seed of slot s: a choice between two seeds, not of an arbitrary one, at the cost of the certain 1 PROX. With the sit-out, its own draw for slot s plays no part; its group's other chains can gain only if their draws under the runner-up's seed promise more than one award beyond publishing, which needs an excellent draw at slot s and further wins after it. For a group winning a slot with probability α (its share of the curved weight of the eligible chains), that is rare when α is well below 1/2. Goals other than the bonus are not bounded by this argument.
-- Moving tokens between own chains to follow the draws pays only after two own wins in a row: order α³.
+- **No run of wins renews itself** while the attacker holds less than about a third of the online curved weight: a run needs 60 unaided wins in a row to start (4.4). Moving capital between own chains to follow the draws counts nowhere for a full period.
 - Duplicate branches of one chain, and chains sharing a key, give no extra draw: one key, one parent and one slot give one U.
 - **The band:** T is at most σ = 10 PROX, so it can overturn a shared-coverage lead below σ, not exactly in proportion to g. Exactness holds for exact ties of shared coverage, which complete siblings have.
 
@@ -321,24 +356,24 @@ Early on the bonus carries the operation; by the end of mining the delegation cu
 
 ### 5.1 Ledger: no new EasyFL symbols
 
-Function codes are finite and never freed (327 of 703 EasyFL-bodied codes free); replacing a body keeps the code. Every rule goes into an existing function of the same arity, in a new `ledger/def/upgrade9.easyfl`; one-use constants (τ, k, κ, the quantum, the lottery start) are written inline:
+Function codes are finite and never freed (327 of 703 EasyFL-bodied codes free); replacing a body keeps the code. Every rule goes into an existing function of the same arity, in a new `ledger/def/upgrade9.easyfl`; one-use constants (τ, k, κ, the quantum, the lottery start) are written inline, and the period is `constControllerChangeSlots`:
 
 | Rule | Function whose body is replaced | Helpers |
 |---|---|---|
 | fixed bonus (3.2) | `_chosenBranchBonus`: the literal 1,000,000 motes. Name kept, with a comment. | — |
 | bonus on top (3.2) | `_expectedInflationAmount`: for a branch's sequencer output, `chainInflationOneSlot` on the predecessor plus `_chosenBranchBonus`. `_validInflationAmount` already requires a branch to match exactly; the cumulative counters stay correct. | `chainInflationOneSlot`, `_predecessorInflatableAmount`, `slotOfInputByIndex` |
 | no sealed bid | `_sealedBidRevealed`: always true. `constBranchSaltTxConstraintIndex` and `_branchSalt` stay, unused. | — |
-| capital fields (3.3) | `_seqExtensionShape`: elements 1-3 by the table of 3.3, the weight w_t(P), the key-change row and the pre-X row | `_selfSeqExtension`, `_predSeqExtension`, `frozenCoverageAt`, `delegationEpochFromSlot`, `selfIndexValue`, `txHolderID`, `isBranchTransaction` |
+| capital fields (3.3) | `_seqExtensionShape`: elements 1-3 by the table of 3.3 (M0, M1, f, running minima by period), the weights w_t(P) and w_t(o), the reset rows; element 0 of a branch, its lottery capital | `_selfSeqExtension`, `_predSeqExtension`, `frozenCoverageAt`, `delegationEpochFromSlot`, `selfIndexValue`, `txHolderID`, `isBranchTransaction` |
 | R1 (3.4) | `checkPreBranchConsolidationTicks`: the chain predecessor is not a branch | `_predIsBranch`, `_selfChainID`, `constBootstrapChainID` |
-| R2 and the gate (3.1, 3.4) | `_branchInputs`: R2; from slot X+2 the gate of Annex A on the branch's own e2, the consumed parent stem's supply and total coverage, and the slots of the branch and of the parent stem; the bootstrap chain exempt | `_predIsBranch`, `_consumedIsStem`, `vrfProofToHash(vrfProofOnSuccessor)`, the parent stem's `stemLock` arguments, `slotOfInputByIndex`, `txSlot` |
+| R2 and the gate (3.1, 3.4) | `_branchInputs`: R2; from slot X + 60 the gate of Annex A on the branch's recorded lottery capital, the consumed parent stem's supply and total coverage, and the slots of the branch and of the parent stem; the bootstrap chain exempt | `_predIsBranch`, `_consumedIsStem`, `vrfProofToHash(vrfProofOnSuccessor)`, the parent stem's `stemLock` arguments, `slotOfInputByIndex`, `txSlot` |
 
 σ stays `constBranchTieBreakSigma`.
 
 ### 5.2 Node and sequencer
 
-- **Lottery term:** replaces σ·u − B in `attacher.scoreBonusAdjustment` and the exact tie-break of `core/vertex/cmp.go`, from slot X+2 (U alone in X and X+1); the bonus is taken out of the score whether consumed or not. The curve, the gate and T are computed exactly as Annex A specifies; its vectors are unit tests.
-- **The cap (3.5):** the branch's capital is capped by the weight of its chain's output in the parent's state, read with one point lookup per branch, in the ranking and in the sequencer's own eligibility check.
-- **D9:** every value read is carried by the branch itself (its e2, its stem's supply and slot inflation, its VRF proof), or is a point lookup in the parent's state; nothing is summed over the state.
+- **Lottery term:** replaces σ·u − B in `attacher.scoreBonusAdjustment` and the exact tie-break of `core/vertex/cmp.go`, from slot X + 60 (U alone in X to X + 59); the bonus is taken out of the score whether consumed or not. The curve, the gate and T are computed exactly as Annex A specifies; its vectors are unit tests.
+- **The cap and E (3.5):** the branch's capital is capped by the weight of its chain's output in the parent's state, read with one point lookup per branch; E, eligibility with the capped capital, orders siblings before the score, in the tie-break and in the sequencer's own eligibility check.
+- **D9:** every value read is carried by the branch itself (its lottery capital in element 0, its stem's supply and slot inflation, its VRF proof), or is a point lookup in the parent's state; nothing is summed over the state.
 - **Pruning across gaps:** `core/core_modules/branches/branches.go`, the txID pruning.
 - **Uptime for the rating** (3.8): computed in the API over the last 360 slots of the latest reliable branch's lineage, a point lookup per branch and sequencer; served in `get_sequencers`.
 - **Monitor** (3.8): `api/monitor`.
@@ -347,13 +382,13 @@ Function codes are finite and never freed (327 of 703 EasyFL-bodied codes free);
 
 ### 5.3 Activation
 
-One release lists the upgrade at slot X, to be set after the revision is built and rehearsed. From X: the bonus, the capital fields, R1, R2, pruning across gaps and the sequencer changes. From X+2: the gate and the lottery, so that every chain active since X has fields the ledger checked when the first gated branch reads them. In slots X and X+1 branches are not gated and ties are ordered by U alone. Wallet and rating changes ship in the same release and apply at once.
+One release lists the upgrade at slot X, to be set after the revision is built and rehearsed. From X: the bonus, the capital fields, R1, R2, pruning across gaps and the sequencer changes. X is the first slot of a 60-slot window. From X + 60: the gate and the lottery, so that every chain active since X has a full period of fields the ledger checked when the first gated branch reads them. In slots X to X + 59 branches are not gated and ties are ordered by U alone. Wallet and rating changes ship in the same release and apply at once.
 
 ### 5.4 Tests and rehearsal
 
-- **Ledger:** the gate at its boundary, against the vectors of Annex A, at participation 80%, 70%, 60% and between, after gaps of 1 to 4 slots, the bootstrap chain exempt and the first branch after genesis; the bonus exact (one mote more or less refused); D10; R1 and R2 including the bootstrap exemption; every row of the table of 3.3, including a key change, a predecessor from before X, a freeze running out between the predecessor and the reading transaction, and capital leaving within a slot; all before X, between X and X+2 and after; a genesis that folds the upgrade.
+- **Ledger:** the gate at its boundary, against the vectors of Annex A, at participation 80%, 70%, 60% and between, after gaps of 1 to 4 slots, the bootstrap chain exempt and the first branch after genesis; the bonus exact (one mote more or less refused); D10; R1 and R2 including the bootstrap exemption; every row of the table of 3.3, including a new chain maturing after 60-120 slots, a key change maturing after one period, capital moved in counting only after a full period, capital moved between two chains counting in neither meanwhile, a dormant chain returning, a predecessor from before X (and a branch on it after a gap across X + 60), a freeze running out between the predecessor and the reading transaction, and capital leaving within a slot; the sit-out across an empty slot (a sole mature issuer); all before X, between X and X + 60 and after; a genesis that folds the upgrade.
 - **Node:** the curve, the gate and T against Annex A; the cap from the parent's state (a chain spending an output privately in several siblings); weight-0 branches; the bootstrap chain winning only slots no eligible branch reaches; the monitor's gap and empty-slot counts; shares and splitting as statistical tests; an empty slot recovered in the next slot; the uptime count; quiet sequencers (entry and vote only, eligible ones adding a final milestone and a branch; reverting on a request and on an entry left out; `sequencer.never_lazy` set to `true`); `produce_branches` without effect.
-- **Rehearsal:** a local network with sequencers on separate keys and an attacking group (several chains, under half of the capital) hiding content, duplicating branches, changing keys at a window boundary and trying the variants R1 and R2 refuse; old and new builds across X and X+2; rolling restarts; forced empty slots (a test build with τ small), and runs of empty slots ended by the doubling with the bootstrap sequencer stopped; a participation falling from 85% to 60%. Measure how often eligible siblings tie exactly, the shared-coverage deficit of winners, the inclusion delay of fee-paying transactions, and the time to the next healthy branch under correlated outages.
+- **Rehearsal:** a local network with sequencers on separate keys and an attacking group (several chains, under half of the capital) hiding content, duplicating branches, changing keys at a window boundary and trying the variants R1 and R2 refuse; old and new builds across X and X + 60; an attacker grinding fresh keys against foreseen seeds, without effect; rolling restarts; forced empty slots (a test build with τ small), and runs of empty slots ended by the doubling with the bootstrap sequencer stopped; a participation falling from 85% to 60%. Measure how often eligible siblings tie exactly, the shared-coverage deficit of winners, the inclusion delay of fee-paying transactions, and the time to the next healthy branch under correlated outages.
 
 ## Parameters
 
@@ -368,7 +403,8 @@ One release lists the upgrade at slot X, to be set after the revision is built a
 | curve strength κ | 1/2 | ledger, `_branchInputs`; node |
 | capital quantum | 2^20 motes | ledger and node (Annex A) |
 | σ | 10 PROX | ledger constant, `constBranchTieBreakSigma` |
-| lottery start | X + 2 | ledger and node |
+| maturing period | 60 slots, the windows of upgrade 5 (`constControllerChangeSlots`) | ledger |
+| lottery start | X + 60, X the first slot of a window | ledger and node |
 | design point | about 60 chains, 81% of the supply online | — |
 
 ## References
@@ -385,7 +421,7 @@ Every node must admit and rank branches identically, so everything is computed w
 
 - U: bytes 0-7 of the VRF output of the branch's stem proof, big-endian.
 - S: the parent's supply, the branch's stem `TotalSupply` less its `SlotInflation`.
-- x: the branch's lottery capital, its own e2 (3.3); for the node's ranking, x' = min(x, w_t(Q)) (3.5).
+- x: the branch's lottery capital, recorded in element 0 of its sequencer output's tuple (3.3); for the node's ranking, x' = min(x, w_t(Q)) (3.5).
 - TC: the parent's total coverage, the `TotalCoverage` of the parent's stem; S equals that stem's `TotalSupply`.
 - d: the branch's slot less the parent's slot, less one: the number of slots without a branch before it.
 
@@ -409,13 +445,13 @@ The quantum of 2^20 motes is about 1 PROX. With the supply below 2^50 motes (1.1
     θ  = θ₁ · 2^d
     eligible  ⇔  no gate  or  U ≫ 40 < θ
 
-U ≫ 40 is the draw to 24 bits. 2·Ŝ / (5·T̂C − 6·Ŝ) is τ(p)/0.14. 14·ĝ·2^24 is below 2^58, θ₀·2·Ŝ below 2^56, θ below 2^28. Under the gate a branch of weight 0 is never eligible.
+U ≫ 40 is the draw to 24 bits. 14·ĝ·2^24 is below 2^58; θ₀ is at most 2^24, and with the factor 2·Ŝ / (5·T̂C − 6·Ŝ), whose denominator can be as small as 1 for some supplies, and the doubling, θ stays below 2^58: it fits in 64 bits. Under the gate a branch of weight 0 is never eligible.
 
 ### A.4 The term T and its ties
 
     T = ⌊σ · ĝ · 2^64 / (ĝ · 2^64 + U · Ĉ1)⌋,     σ = 10,000,000;  T = 0 when ĝ = 0
 
-The products need more than 128 bits; any exact integer arithmetic gives the same result. Between two branches a and b with equal T, a ranks first when U_a·ĝ_b < U_b·ĝ_a (128-bit products: the smaller U/ĝ); if the products are equal, the smaller U; if those are equal too, the smaller transaction ID. At the eligibility boundary T is close to ⌊σ/(1 + τ)⌋ = 8,771,929 for every weight; the quantization moves it by a few motes (8,771,941 for the small chain in the vectors).
+The products fit in 128 bits: the numerator σ·ĝ·2^64 is below 2^118, the denominator below 2^95. Between two branches a and b with equal T, a ranks first when U_a·ĝ_b < U_b·ĝ_a (128-bit products: the smaller U/ĝ); if the products are equal, the smaller U; if those are equal too, the smaller transaction ID. At the eligibility boundary T is close to ⌊σ/(1 + τ)⌋ = 8,771,929 for every weight; the quantization moves it by a few motes (8,771,941 for the small chain in the vectors).
 
 ### A.5 Test vectors
 
@@ -430,7 +466,7 @@ With S = 99,484,886 PROX, so ⌊S/110⌋ = 904,408,054,545 motes and Ĉ1 = 862,5
 | 904,408,054,545 | 862,510 | 2,348,810 | 0.14 |
 | 1,808,816,109,090 | 1,725,020 | 4,697,620 | 0.28 |
 | 3,617,632,218,180 | 2,587,531 | 7,046,433 | 0.42 |
-| 1,000,000,000,000,000 | 477,699,668 | 1,300,884,478 | always |
+| 1,000,000,000,000,000 | 477,699,668 | 16,777,216 | always |
 
 | x (motes) | U (hex) | eligible | T (motes) |
 |---|---|---|---|
@@ -545,35 +581,66 @@ With a linear weight the bias of Nxt's rule pushes towards fewer, larger chains;
 
 In short: against a linear weight the curve bounds the number of sequencers and the size of chains; the spread of ownership is left to delegators and wallets.
 
-### B.7 A considered alternative: a bonus depending on the number of sequencers
+### B.7 An alternative proposal considered: a bonus depending on the number of sequencers
 
-The alternative makes the bonus depend on the number of sequencers, counted in the branch's past cone as an oracle value the nodes check (`numSeq` of the stem's oracle data already carries the count of distinct sequencers; the ledger cannot count a past cone in EasyFL, so the nodes recompute and check it, as they do the coverage delta). It can be combined with the curve. It answers another question than the lottery:
+**The proposal.**
 
-| | the capital-weighted lottery with the curve | a bonus depending on the count of sequencers in the past cone |
-|---|---|---|
-| decides | who wins the bonus | how much the winning branch pays |
-| rewards | capital, best at 1-2% of the supply a chain | consolidating many sequencers into the branch |
-| splitting a chain | adds no weight (Sybil-resistant) | adds one to the count (Sybil-sensitive) |
-| the number of sequencers | bounded by the efficient band, about 47 to 105 (B.6) | pushed up if the bonus grows with the count, down if it falls |
-| D9 and enforcement | read from the branch's own outputs, checked by the ledger | read from the stem's oracle data, recomputed and checked by the nodes |
+> The proposal is to make the branch bonus larger when few sequencer chains participate and smaller when many participate. The count is derived from the dependencies of each transaction. The lottery still decides who wins. The count determines how much the winner receives.
+
+**The count.** `numSeq` in the branch stem's oracle data is the number of distinct sequencers active in the branch's slot. Every node recomputes it from the branch's past cone and treats the branch as bad on a mismatch; the ledger itself does not check it. The bonus would be
+
+    bonus = K / numSeq,    for example K = 50 PROX
+
+With N sequencers taking part, each slot pays K/N, so each sequencer expects about K/N² a slot. At K = 50 the bonus equals the flat 1 PROX at N = 50.
 
 **Pros:**
 
-- **It can reward broad consolidation.** Shared coverage makes leaving other sequencers out worthless; a bonus growing with the count makes taking them in profitable, the "paying for consolidation" the outside review raised.
-- **It can act on the number of sequencers directly.** A bonus falling as sequencers multiply pays less for joining a crowded network and more for joining a thin one.
-- **The count is already there.** `numSeq` is part of the stem's oracle data and nodes already check such values.
+- **A lever on the number of sequencers.** Bonus income per sequencer falls as 1/N² instead of 1/N. If the bonus alone has to pay a machine cost C, the flat bonus settles at N = 3.08M/C sequencers and this one at N = √(K · 3.08M / C). So N follows the square root of the token price rather than the price itself: it pays more when few take part and less when many do.
+- **It equals the flat bonus at N = K,** so the tokenomics of 4.7 are unchanged at that point.
+- **The count already exists** and the nodes already check it.
 
-**Cons:**
+**Cons and consequences:**
 
-- **Sybil.** The count is of chains, not owners: anyone can raise it with cheap chains (20,000 PROX of own capital and a node each) folded into its own branch. A bonus growing with the count subsidises such chains; one falling with it can be steered by the same means. Resisting this needs a capital floor on what counts (only chains with lottery capital of at least C1, at most the participating capital over C1 of them, about 105) or a capital-weighted count such as the effective number (Σx)²/Σx² with the same floor, and a bonus that saturates.
-- **It changes issuance rather than incentives.** With one winner a slot, a flat bonus already gives each of N sequencers about B/N a slot; making the total depend on N mostly moves the total issuance, not the incentive to join, and adds an input to the tokenomics.
-- **A new consensus check on the nodes,** outside EasyFL, with its own rehearsal.
+1. **The incentive runs backwards.** The winner's bonus is K divided by the count of its own branch, so every sequencer it takes in lowers its pay.
+   - Shared coverage makes private content worthless, but it does not make leaving content out costly. Sequencers whose milestones are not in the majority's shared content can be dropped at no cost to the score.
+   - The winner is therefore paid to drop marginal sequencers (late, small, in the minority), and with them the tag-alongs and payments in their milestones.
+   - It is also paid to publish, among its possible branch bodies, the one with the fewest sequencers. The draw does not depend on the content (one per key, parent and slot), so that choice is free.
+   - "Larger when few participate" becomes "larger when few are included". The proposal punishes consolidation instead of rewarding it.
+2. **Issuance has no bound when few take part.** About 3.08M slots a year, with K = 50:
+
+   | N | bonus a slot | mint a year | each sequencer a year |
+   |---|---|---|---|
+   | 1 | 50 PROX | 154M | 154M |
+   | 5 | 10 PROX | 30.8M | 6.2M |
+   | 10 | 5 PROX | 15.4M | 1.54M |
+   | 30 | 1.67 PROX | 5.1M | 171k |
+   | 50 | 1 PROX | 3.08M | 61.6k |
+   | 100 | 0.5 PROX | 1.54M | 15.4k |
+
+   In December 2026 the whole supply earns about 3.35 PROX a slot of chain inflation (4.3). At N = 5 the bonus is three times that. At N = 1 it mints more than the supply in a year: a fresh network, a lineage left alone after a split or an outage, or an attacker's thin lineage. Any form of the proposal needs a cap.
+3. **The number of sequencers.** Around N ≈ K it acts as a stabiliser. Below that it pays more: 171k PROX a year per sequencer at N = 30, against 103k with the flat bonus. Above it, it pays less: 15.4k at N = 100, against 30.8k. The break-even prices of 4.7's N = 70 and N = 100 rows roughly double for the bonus part. With K = 50, joining is deterred above 50 sequencers, the low end of the 50-100 target.
+4. **Sybil.** The count is of chains, not owners, and nothing tells them apart.
+   - Cheap chains (20,000 PROX and a node each, weight near 0, never winning) lower everyone's bonus if they get into branches: a lever for griefing. Honest winners would then leave them out, which is point 1's exclusion again.
+   - Splitting above C2 now costs every winner a little, through the 1/N. The curve's +33% from splitting a 4·C1 chain dominates, so this is minor, but it pulls against the curve.
+5. **D10.** Under D10 the ledger checks the bonus by itself. With K/numSeq the mint depends on a value only the nodes validate. Implementations that disagree on the count would disagree on whether a mint is valid, and a lax check would mint for free.
+6. **The lottery.** It still decides who wins, and the amount changes nobody's chance. But 4.5's bounds on withholding and seed suppression price a win at a fixed 1 PROX. A prize that varies with the content, and is large when N is small, strengthens withholding, seed suppression and the look-ahead attack in a thin network.
+7. **A consensus check outside EasyFL,** with its own rehearsal.
+
+**A repaired form.** The only defensible variant, also not adopted:
+
+- read N from the **parent** branch's stem, not the winner's own: the winner cannot change it, the previous winner sits out, and D9 holds;
+- clamp it, K / clamp(N, K/2, 2K): a bonus between 0.5 and 2 PROX at K = 50, so issuance is bounded;
+- count only chains with mature lottery capital above a floor, for example C1/2, against cheap chains;
+- the check stays node-only, which is still a cost against D10.
+
+**Why it is not advised.**
+
+- **As proposed,** the winner earns more by consolidating less, and issuance has no bound when few take part.
+- **The repaired form** changes issuance rather than incentives, and keeps a node-only input in the mint, against D10. It is worth its cost only if the number of sequencers should depend less on the token price.
 - **The curve already bounds the number of sequencers,** from capital, which splitting cannot inflate (B.4, B.6).
-
-Measuring first, as the review suggests, would show whether issuers leave useful milestones out at all, the case in which the consolidation reward would earn its cost.
 
 ### B.8 What softens it
 
 - **Only the bonus lottery is affected.** Chain inflation and delegation income do not depend on the curve, so the incentive is as strong as the 1 PROX bonus a slot makes it: large while the supply is small, small after mining (4.3).
-- **At the top,** Nxt's linear rule gives large sequencers slightly more than g/Σg (about 5% more at 15% of the weight, 4.1), and eligibility is capped at 1, reached at about 7·C1. Both are small next to the curve: splitting 4·C1 in two still gains about a third.
+- **At the top,** Nxt's linear rule gives large sequencers slightly more than g/Σg (about 5% more at 15% of the weight, 4.1), and eligibility is capped at 1, reached at about 12.3·C1 of capital (weight 7.14·C1). Both are small next to the curve: splitting 4·C1 in two still gains about a third.
 
