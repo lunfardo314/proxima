@@ -12,29 +12,36 @@ Rotation reduces exposure; it does not make Ed25519 post-quantum. A later signat
 
 ## 2. The derivation
 
-Every key is derived from the 32-byte seed of an existing Ed25519 key file (the first half of the 64-byte private key the keystore holds):
+**The function is SLIP-0010 for Ed25519** (SatoshiLabs, the hierarchical derivation of BIP-32 adapted to Ed25519): deterministic, published with test vectors, and implemented on every platform a Proxima wallet runs on, from the Go standard library (HMAC-SHA512, about 30 lines) to Rust, JavaScript and hardware wallets. A key is the seed plus a path of indexes:
 
 ```
-child seed = BLAKE2b-256, keyed with the root seed, of:  domain || data
-child key  = ed25519.NewKeyFromSeed(child seed)
+master:  I = HMAC-SHA512(key = "ed25519 seed", data = seed)
+         k = I[0:32], c = I[32:64]
+child i: I = HMAC-SHA512(key = c, data = 0x00 || k || ser32(i + 2^31))
+         k = I[0:32], c = I[32:64]
+key:     ed25519.NewKeyFromSeed(k) at the end of the path
 ```
 
-| Key | Domain | Data | Used for |
-|-----|--------|------|----------|
-| milestone key K_T | `proxima/seq/milestone` | chain ID (32) ‖ T (8, big-endian) | signs the milestone that spends the sequencer output with transition counter T |
-| command key C_r | `proxima/seq/command` | chain ID (32) ‖ r (8) | signs one controller command (section 5.1) |
-| delegation master M_N | `proxima/delegation/master` | chain ID (32) ‖ N (8) | masters one delegation after a re-delegation (section 5.2) |
-| delegation origin master | `proxima/delegation/origin` | origin slot (4) ‖ i (1) | masters a new delegation (section 5.2) |
+Ed25519 under SLIP-0010 has hardened children only, so every index below is hardened (written i') and lies below 2^31. The seed is the 32-byte seed of an existing Ed25519 key file, the first half of the 64-byte private key the keystore holds. The implementation is checked against the test vectors of SLIP-0010.
 
-The VRF key is not derived: it is the root key itself (section 3).
+**The paths.** P is Proxima's purpose index, a constant fixed in the code (proposed: 5263951, "PRO" in ASCII); s is the origin slot of the chain the key belongs to, argument 2 of its chain constraint and the same on every output of the chain; i tells apart the chains one root creates in the same slot (0 for the first).
 
-**Why the existing key can be the root.** An Ed25519 private key is a seed; the signing scalar is the clamped first half of SHA-512 of the seed. Recovering the private key from the public key yields the scalar, never the seed, which only a SHA-512 preimage would give. The root's own public key has been published for months by every existing sequencer, and that remains harmless for the children: they are keyed by the seed. No new key file is needed, and an operator keeps the keystore, passphrase and backups they already have. A classical theft of the key file gives everything, as today.
+| Key | Path | Used for |
+|-----|------|----------|
+| milestone key K_T | m / P' / 0' / s' / i' / T' | signs the milestone that spends the sequencer output with transition counter T |
+| command key C_q,n | m / P' / 1' / s' / i' / q' / n' | signs one controller command: q the slot of the request output, n a nonce (section 5.1) |
+| delegation master M_N | m / P' / 2' / s' / i' / N' | masters one delegation: s and i of the delegation chain, N the counter the master sets (section 5.2) |
+| landing key | m / P' / 3' / s' / i' | the first key of a new controller under succession (section 5.3) |
 
-**Why derive and not store.** The transition counter is on the chain constraint (argument 5 of `chain`, `ledger/def/chain.easyfl`), 0 at the origin and one more at every transition, checked by the ledger. A node that restarts reads the counter T off the chain output and computes K_T; it keeps no key state. Two milestones that extend the same output both sign with K_T and both lock their successor to K_{T+1}, so the sequencer's own forks never disagree about keys.
+The VRF key is not derived: it is the root key itself, the key file's own key (section 3).
 
-**Why the chain ID is in the data.** One root may control several chains (and is often the operator's wallet key too). With the chain ID in the data, no two chains share a key.
+**Why the existing key can be the seed.** An Ed25519 private key is a seed; the signing scalar is the clamped first half of SHA-512 of the seed. Recovering the private key from the public key yields the scalar, never the seed, which only a SHA-512 preimage would give, and SLIP-0010 starts from the seed through HMAC-SHA512. The root's own public key has been published for months by every existing sequencer, and that remains harmless for the derived keys. No new key file is needed, and an operator keeps the keystore, passphrase and backups they already have. A classical theft of the key file gives everything, as today.
 
-**Only private (hardened) derivation.** Nobody can compute a child public key without the root seed, so the scheme publishes nothing beyond each key at its single use.
+**Why derive and not store.** The transition counter is on the chain constraint (argument 5 of `chain`, `ledger/def/chain.easyfl`), 0 at the origin and one more at every transition, checked by the ledger. A node that restarts reads s and T off the chain output and computes K_T; it keeps no key state. Two milestones that extend the same output both sign with K_T and both lock their successor to K_{T+1}, so the sequencer's own forks never disagree about keys.
+
+**Why the origin slot and i, not the chain ID.** One root may control several chains and delegations (and is often the operator's wallet key too), so the path must name the chain. A chain ID is 24 bytes and cannot be an index, and a new chain has none yet: it is a hash of the origin output's ID, which covers the lock that the key would determine. The origin slot is known before the origin is built and stays on the chain for good; i separates the few chains a root creates in one slot. A slot fits an index for about 680 years and a transition counter for as long as no chain makes 2^31 transitions.
+
+**Only private (hardened) derivation.** Nobody can compute a derived public key without the seed, so the scheme publishes nothing beyond each key at its single use.
 
 ## 3. The ledger: the VRF key split of upgrade 9
 
@@ -55,17 +62,17 @@ So after upgrade 9, rotation needs no ledger change. Every existing chain's VRF 
 
 ### 4.1 Signing
 
-- `SeqTxBuilder` takes the root instead of a fixed key pair. For a milestone extending a chain output with counter T it signs with K_T and locks the successor to `sigLock(holder(K_{T+1}))` (today the successor copies the predecessor's lock, `txbuilder_seq.go`, `buildSequencerAndStemOutputs`). The branch VRF proof uses the root key, which element 3 names. Derivation is one keyed hash and one scalar multiplication; a small cache keyed by T is enough.
+- `SeqTxBuilder` takes the root instead of a fixed key pair. For a milestone extending a chain output with counter T it signs with K_T and locks the successor to `sigLock(holder(K_{T+1}))` (today the successor copies the predecessor's lock, `txbuilder_seq.go`, `buildSequencerAndStemOutputs`). The branch VRF proof uses the root key, which element 3 names. Derivation is six HMAC-SHA512 and one scalar multiplication; the node caches the node of the path down to i' and the keys for the last few T.
 - Everything else a milestone consumes (tag-alongs, delegations) is unlocked through the chain, not by the signature, so nothing else changes in the builder.
 - `ControllerKeys()` in `sequencer/v3/task/task.go` becomes a function of the chain predecessor being extended.
 
 ### 4.2 Start-up
 
-`checkSequencerStartOutput` (`sequencer/v3/sequencer.go`) accepts the start output if its holder is holder(K_T) for its counter T, or the holder of the root key itself (a chain not yet rotated: section 8). Anything else refuses to start, as today.
+`checkSequencerStartOutput` (`sequencer/v3/sequencer.go`) accepts the start output if its holder is holder(K_T) for its origin slot, counter T and some i from 0 to 15, or the holder of the root key itself (a chain not yet rotated: section 8). The i found is used from then on. Anything else refuses to start, as today.
 
 ### 4.3 Configuration
 
-`sequencer.controller_key_file` keeps its name and meaning: the key file whose seed is the root. One new key, `sequencer.rotate_keys`, opt-in for good (default `false`), decides whether the next milestone locks its successor to K_{T+1} or back to the root key. Either way the node can always sign the chain's current output, so switching the key off and on is safe.
+`sequencer.controller_key_file` keeps its name and meaning: the key file whose seed is the root. One new key, `sequencer.rotate_keys`, opt-in for good (default `false`), decides whether the next milestone locks its successor to K_{T+1} or back to the root key. `sequencer.key_index` (default 0) is the i a chain starts rotating with, needed only when one root rotates two chains created in the same slot. Either way the node can always sign the chain's current output, so switching the key off and on is safe.
 
 ## 5. Commands: who sent it
 
@@ -74,7 +81,7 @@ A sequencer command is a tag-along output whose sender the ledger pins to the pr
 | Code | Command | Today | With rotation | Ledger change |
 |------|---------|-------|---------------|---------------|
 | 0 | no request | none | none | no |
-| 1 | withdraw | sender = the sequencer's fixed key (node policy) | sender = holder(C_r), r in the payload (5.1) | no |
+| 1 | withdraw | sender = the sequencer's fixed key (node policy) | sender = holder(C_q,n), n in the payload (5.1) | no |
 | 2 | set sequencer data | same as withdraw | same as withdraw (5.1) | no |
 | 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | sender = holder(M_N), the delegation's own master (5.2) | no |
 | 4 | top up | anyone, since upgrade 7 | unchanged; sent from the wallet's ordinary key, not M_N (5.2) | no |
@@ -83,22 +90,21 @@ A sequencer command is a tag-along output whose sender the ledger pins to the pr
 
 ### 5.1 Withdraw and set sequencer data
 
-The milestone keys cannot sign commands: K_T signing a command before the milestone that spends output T would publish it early. So each command gets its own key C_r.
+The milestone keys cannot sign commands: K_T signing a command before the milestone that spends output T would publish it early. So each command gets its own key C_q,n, on the path of the sequencer chain.
 
-- **The request.** The payload carries a new field `r` (8 bytes): the slot of the request output (4 bytes, big-endian) followed by a 4-byte nonce the wallet chooses at random. The sender is holder(C_r).
-- **The check (node policy).** The sequencer accepts the command only if the slot part of r equals the request output's slot and holder(C_r), computed from its own root, equals the sender. It takes at most one command per r, remembering the r values it has accepted within the 30-slot acceptance window.
-- **Why the slot in r.** A key recovered later cannot be reused: a forged request with the same r would have to sit in that slot, and the sequencer refuses a tag-along after 30 slots. A duplicate inside the window is refused by the memory of accepted r values, which a restart loses; that leaves a window of a few minutes after a restart, far shorter than any key recovery the design assumes (section 7).
-- **Funding.** C_r owns nothing, and a transaction must spend the signer's own outputs. `proxi node seq withdraw|set` therefore does it in two steps: a transaction from the operator's wallet sends the fee plus the storage deposit to `sigLock(holder(C_r))`; once that output is in the latest reliable branch (the ingate drops transactions from senders unknown there), a transaction signed by C_r spends it into the request, with the change back to the wallet. Both steps need the root, so the commands read `controller_key_file` or a wallet profile key naming it.
-- **Reclaim.** If the sequencer does not take the request, the sender reclaims it in slots 30 to 389 with C_r again. The wallet re-derives C_r from the r on the output, so it needs no state. Once C_r is published, a key recovered in time could reclaim the fee first; the fee is small.
+- **The request.** The payload carries a new field `n` (4 bytes, big-endian, below 2^31), a nonce the wallet chooses at random. q is the slot of the request output itself, so it is not in the payload. The sender is holder(C_q,n).
+- **The check (node policy).** The sequencer accepts the command only if holder(C_q,n), computed from its own root with q the request output's slot, equals the sender. It takes at most one command per (q, n), remembering those it has accepted within the 30-slot acceptance window.
+- **Why the slot in the path.** A key recovered later cannot be reused: a forged request signed by C_q,n would have to sit in slot q, and the sequencer refuses a tag-along after 30 slots. A duplicate inside the window is refused by the memory of accepted (q, n), which a restart loses; that leaves a window of a few minutes after a restart, far shorter than any key recovery the design assumes (section 7).
+- **Funding.** C_q,n owns nothing, and a transaction must spend the signer's own outputs. `proxi node seq withdraw|set` therefore does it in two steps: a transaction from the operator's wallet sends the fee plus the storage deposit to `sigLock(holder(C_q,n))`; once that output is in the latest reliable branch (the ingate drops transactions from senders unknown there), a transaction signed by C_q,n spends it into the request, with the change back to the wallet. The wallet picks q as the slot it will stamp the request with, and re-derives the key with the actual slot if it has to move. Both steps need the root, so the commands read `controller_key_file` or a wallet profile key naming it.
+- **Reclaim.** If the sequencer does not take the request, the sender reclaims it in slots 30 to 389 with C_q,n again. The wallet re-derives the key from the output's slot and n, so it needs no state. Once C_q,n is published, a key recovered in time could reclaim the fee first; the fee is small.
 
 ### 5.2 Delegation commands: the master key M_N
 
 A delegation is a chain. Its master, the holder ID at position 0 of its index values, signs everything the owner asks of the delegation: the askstop, a future command such as a partial withdrawal from a delegation, and the master unlock that ends or re-delegates it. Today the consolidator masters every delegation with the wallet key, whose public key every wallet transaction publishes. With rotation each delegation gets a master of its own, published only when the owner first uses it:
 
-- **The key.** M_N = KDF(wallet root, `proxima/delegation/master` ‖ chain ID ‖ N), and the master position holds holder(M_N).
-- **N** is the delegation's transition counter on the output the master produces when it re-delegates (a master unlock is a chain transition, so the counter is the ledger's). The target's transitions advance the counter after that.
-- **N is not stored.** Every place on a delegation that the target must preserve is either indexed (the index values) or fixed in shape (the lock, and since upgrade 7 exactly five elements), and the state is rewritten by the target. The wallet does not need it stored: the master holder ID is on the output, so it tries N from the output's current counter down until holder(M_N) matches. One derivation is a keyed hash and a scalar multiplication, about 50 µs, so even thousands of transitions take well under a second, and the wallet caches the N it finds.
-- **The origin.** A new delegation has no chain ID yet: the chain ID is a hash of the origin output's ID, which covers the master in that output. Its master is therefore M = KDF(wallet root, `proxima/delegation/origin` ‖ origin slot ‖ i), with i a one-byte index the wallet gives each delegation it creates in that slot (0 for the first). The origin slot is argument 2 of the chain constraint, the same on every output of the chain, so the wallet re-derives the key by trying i from 0. Without the chain ID or this index, every delegation a wallet creates would share one master, since every origin has counter 0.
+- **The key.** M_N on the path m / P' / 2' / s' / i' / N' (section 2), with s the delegation's origin slot and i its index among the delegations the wallet creates in that slot; the master position holds holder(M_N).
+- **N** is the delegation's transition counter on the output the master produces: 0 when it creates the delegation, the successor's counter when it re-delegates (a master unlock is a chain transition, so the counter is the ledger's). The target's transitions advance the counter after that. A new delegation is not a special case: its N is 0.
+- **N is not stored.** Every place on a delegation that the target must preserve is either indexed (the index values) or fixed in shape (the lock, and since upgrade 7 exactly five elements), and the state is rewritten by the target. The wallet does not need it stored: the master holder ID is on the output, s is on its chain constraint, so it tries i from 0 and N from the output's current counter down until holder(M_N) matches. One derivation is a few HMAC-SHA512 and a scalar multiplication, about 50 µs, so even thousands of transitions take well under a second, and the wallet caches what it finds.
 - **Authentication is unchanged.** The ledger already requires the sender of an askstop carrying an allowance to equal the stored master (`_decreaseWithinAllowance`), and the sequencer checks the same for every askstop (`req_askstop.go`). Neither needs N. A request signed by M_N passes both; one signed by anything else does not.
 - **Exposure.** M_N is published by its first use and stays relevant until the delegation is discontinued or re-delegated under a new master. A delegation the owner never commands publishes nothing. After a first use the wallet ends or re-delegates the delegation at the first slot it may: after the hold that an askstop asks for, or in the next safe revocation window.
 - **Funding.** M_N owns nothing, and a transaction must spend the signer's outputs: as in 5.1, the wallet first sends the request's balance to `sigLock(holder(M_N))`, waits until that output is in the latest reliable branch, then signs the request with M_N.
@@ -112,7 +118,7 @@ A delegation is a chain. Its master, the holder ID at position 0 of its index va
 
 ### 5.3 Succession (not built)
 
-`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, holder(KDF(new root, `proxima/seq/landing` ‖ chain ID)); the handoff milestone locks to L; the new node accepts an output locked to L at start-up (4.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
+`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, the holder of the new root's landing key (m / P' / 3' / s' / i', section 2); the handoff milestone locks to L; the new node accepts an output locked to L at start-up (4.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
 
 ## 6. The ingate
 
@@ -131,7 +137,7 @@ The design assumes key recovery takes much longer than a few minutes. Under that
 | Key | Published at | Worthless after | Typical window |
 |-----|-------------|-----------------|----------------|
 | K_T | milestone broadcast | finality of that milestone | seconds |
-| C_r | request broadcast | the sequencer's acceptance, or 30 slots | up to 5 minutes |
+| C_q,n | request broadcast | the sequencer's acceptance, or 30 slots | up to 5 minutes |
 | M_N | its first use (askstop or another master command) | the delegation's end or re-delegation | minutes to the next safe revocation window |
 | VRF key (the root) | already published | never | the chain's life; signs nothing on the rotated chain |
 | root seed | never | — | — |
@@ -159,10 +165,10 @@ Once a chain rotates, the root key signs nothing on it; if the operator also use
 |------|--------|
 | Ledger | nothing beyond library upgrade 9 (section 3) |
 | Ingate | sequencer transactions keyed by sequencer chain ID (section 6) |
-| `sequencer/txbuilder_seq` | signing with K_T, successor locked to K_{T+1}, VRF with the root key; commands 1 and 2 checked against C_r; askstop unchanged |
+| `sequencer/txbuilder_seq` | signing with K_T, successor locked to K_{T+1}, VRF with the root key; commands 1 and 2 checked against C_q,n; askstop unchanged |
 | `sequencer/v3` | start-up check (4.2), `rotate_keys`, key cache |
-| `ledger/txbuildercore` | the derivation, shared by node and wallet; the `r` field in the request builder |
-| `proxi node seq` | `withdraw`, `set`: two-step funding with C_r; `init`: as upgrade 9 builds it (the root's public key as the VRF key); `info`: shows the rotating controller and T |
+| `ledger/txbuildercore` | SLIP-0010 for Ed25519 with its test vectors and the paths of section 2, shared by node and wallet; the `n` field in the request builder |
+| `proxi node seq` | `withdraw`, `set`: two-step funding with C_q,n; `init`: as upgrade 9 builds it (the root's public key as the VRF key); `info`: shows the rotating controller and T |
 | `consolidator`, `proxi node delegate`, `proxi node summary` | per-delegation masters, the search for N and the list of chain IDs |
 | Documents | `sequencer/txbuilder_seq/commands.md`, `core/resilience.md`, `kb/control_succession.md`, `kb/consolidate.md`, `kb/cold_wallet.md`; the operator page on the docs site |
 
@@ -172,3 +178,4 @@ Once a chain rotates, the root key signs nothing on it; if the operator also use
 
 - `sequencer.rotate_keys` is opt-in for good (user, 2026-12-04).
 - Delegation masters: N is not stored on the delegation, since index values are indexed; the wallet searches it (user, 2026-12-04).
+- Key derivation is SLIP-0010 for Ed25519 on the paths of section 2: a deterministic, well-known, platform-independent function of the root seed and the indexes (user, 2026-12-04).
