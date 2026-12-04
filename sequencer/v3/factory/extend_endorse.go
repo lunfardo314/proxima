@@ -11,7 +11,8 @@ import (
 const TraceTagChooseFirstPair = "factory_choosePair"
 
 // seedPairs finds the pairs an improvement round starts from, one per lineage worth improving,
-// highest RankValue first: an IncrementalAttacher with 1 endorsement each, none if no valid pair
+// highest ranked first (RanksAtLeast: from library upgrade 9 the lineage on the branch of the slot
+// ranked first, endorse candidates tried in that order): an IncrementalAttacher with 1 endorsement each, none if no valid pair
 // is found. Uses a synthetic timestamp at the end of the slot for candidate filtering (maximally
 // permissive).
 //
@@ -44,6 +45,7 @@ func (f *Factory) seedPairs(targetSlot uint32) []*attacher.IncrementalAttacher {
 	if len(endorseCandidates) == 0 {
 		return nil
 	}
+	f.branchOrder(targetSlot, endorseCandidates)
 
 	// Phase 1: extend the chain head (newest own memDAG milestone). memDAGExtend is ascending, so
 	// the head is the last element. A head in a later slot (the own branch of the next slot,
@@ -97,7 +99,8 @@ func (f *Factory) seedPairs(targetSlot uint32) []*attacher.IncrementalAttacher {
 		reanchored.Close()
 		return []*attacher.IncrementalAttacher{fromHead}
 	}
-	if vRe > vHead {
+	bHead, bRe := SlotBranch(f, fromHead, targetSlot), SlotBranch(f, reanchored, targetSlot)
+	if RanksAtLeast(f, vRe, bRe, vHead, bHead) && !RanksAtLeast(f, vHead, bHead, vRe, bRe) {
 		f.Tracef(TraceTagChooseFirstPair, "re-anchor %s ranks above the head's pair %s", reanchored.Name, fromHead.Name)
 		return []*attacher.IncrementalAttacher{reanchored, fromHead}
 	}

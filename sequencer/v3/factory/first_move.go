@@ -3,8 +3,10 @@ package factory
 import (
 	"context"
 	"errors"
-	"github.com/lunfardo314/proxima/global"
+	"sort"
 	"sync"
+
+	"github.com/lunfardo314/proxima/global"
 
 	"github.com/lunfardo314/proxima/core/attacher"
 	"github.com/lunfardo314/proxima/core/vertex"
@@ -22,6 +24,8 @@ const (
 type extendEndorsePair struct {
 	extend  vertex.WrappedOutput
 	endorse *vertex.WrappedTx
+	// the pair's baseline when it is a branch of the slot, nil otherwise
+	branch *vertex.WrappedTx
 }
 
 // firstMovePending tells whether the sequencer has no non-branch milestone in the target slot yet.
@@ -33,9 +37,10 @@ func (f *Factory) firstMovePending(slot uint32) bool {
 
 // searchFirstMove attaches every extend-endorse pair not tried yet in the slot and posts each
 // one at least as good as the best so far, so that the first milestone is the best pair found
-// by the time it is built, not the first one. Pairs are attached in parallel. A pair whose past
-// cone is not solid yet is left for the next round, as are the pairs of branches arriving later.
-// The first move of the post-branch zone, kb/sequencer_search.md.
+// by the time it is built, not the first one: on the branch of the slot ranking first, then by
+// value (RanksAtLeast). Pairs are attached in parallel, those on the preferred branches first. A
+// pair whose past cone is not solid yet is left for the next round, as are the pairs of branches
+// arriving later. The first move of the post-branch zone, kb/sequencer_search.md.
 func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 	syntheticTs := base.T(slot, base.MaxTickValue)
 	pairs := f.firstMovePairs(slot, syntheticTs)
@@ -81,7 +86,7 @@ func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			f.checkedCombinations.markChecked(p.extend, nil, p.endorse)
-			posted := f.tryPostSkeleton(roundCtx, slot, a, value, true)
+			posted := f.tryPostSkeleton(roundCtx, slot, a, value, p.branch, true)
 			endorsed := "none"
 			if p.endorse != nil {
 				endorsed = p.endorse.IDShortString()
@@ -93,10 +98,12 @@ func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 	wg.Wait()
 }
 
-// firstMovePairs lists the pairs not tried yet in the slot, endorse candidates in their
-// coverage-descending order. For each candidate, the extensions are the own outputs the own past
-// cone offers as the chain predecessor: the chain head, the newest own milestone the candidate's
-// past cone references, and the own chain output committed in the candidate's baseline branch.
+// firstMovePairs lists the pairs not tried yet in the slot, ordered by the rank of their baseline
+// among the branches of the slot (BranchPreferred; a baseline of an earlier slot last), endorse
+// candidates in their coverage-descending order within it. For each candidate, the extensions are
+// the own outputs the own past cone offers as the chain predecessor: the chain head, the newest own
+// milestone the candidate's past cone references, and the own chain output committed in the
+// candidate's baseline branch.
 // Staying on the own branch of the slot, extending it with no endorsement, is one more option of
 // the same space. The incremental attacher decides which of them are valid.
 func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []extendEndorsePair {
@@ -110,6 +117,15 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 		head = &own[len(own)-1]
 	}
 
+	var extra []*vertex.WrappedTx
+	if head != nil {
+		extra = append(extra, head.VID)
+	}
+	order, branchOf, rankOf, settled := f.branchOrder(slot, candidates, extra...)
+	if len(order) > 0 {
+		f.setPreferredBranch(slot, order[0], len(order), settled)
+	}
+
 	ret := make([]extendEndorsePair, 0)
 	planned := make(map[combinationKey]struct{})
 	add := func(extend vertex.WrappedOutput, endorse *vertex.WrappedTx) {
@@ -118,7 +134,11 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 			return
 		}
 		planned[key] = struct{}{}
-		ret = append(ret, extendEndorsePair{extend: extend, endorse: endorse})
+		br := branchOf(extend.VID)
+		if endorse != nil {
+			br = branchOf(endorse)
+		}
+		ret = append(ret, extendEndorsePair{extend: extend, endorse: endorse, branch: br})
 	}
 
 	if head != nil && head.VID.IsBranchTransaction() && head.Timestamp().Slot == slot {
@@ -179,10 +199,49 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 			add(extend, endorse)
 		}
 	}
+	sort.SliceStable(ret, func(i, j int) bool { return rankOf(ret[i].branch) < rankOf(ret[j].branch) })
 	if len(ret) > MaxFirstMovePairs {
 		ret = ret[:MaxFirstMovePairs]
 	}
 	return ret
+}
+
+// branchOrder ranks the branches of the slot the candidates and the extra milestones are on
+// (BranchPreferred) and sorts the candidates by the rank of their baseline, a baseline that is not a
+// branch of the slot last, keeping their order within. It returns the branches in their order, the
+// branch of a milestone (SlotBranchOf, memoized), the rank of a branch, and whether every branch is
+// scored yet: an unscored branch ranks last until it is. Before library upgrade 9 there is no order.
+func (f *Factory) branchOrder(slot uint32, candidates []*vertex.WrappedTx, extra ...*vertex.WrappedTx) (
+	order []*vertex.WrappedTx, branchOf func(*vertex.WrappedTx) *vertex.WrappedTx, rankOf func(*vertex.WrappedTx) int, settled bool) {
+	branches := make(map[*vertex.WrappedTx]*vertex.WrappedTx)
+	branchOf = func(vid *vertex.WrappedTx) *vertex.WrappedTx {
+		if br, done := branches[vid]; done {
+			return br
+		}
+		br := SlotBranchOf(f, vid, slot)
+		branches[vid] = br
+		return br
+	}
+	rankOf = func(br *vertex.WrappedTx) int {
+		for i, b := range order {
+			if b == br {
+				return i
+			}
+		}
+		return len(order)
+	}
+	settled = true
+	for _, c := range append(append([]*vertex.WrappedTx{}, candidates...), extra...) {
+		if br := branchOf(c); br != nil && rankOf(br) == len(order) {
+			order = append(order, br)
+			if f.RankByScore(slot) && br.GetScoreP() == nil {
+				settled = false
+			}
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool { return BranchPreferred(f, order[i], order[j]) })
+	sort.SliceStable(candidates, func(i, j int) bool { return rankOf(branchOf(candidates[i])) < rankOf(branchOf(candidates[j])) })
+	return
 }
 
 // committedOwnOutput returns the own chain output committed in the baseline branch of the

@@ -422,22 +422,24 @@ func (seq *Sequencer) doSequencerSlot() bool {
 const firstMoveGraceTicks = 6
 
 // holdFirstMove tells whether the slot's first move waits: the own branch of the slot is the own latest
-// milestone and the factory has not yet posted a skeleton endorsing another sequencer's milestone. A
-// foreign milestone merely present in the tippool is not enough: the pairs on it may not be buildable yet.
+// milestone and the factory has not yet posted the pair the first move should be built from
+// (factory.FirstMoveReady: from library upgrade 9 one on the slot's preferred branch, before it one
+// endorsing another sequencer's milestone). A foreign milestone merely present in the tippool is not
+// enough: the pairs on it may not be buildable yet.
 func (seq *Sequencer) holdFirstMove(nowTs base.LedgerTime) bool {
 	if seq.skeletonFactory == nil {
 		return false
 	}
 	own := seq.GetLatestMilestone(seq.sequencerID)
 	ownBranchOnly := own != nil && own.IsBranchTransaction() && own.Slot() == nowTs.Slot
-	return firstMoveHeld(nowTs.Tick, ledger.L(nowTs.Slot).PostBranchConsolidationTicks, ownBranchOnly, seq.skeletonFactory.EndorsingPosted())
+	return firstMoveHeld(nowTs.Tick, ledger.L(nowTs.Slot).PostBranchConsolidationTicks, ownBranchOnly, seq.skeletonFactory.FirstMoveReady())
 }
 
-// firstMoveHeld is the decision of holdFirstMove: hold while the own branch is the only pair to build
-// from, until the grace past the post-branch consolidation tick ends. Past it the first move goes out on
-// the own branch, as a sequencer alone or far ahead must.
-func firstMoveHeld(tick, postBranchTicks uint8, ownBranchOnly, endorsingPosted bool) bool {
-	return ownBranchOnly && !endorsingPosted && tick < postBranchTicks+firstMoveGraceTicks
+// firstMoveHeld is the decision of holdFirstMove: hold while the pair to build from is not ready, until
+// the grace past the post-branch consolidation tick ends. Past it the first move goes out on the best
+// pair posted, the own branch alone if nothing else, as a sequencer alone or far ahead must.
+func firstMoveHeld(tick, postBranchTicks uint8, ownBranchOnly, ready bool) bool {
+	return ownBranchOnly && !ready && tick < postBranchTicks+firstMoveGraceTicks
 }
 
 // tryBuildAndSubmit builds a milestone via task.Run (which inserts tag-alongs and freezes
