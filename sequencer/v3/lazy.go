@@ -3,7 +3,6 @@ package v3
 import (
 	"time"
 
-	"github.com/lunfardo314/proxima/core/attacher"
 	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
@@ -127,7 +126,10 @@ func (seq *Sequencer) entryOnPreferredBranch() bool {
 			continue
 		}
 		seen[id] = struct{}{}
-		vid := attacher.AttachTxID(id, seq, attacher.WithInvokedBy("entryOnPreferredBranch"))
+		vid := factory.LookupVertex(seq, id)
+		if vid == nil {
+			continue
+		}
 		if best == nil || factory.BranchPreferred(seq, vid, best) {
 			best = vid
 		}

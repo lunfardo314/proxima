@@ -10,6 +10,7 @@ import (
 	"context"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/lunfardo314/proxima/core/attacher"
 	"github.com/lunfardo314/proxima/core/vertex"
@@ -65,12 +66,15 @@ type (
 		// RankValue and branch of the best skeleton posted in the target slot, and whether one
 		// of them endorses another sequencer's milestone. Guarded by slotMutex together with targetSlot: a
 		// round of the previous slot, still finishing when the slot changes, must not set them for the new slot.
+		// The branches are weak: the memDAG holds its vertices weakly, and an idle or stopped sequencer
+		// keeps its last target slot, so a strong pointer here would keep that slot's branch in the
+		// memDAG for good.
 		bestValue       uint64
-		bestBranch      *vertex.WrappedTx
+		bestBranch      weak.Pointer[vertex.WrappedTx]
 		endorsingPosted bool
 		// the branch of the target slot the last first-move round ranked first, how many branches of the
 		// slot it knew and whether all of them were scored (from library upgrade 9, nil before)
-		preferredBranch *vertex.WrappedTx
+		preferredBranch weak.Pointer[vertex.WrappedTx]
 		numBranches     int
 		orderSettled    bool
 		// per-slot diagnostics for SLOT STATS, reset when a new slot is targeted
@@ -105,10 +109,11 @@ func (f *Factory) OutCh() <-chan *Skeleton {
 func (f *Factory) FirstMoveReady() bool {
 	f.slotMutex.RLock()
 	defer f.slotMutex.RUnlock()
-	if f.preferredBranch == nil {
+	preferred := f.preferredBranch.Value()
+	if preferred == nil {
 		return f.endorsingPosted
 	}
-	return f.orderSettled && f.bestBranch == f.preferredBranch && (f.endorsingPosted || f.numBranches >= 2)
+	return f.orderSettled && f.bestBranch.Value() == preferred && (f.endorsingPosted || f.numBranches >= 2)
 }
 
 // setPreferredBranch records the branch a first-move round of the slot ranks first among the n it knows,
@@ -118,7 +123,7 @@ func (f *Factory) setPreferredBranch(slot uint32, br *vertex.WrappedTx, n int, s
 	f.slotMutex.Lock()
 	defer f.slotMutex.Unlock()
 	if slot == f.targetSlot {
-		f.preferredBranch, f.numBranches, f.orderSettled = br, n, settled
+		f.preferredBranch, f.numBranches, f.orderSettled = weak.Make(br), n, settled
 	}
 }
 
@@ -156,9 +161,9 @@ func (f *Factory) SetTargetSlot(slot uint32) {
 
 	f.targetSlot = slot
 	f.bestValue = 0
-	f.bestBranch = nil
+	f.bestBranch = weak.Pointer[vertex.WrappedTx]{}
 	f.endorsingPosted = false
-	f.preferredBranch, f.numBranches = nil, 0
+	f.preferredBranch, f.numBranches = weak.Pointer[vertex.WrappedTx]{}, 0
 	// slot 0 only pauses the factory within a slot (no-branch mode): keep that slot's counts
 	if slot != 0 && slot != f.countersSlot {
 		f.countersSlot = slot
@@ -516,13 +521,13 @@ func (f *Factory) raiseBestValue(slot uint32, value uint64, branch *vertex.Wrapp
 	case slot != f.targetSlot:
 		f.counters.Inc("stalePost")
 		return false
-	case !RanksAtLeast(f, value, branch, f.bestValue, f.bestBranch):
+	case !RanksAtLeast(f, value, branch, f.bestValue, f.bestBranch.Value()):
 		f.counters.Inc("belowBest")
 		return false
 	}
 	f.bestValue = value
 	if branch != nil {
-		f.bestBranch = branch
+		f.bestBranch = weak.Make(branch)
 	}
 	return true
 }

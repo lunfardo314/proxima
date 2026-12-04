@@ -53,7 +53,8 @@ func BranchPreferred(env RankByScore, b1, b2 *vertex.WrappedTx) bool {
 }
 
 // SlotBranchOf is the baseline of a milestone when it is a branch of the slot, in a slot with library
-// upgrade 9, nil otherwise: the branch whose order decides between candidates (RanksAtLeast).
+// upgrade 9 and in the memDAG, nil otherwise: the branch whose order decides between candidates
+// (RanksAtLeast).
 func SlotBranchOf(env attacher.Environment, vid *vertex.WrappedTx, slot uint32) *vertex.WrappedTx {
 	id, ok := vid.BaselineBranch()
 	if !ok || id.Slot() != slot || !ledger.L(slot).HasUpgrade9() {
@@ -62,7 +63,7 @@ func SlotBranchOf(env attacher.Environment, vid *vertex.WrappedTx, slot uint32) 
 	if vid.IsBranchTransaction() {
 		return vid
 	}
-	return attacher.AttachTxID(id, env, attacher.WithInvokedBy("SlotBranchOf"))
+	return LookupVertex(env, id)
 }
 
 // SlotBranch is SlotBranchOf for the baseline of an attacher.
@@ -71,7 +72,16 @@ func SlotBranch(env attacher.Environment, a *attacher.IncrementalAttacher, slot 
 	if id == nil || id.Slot() != slot || !ledger.L(slot).HasUpgrade9() {
 		return nil
 	}
-	return attacher.AttachTxID(*id, env, attacher.WithInvokedBy("SlotBranch"))
+	return LookupVertex(env, *id)
+}
+
+// LookupVertex returns the vertex of txid in the memDAG, nil if there is none. Unlike AttachTxID it
+// never adds one: ranking must not bring back a branch the memDAG has pruned and keep it there.
+func LookupVertex(env attacher.Environment, txid base.TransactionID) (vid *vertex.WrappedTx) {
+	env.WithGlobalWriteLock(func() {
+		vid = env.GetVertexNoLock(txid)
+	})
+	return
 }
 
 // RanksAtLeast tells whether a candidate of value v1 ranks at least as high as one of value v2. Two
