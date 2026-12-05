@@ -340,8 +340,8 @@ The public-node list is a single table in `proxi/config_cmd/public_nodes.go`,
 rendered into the `peers` / `sources` entries of `proxima.yaml` and the
 `api.node_url` hints of `proxi.yaml`. Editing what is public means editing that table and rebuilding.
 
-Machines with no Proxima nodes: `boot` (Prometheus and Grafana only) and `loc0`
-(spammer and miner).
+Machines with no Proxima nodes: `ostore1` (the dagstore, not yet running, plus Prometheus
+and Grafana) and `loc0` (spammer and miner).
 
 **Addresses of the non-public machines are deliberately not in this repo.** The
 full machine to IP map, together with the box/node setup instruction and the
@@ -364,13 +364,13 @@ Both nodes are configured as `systemd` services.
 
 ### Prometheus monitoring
 
-Prometheus runs on `boot`, scraping all 10 nodes every 15s. Retention: 10 days / 10 GB.
+Prometheus runs on `ostore1` (since 2026-12-01, history from 2026-11-21), scraping all 10 nodes and the 5 node exporters every 15 s. Retention: 90 days / 50 GB.
 Scrape config: `/etc/prometheus/prometheus.yml`, job `proxima`.
 
-**Access**: ssh to `boot` (address and user in `.internal/operating.md`),
+**Access**: `ssh ostore1` from hdev (address in `.internal/operating.md`),
 then `curl -s 'http://localhost:9090/api/v1/query?query=<METRIC>'`
 
-**Grafana**: port `3000` on `boot`
+**Grafana**: port `3000` on `ostore1`, public, login required
 
 **Instance mapping** (port 14000 = sequencer, port 14001 = access node):
 

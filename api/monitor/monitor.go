@@ -101,6 +101,13 @@ const (
 	// activeSequencerSlots is how many slots before the LRB a sequencer's chain
 	// output in the LRB state may be and still count as active.
 	activeSequencerSlots = 30
+	// participationSlots is the window, in slots before the LRB, over which a
+	// sequencer's missed slots are counted: about an hour.
+	participationSlots = 360
+	// participationMaxSteps bounds the back-walk of one sequencer chain, one
+	// txstore read and parse per milestone: far above what a sequencer pace allows
+	// in the window, so it only stops a chain that is not a real sequencer.
+	participationMaxSteps = 100_000
 	// contestWindowSlots is how far back observed transits stay in the contest
 	// window. Wide enough to hold several transits at any plausible pace, short
 	// enough that "who is mining right now" means it.
@@ -118,6 +125,8 @@ type Monitor struct {
 	mutex   sync.RWMutex
 	census  *censusSection
 	mineHis *mineHistorySection
+	// participation is the missed-slot count per sequencer, from the collector
+	participation *seqParticipation
 	// observed is the contest window: mine-chain transits seen on the wire,
 	// newest last. Written by the stream subscription, read per request.
 	observed []mineObservation
@@ -367,15 +376,20 @@ type sequencerRow struct {
 	ChainID string `json:"chain_id"`
 	Name    string `json:"name"`
 	Balance uint64 `json:"balance"`
-	// Capital is the sequencing capital: own balance plus the frozen coverage, the capital the
-	// lottery of library upgrade 9 weighs a branch by
-	Capital uint64 `json:"capital"`
-	// Uptime is the slots of the last 360 with an ordinary milestone in the agreed history
-	Uptime           uint32 `json:"uptime"`
-	DelegatedCapital uint64 `json:"delegated_capital"`
-	NumDelegations   int    `json:"num_delegations"`
-	LastActiveSlot   uint32 `json:"last_active_slot"`
-	Active           bool   `json:"active"`
+	// Frozen is the frozen coverage the sequencer output carries, the delegations frozen to it.
+	// Balance plus Frozen is the sequencing capital, the amount its chain inflation is computed on.
+	Frozen uint64 `json:"frozen"`
+	// CutPromille is the sequencer's cut of its delegations' inflation; Greedy its greedy flag.
+	CutPromille    uint16 `json:"cut_promille"`
+	Greedy         bool   `json:"greedy,omitempty"`
+	NumDelegations int    `json:"num_delegations"`
+	LastActiveSlot uint32 `json:"last_active_slot"`
+	Active         bool   `json:"active"`
+	// MissedSlots of the last ParticipationSlots slots carry no milestone of the sequencer
+	// settled in the LRB: in them it neither took part in consensus nor earned chain
+	// inflation. Absent when the collector could not walk the chain that far back.
+	MissedSlots        *int `json:"missed_slots,omitempty"`
+	ParticipationSlots int  `json:"participation_slots,omitempty"`
 	// Bootstrap: the last settled milestone is a bootstrap transaction, so the
 	// sequencer is not active however recent it is
 	Bootstrap bool `json:"bootstrap,omitempty"`
@@ -628,8 +642,7 @@ func ledgerHeader(lib *ledger.Library) ledgerConstants {
 // walkChains collects the mine chain tip, every sequencer and every delegation
 // in one pass over the chain tips.
 func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Library, br *multistate.BranchData, ret *liveSection) error {
-	// delegated capital per target sequencer, resolved after the walk
-	delegatedTo := make(map[base.ChainID]uint64)
+	// delegations per target sequencer, resolved after the walk
 	delegationsTo := make(map[base.ChainID]int)
 	seqRows := make(map[base.ChainID]*sequencerRow)
 	var candidates []txbuildercore.SequencerCandidate
@@ -644,11 +657,15 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 				row := &sequencerRow{
 					ChainID:        o.ChainID.StringHex(),
 					Balance:        o.Output.TokenBalance(),
-					Capital:        o.Output.TokenBalance() + uint64(max(o.Output.FrozenCoverage(0), 0)),
 					LastActiveSlot: o.ID.Slot(),
+				}
+				if frozen := o.Output.FrozenCoverage(0); frozen > 0 {
+					row.Frozen = uint64(frozen)
 				}
 				if sd, err := ledger.ParseSequencerData(o.Output); err == nil {
 					row.Name = sd.Name()
+					row.CutPromille = sd.InflationProfitMarginPromille()
+					row.Greedy = sd.IsGreedy()
 				}
 				row.Bootstrap = api.ProducedByBootstrapTx(m.env.TxBytesStore(), o.ID)
 				seqRows[o.ChainID] = row
@@ -661,7 +678,6 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 			}
 		}
 		if dOut, ok := ledger.DelegationOutputFromOutputWithChainIDWithLib(&o, lib); ok {
-			delegatedTo[dOut.Target] += o.Output.TokenBalance()
 			delegationsTo[dOut.Target]++
 			ret.Network.NumDelegations++
 			ret.Network.DelegatedCapital += o.Output.TokenBalance()
@@ -699,9 +715,15 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 		candidates[i].C1 = txbuildercore.LotteryC1(br.Supply)
 	}
 	ratings := api.DelegationRatings(candidates, lrbSlot)
+	m.mutex.RLock()
+	participation := m.participation
+	m.mutex.RUnlock()
 	for chainID, row := range seqRows {
-		row.Uptime = uptime[chainID]
-		row.DelegatedCapital = delegatedTo[chainID]
+		if participation != nil {
+			if missed, ok := participation.missed[chainID]; ok {
+				row.MissedSlots, row.ParticipationSlots = &missed, participation.windowSlots
+			}
+		}
 		row.NumDelegations = delegationsTo[chainID]
 		row.Active = !row.Bootstrap && lrbSlot < row.LastActiveSlot+activeSequencerSlots
 		if r, ok := ratings[chainID]; ok {
@@ -761,12 +783,14 @@ func fillMining(mn *fairLaunchLive, o *ledger.OutputWithChainID, lib *ledger.Lib
 
 // fillNetworkAggregates derives the totals and the decentralization figures
 // from the collected sequencer rows, and orders the rows for the page by
-// capital, largest first; the page can reorder them by the delegation rating.
+// sequencing capital, largest first.
 func (m *Monitor) fillNetworkAggregates(ret *liveSection, lrbSlot uint32) {
 	nw := &ret.Network
 	sort.Slice(nw.Sequencers, func(i, j int) bool {
-		if nw.Sequencers[i].Capital != nw.Sequencers[j].Capital {
-			return nw.Sequencers[i].Capital > nw.Sequencers[j].Capital
+		ci := nw.Sequencers[i].Balance + nw.Sequencers[i].Frozen
+		cj := nw.Sequencers[j].Balance + nw.Sequencers[j].Frozen
+		if ci != cj {
+			return ci > cj
 		}
 		return nw.Sequencers[i].ChainID < nw.Sequencers[j].ChainID
 	})
@@ -1084,11 +1108,15 @@ func (m *Monitor) collectOnce() {
 			return err
 		}
 		hist := m.collectMineHistory()
+		part := m.collectParticipation()
 
 		m.mutex.Lock()
 		m.census = census
 		if hist != nil {
 			m.mineHis = hist
+		}
+		if part != nil {
+			m.participation = part
 		}
 		m.mutex.Unlock()
 		return nil
@@ -1388,4 +1416,100 @@ func (m *Monitor) collectMineHistory() *mineHistorySection {
 	}
 	ret.AsOf = asOf{Slot: br.Slot(), Unix: time.Now().Unix(), DurationMs: time.Since(start).Milliseconds()}
 	return ret
+}
+
+// seqParticipation is the result of one participation back-walk: per sequencer,
+// how many of the windowSlots slots before the LRB carry none of its settled
+// milestones.
+type seqParticipation struct {
+	windowSlots int
+	missed      map[base.ChainID]int
+}
+
+// collectParticipation walks every sequencer chain backwards through the txstore,
+// over the participationSlots slots before the LRB slot, and counts the slots
+// none of its milestones settled in. Every milestone of a sequencer settled in
+// the LRB is an ancestor of its chain output in the LRB state, so the walk sees
+// exactly those. The LRB slot itself is left out: it holds the branch alone.
+// A chain younger than the window counts as missing the slots before its
+// origin. A chain the txstore does not reach back far enough for is left out.
+func (m *Monitor) collectParticipation() *seqParticipation {
+	br := m.env.GetLatestReliableBranch()
+	if br == nil || br.Slot() <= participationSlots {
+		return nil
+	}
+	rdr, err := m.env.LatestReliableState()
+	if err != nil {
+		return nil
+	}
+	lib := ledger.L(base.MaxSlot)
+	from := br.Slot() - participationSlots
+	var tips []base.OutputID
+	ids := make(map[base.OutputID]base.ChainID)
+	err = rdr.IterateChainedOutputs(func(o ledger.OutputWithChainID) bool {
+		if o.ID.Slot() < from {
+			return true
+		}
+		if seqBytes, err := o.Output.ConstraintAt(ledger.SequencerConstraintFixedIndex); err == nil && len(seqBytes) > 0 {
+			if _, err = ledger.SequencerConstraintFromBytesWithLib(seqBytes, lib); err == nil {
+				tips = append(tips, o.ID)
+				ids[o.ID] = o.ChainID
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return nil
+	}
+	ret := &seqParticipation{windowSlots: participationSlots, missed: make(map[base.ChainID]int)}
+	store := m.env.TxBytesStore()
+	for _, tip := range tips {
+		if m.env.Ctx().Err() != nil {
+			return nil
+		}
+		if n, complete := participatedSlots(store, tip, from, br.Slot()); complete {
+			ret.missed[ids[tip]] = participationSlots - n
+		}
+	}
+	return ret
+}
+
+// participatedSlots walks a chain back from its output tip and counts the slots
+// in [from, to) that hold one of its outputs. complete is false when the walk
+// ran out of txstore or of steps before leaving the window or reaching the origin.
+func participatedSlots(store global.TxBytesStore, tip base.OutputID, from, to uint32) (n int, complete bool) {
+	slots := make(map[uint32]struct{})
+	oid := tip
+	for steps := 0; steps < participationMaxSteps; steps++ {
+		if oid.Slot() < from {
+			return len(slots), true
+		}
+		if oid.Slot() < to {
+			slots[oid.Slot()] = struct{}{}
+		}
+		txid := oid.TransactionID()
+		txBytes := store.GetTxBytes(&txid)
+		if len(txBytes) == 0 {
+			break
+		}
+		tx, err := transaction.Parse(txBytes)
+		if err != nil {
+			break
+		}
+		o, err := tx.ProducedOutputAt(oid.Index())
+		if err != nil {
+			break
+		}
+		cc := o.ChainConstraint()
+		if cc == nil {
+			break
+		}
+		if cc.IsOrigin() {
+			return len(slots), true
+		}
+		if oid, err = tx.InputAt(cc.PredecessorInputIndex); err != nil {
+			break
+		}
+	}
+	return len(slots), false
 }

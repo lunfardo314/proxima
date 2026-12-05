@@ -656,8 +656,10 @@ function renderSequencers(d) {
   // rebuilt, so a fold someone opened stays open across polls
   const n = d.network || {};
   el('sequencers-fold').style.display = n.num_sequencers ? '' : 'none';
-  // the counts cover every sequencer output, the list only those seen in the
-  // last 100 slots
+  // P% is the probability a wallet drawing a random delegation target picks
+  // the sequencer (the delegation rating). The rows come by sequencing capital,
+  // largest first, or by the rating. The counts cover every sequencer output,
+  // the list only those seen in the last 100 slots.
   el('sequencers-title').textContent = 'Sequencers · ' + num(n.num_sequencers) + ' sequencer outputs in total · ' +
           num(n.num_sequencers_active) + ' active · ' + num(rows.length) + ' listed, seen in the last 100 slots';
   if (!rows.length) { el('sequencers').innerHTML = ''; return; }
@@ -668,13 +670,12 @@ function renderSequencers(d) {
   const toggle = '<div style="margin:4px 0">sort by ' +
     (seqSort === 'capital' ? '<b>capital</b>' : '<a href="#" onclick="setSeqSort(\'capital\');return false">capital</a>') + ' · ' +
     (seqSort === 'rating' ? '<b>delegation rating</b>' : '<a href="#" onclick="setSeqSort(\'rating\');return false">delegation rating</a>') + '</div>';
-  // P% is the probability a wallet drawing a random delegation target picks the
-  // sequencer (the delegation rating)
   let h = toggle + '<div class="scroll"><table><tr>' +
           '<th>#</th><th>Name</th><th>Chain ID</th><th title="draw probability as a random delegation target">P%</th>' +
-          '<th title="own balance plus frozen coverage: the capital the branch lottery weighs">Capital</th>' +
-          '<th title="frozen coverage, the delegated part of the capital">Delegated</th>' +
-          '<th title="slots of the last 360 with an ordinary milestone in the agreed history">Uptime</th>' +
+          '<th title="sequencing capital: own balance plus the delegations frozen to it, the amount its chain inflation is computed on">Capital</th>' +
+          '<th title="share of the capital that is frozen delegations">Delegations %</th>' +
+          '<th title="share of the last 360 slots (about an hour, refreshed every 5 minutes) with no milestone of the sequencer settled: it neither took part nor earned inflation there">Missed slots %</th>' +
+          '<th title="the sequencer\'s cut of its delegations\' inflation">Cut</th><th>Delegations</th>' +
           '<th>Coverage delta</th><th>Last active, slots ago</th></tr>';
   // the coverage delta reaching the list's maximum is shown in green: the
   // sequencers on the heaviest milestone
@@ -682,12 +683,14 @@ function renderSequencers(d) {
   rows.forEach(s => { if (s.coverage_delta !== undefined) maxCov = Math.max(maxCov, Number(s.coverage_delta)); });
   rows.forEach((s, i) => {
     const covTop = s.coverage_delta !== undefined && maxCov > 0 && Number(s.coverage_delta) === maxCov;
-    const capital = Number(s.capital || 0), frozen = Math.max(0, capital - Number(s.balance || 0));
+    const capital = Number(s.balance) + Number(s.frozen || 0);
+    const missed = s.missed_slots === undefined ? '-' : share(s.missed_slots, s.participation_slots);
+    const frozenTitle = 'frozen ' + prox(s.frozen || 0) + (s.max_frozen === undefined ? '' : ' / max ' + prox(s.max_frozen));
     h += '<tr><td>' + (i + 1) + '</td><td>' + esc(s.name || '-') + '</td><td class="mono">' + esc(shortHex(s.chain_id)) + '</td><td>' +
          (s.rating ? s.rating.probability.toFixed(1) + '%' : '-') + '</td><td>' +
-         prox(capital) + (s.max_frozen === undefined ? '' : ' / max frozen ' + prox(s.max_frozen)) + '</td><td>' +
-         (capital > 0 ? (100 * frozen / capital).toFixed(1) + '%' : '-') + '</td><td>' +
-         (100 * Number(s.uptime || 0) / 360).toFixed(1) + '%' +
+         prox(capital) + '</td><td title="' + esc(frozenTitle) + '">' + share(s.frozen || 0, capital) + '</td><td>' + missed +
+         '</td><td>' + (s.cut_promille / 10).toFixed(1) + '%' + (s.greedy ? ' (greedy)' : '') + '</td><td>' + num(s.num_delegations) +
+         (s.max_frozen_delegations === undefined ? '' : ' (max ' + num(s.max_frozen_delegations) + '/epoch)') +
          '</td><td' + (covTop ? ' class="ok" style="font-weight:600"' : '') + '>' + (s.coverage_delta === undefined ? '-' : prox(s.coverage_delta)) +
          // the stalled/active signal keeps its colour on the age, now that it
          // has no column of its own
