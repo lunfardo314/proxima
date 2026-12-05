@@ -360,11 +360,21 @@ type ParametersOption func(par *InitParameters)
 
 func InitWithTestingLedgerData(opts ...ParametersOption) ed25519.PrivateKey {
 	params, pk := GetTestingLedgerParams(31415926535)
+	// a test network of a few sequencers beside the bootstrap chain would have no eligible branch
+	// in most slots, so test ledgers build upgrade 9 without the gate unless a test asks for it
+	BranchGateOff = true
 	for _, opt := range opts {
 		opt(&params)
 	}
 	MustInitLibraryCacheFromJSON(LibraryJSONFromParameters(params, true))
 	return pk
+}
+
+// WithProductionBranchGate builds upgrade 9 with its eligibility gate, for a test of the gate itself.
+func WithProductionBranchGate() ParametersOption {
+	return func(_ *InitParameters) {
+		BranchGateOff = false
+	}
 }
 
 // WithoutFoldedUpgrades makes a genesis of upgrade 0 alone, for a test of an upgrade that

@@ -221,6 +221,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			finalConsolidationDone = false
 			finalTries = finalTries[:0]
 			seq.coverageSafe = false
+			seq.resetLazy(currentSlot)
 		}
 
 		// The factory targets the current slot. Non-branch milestones are built within the
@@ -374,10 +375,25 @@ func (seq *Sequencer) doSequencerSlot() bool {
 
 		// --- Pulse gate (timing): pulseInterval must have elapsed since anchor, except for the
 		// slot's first pulse, which goes out as soon as the slot allows a milestone. ---
+		// Quiet mode (library upgrade 9): decided at the slot's first pulse, which is the entry; after
+		// it the pulses are held but for the vote, unless the mode is reverted.
+		step := lazyPulse
+		if !firstPulseFired {
+			if !seq.lazy.decided {
+				seq.lazy.decided = true
+				seq.lazy.on = seq.decideLazy(currentSlot)
+				if seq.lazy.on {
+					seq.slotData.Count("quiet")
+				}
+			}
+		} else if step = seq.lazyStepAt(nowTs); step == lazyHold {
+			continue
+		}
+
 		seq.loopMu.Lock()
 		elapsedSinceAnchor := time.Since(seq.lastPulseAnchor)
 		seq.loopMu.Unlock()
-		if firstPulseFired && elapsedSinceAnchor < pulseInterval && !seq.settlementPulseDue(nowTs, lib.PreBranchConsolidationTicks) {
+		if firstPulseFired && step != lazyVote && elapsedSinceAnchor < pulseInterval && !seq.settlementPulseDue(nowTs, lib.PreBranchConsolidationTicks) {
 			continue
 		}
 
@@ -389,6 +405,15 @@ func (seq *Sequencer) doSequencerSlot() bool {
 		seq.loopMu.Lock()
 		seq.lastPulseAnchor = time.Now()
 		seq.loopMu.Unlock()
+		if fired && seq.lazy.on && !seq.lazy.reverted {
+			switch {
+			case !seq.lazy.entryDone:
+				seq.lazy.entryDone, seq.lazy.entryTime = true, time.Now()
+			case step == lazyVote:
+				seq.lazy.voteDone = true
+				seq.slotData.Count("quietVote")
+			}
+		}
 		seq.Tracef(TraceTagSeqPolicy, "pulse fired: elapsed=%v built=%v", elapsedSinceAnchor, fired)
 	}
 }
@@ -400,22 +425,24 @@ func (seq *Sequencer) doSequencerSlot() bool {
 const firstMoveGraceTicks = 6
 
 // holdFirstMove tells whether the slot's first move waits: the own branch of the slot is the own latest
-// milestone and the factory has not yet posted a skeleton endorsing another sequencer's milestone. A
-// foreign milestone merely present in the tippool is not enough: the pairs on it may not be buildable yet.
+// milestone and the factory has not yet posted the pair the first move should be built from
+// (factory.FirstMoveReady: from library upgrade 9 one on the slot's preferred branch, before it one
+// endorsing another sequencer's milestone). A foreign milestone merely present in the tippool is not
+// enough: the pairs on it may not be buildable yet.
 func (seq *Sequencer) holdFirstMove(nowTs base.LedgerTime) bool {
 	if seq.skeletonFactory == nil {
 		return false
 	}
 	own := seq.GetLatestMilestone(seq.sequencerID)
 	ownBranchOnly := own != nil && own.IsBranchTransaction() && own.Slot() == nowTs.Slot
-	return firstMoveHeld(nowTs.Tick, ledger.L(nowTs.Slot).PostBranchConsolidationTicks, ownBranchOnly, seq.skeletonFactory.EndorsingPosted())
+	return firstMoveHeld(nowTs.Tick, ledger.L(nowTs.Slot).PostBranchConsolidationTicks, ownBranchOnly, seq.skeletonFactory.FirstMoveReady())
 }
 
-// firstMoveHeld is the decision of holdFirstMove: hold while the own branch is the only pair to build
-// from, until the grace past the post-branch consolidation tick ends. Past it the first move goes out on
-// the own branch, as a sequencer alone or far ahead must.
-func firstMoveHeld(tick, postBranchTicks uint8, ownBranchOnly, endorsingPosted bool) bool {
-	return ownBranchOnly && !endorsingPosted && tick < postBranchTicks+firstMoveGraceTicks
+// firstMoveHeld is the decision of holdFirstMove: hold while the pair to build from is not ready, until
+// the grace past the post-branch consolidation tick ends. Past it the first move goes out on the best
+// pair posted, the own branch alone if nothing else, as a sequencer alone or far ahead must.
+func firstMoveHeld(tick, postBranchTicks uint8, ownBranchOnly, ready bool) bool {
+	return ownBranchOnly && !ready && tick < postBranchTicks+firstMoveGraceTicks
 }
 
 // tryBuildAndSubmit builds a milestone via task.Run (which inserts tag-alongs and freezes

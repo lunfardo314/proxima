@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"github.com/lunfardo314/proxima/sequencer/mine"
+	"github.com/lunfardo314/proxima/util/vrf"
 	"os"
 	"runtime"
 	"sync"
@@ -133,6 +134,17 @@ type (
 		loopCheckpoint *checkpoints.Checkpoints
 		// startSlot is the slot in which the sequencer started (see RankByScore)
 		startSlot atomic.Uint32
+		// lazy is the quiet mode of library upgrade 9 in the current slot (lazy.go), owned by the
+		// sequencer loop goroutine
+		lazy lazyState
+		// eligibility caches eligibleForSlot per parent branch and slot
+		eligibilityMutex sync.Mutex
+		eligibility      map[eligibilityKey]bool
+	}
+
+	eligibilityKey struct {
+		parent base.TransactionID
+		slot   uint32
 	}
 
 	pendingSubmitStatus struct {
@@ -193,6 +205,7 @@ func New(env Environment, seqID base.ChainID, controllerKey ed25519.PrivateKey, 
 		sequencerID:   seqID,
 		controllerKey: controllerKey,
 		ownMilestones: make(map[*vertex.WrappedTx]outputsWithTime),
+		eligibility:   make(map[eligibilityKey]bool),
 		config:        cfg,
 		log:           log,
 		budgetLevel:   maxBudgetLevel, // start at full budget
@@ -1069,8 +1082,81 @@ func (seq *Sequencer) NumMilestones() int {
 func (seq *Sequencer) noBranchMode() bool {
 	// the branch is for the next slot, so the minimum is that slot's: at an upgrade raising it,
 	// the decision falls in the slot before
+	next := ledger.TimeNow().Slot + 1
+	if ledger.L(next).HasUpgrade9() {
+		// from library upgrade 9 every sequencer above the minimum branches when it is eligible:
+		// produce_branches has no effect
+		return seq.belowMinBalance(next) || !seq.eligibleForSlot(next)
+	}
 	return (!seq.config.ProduceBranches && seq.SequencerID() != base.BoostrapSequencerID) ||
 		seq.belowMinBalance(ledger.TimeNow().Slot+1)
+}
+
+// eligibleForSlot tells whether this sequencer's branch of slot would pass the gate of library
+// upgrade 9 on the stem of the branch its latest milestone is built on, its capital capped by its
+// chain's output in that branch's state. Computed once per parent and slot: the draw is
+// deterministic, and the capital is fixed before the slot but for what leaves the chain, which the
+// branch proposer checks again. True when it cannot tell. False whenever the chain's VRF key at slot
+// is not the controller key the branch would be proved with, as after a controller change until the
+// next first slot of a period.
+func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
+	ms := seq.GetLatestMilestone(seq.sequencerID)
+	if ms == nil {
+		return true
+	}
+	chainOut := ms.FindChainOutput(&seq.sequencerID)
+	if chainOut == nil {
+		return true
+	}
+	pred, err := chainOut.AsChainOutput()
+	if err != nil {
+		return true
+	}
+	// a branch moving the VRF key to the controller's records lottery capital 0
+	var vrfKeyChange bool
+	if upgradeSlot, ok := ledger.L(slot).Upgrade9Activation(); ok && slot >= upgradeSlot {
+		ownKey := seq.controllerKey.Public().(ed25519.PublicKey)
+		if !bytes.Equal(ledger.NextSeqVRFKey(pred, ownKey, slot, upgradeSlot), ownKey) {
+			return false
+		}
+		vrfKeyChange = ledger.IsSeqVRFKeyChange(pred, ownKey, upgradeSlot)
+	}
+	parent, ok := ms.BaselineBranch()
+	if !ok || !ledger.L(slot).LotteryStarted(slot) || seq.sequencerID == base.BoostrapSequencerID {
+		return true
+	}
+	seq.eligibilityMutex.Lock()
+	defer seq.eligibilityMutex.Unlock()
+
+	key := eligibilityKey{parent: parent, slot: slot}
+	if v, found := seq.eligibility[key]; found {
+		return v
+	}
+	bd := seq.Branches().Get(parent)
+	if bd == nil {
+		return true
+	}
+	stem, ok := bd.Stem.Output.StemLock()
+	if !ok {
+		return true
+	}
+	var capCap uint64
+	if o, err := seq.Branches().GetChainOutputFromBranch(parent, seq.sequencerID); err == nil {
+		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
+			capCap = ledger.SeqOutputWeight(&oc, slot)
+		}
+	}
+	if vrfKeyChange {
+		capCap = 0
+	}
+	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
+	u, ok := ledger.BranchDrawFromProof(proof)
+	eligible := err == nil && ok && ledger.BranchEligibleOn(u, pred, bd.Stem, slot, capCap)
+	if len(seq.eligibility) >= 64 {
+		clear(seq.eligibility)
+	}
+	seq.eligibility[key] = eligible
+	return eligible
 }
 
 // belowMinBalance tells whether the own balance on the latest milestone is under the ledger's

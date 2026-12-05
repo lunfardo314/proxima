@@ -80,6 +80,9 @@ type (
 
 const TraceTag = "apiServer"
 
+// uptimeCounter keeps the per-branch lookups of the uptime served with the sequencer list
+var uptimeCounter = api.NewUptimeCounter()
+
 // writeResponse writes the response body and treats a write failure as the
 // client condition it is (a slow or vanished reader, e.g. past the server's
 // WriteTimeout), logging it rather than asserting. Asserting here was a remote
@@ -992,11 +995,22 @@ func (srv *server) getSequencers(w http.ResponseWriter, _ *http.Request) {
 		if err1 != nil {
 			return err1
 		}
-		lrbid := rdr.GetStemOutput().ID.TransactionID()
+		stem := rdr.GetStemOutput()
+		lrbid := stem.ID.TransactionID()
 		resp.LRBID = lrbid.StringHex()
+		var uptime map[base.ChainID]uint32
+		if lrb := srv.GetLatestReliableBranch(); lrb != nil && lrb.Stem.ID == stem.ID {
+			resp.Supply = lrb.Supply
+			seqIDs := make([]base.ChainID, 0, len(bySeq))
+			for seqID := range bySeq {
+				seqIDs = append(seqIDs, seqID)
+			}
+			uptime = uptimeCounter.Count(srv.StateStore(), lrb, seqIDs)
+		}
 		for seqID, seqData := range bySeq {
 			sd := api.SequencerData{
 				NumDelegations: len(seqData.Delegations),
+				Uptime:         uptime[seqID],
 			}
 			if seqData.SequencerOutput != nil {
 				sd.OutputDataWithID = api.OutputDataWithID{

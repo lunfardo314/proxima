@@ -37,12 +37,16 @@ func handedIn(tx *transaction.Transaction) uint64 {
 }
 
 // unconsumedBonus is what the score counts for a branch whose sequencer output is not consumed: its
-// bonus, or, under library upgrade 7, the tie-break term sigma x u - B with its constant offset.
+// bonus, under library upgrade 7 the tie-break term sigma x u - B with its constant offset, under
+// upgrade 9 the lottery term T with the same offset, less the fixed bonus.
 func unconsumedBonus(branch *transaction.Transaction) uint64 {
 	bonus := branch.SequencerOutput().Output.Inflation()
 	lib := ledger.L(branch.Timestamp().Slot)
 	if !lib.HasUpgrade7() {
 		return bonus
+	}
+	if lib.HasUpgrade9() {
+		return upgrade9Term(branch, false)
 	}
 	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, ledger.BranchTieBreakDraw(branch.StemOutput().Output), bonus, false)
 }
@@ -54,6 +58,9 @@ func consumedBonusTerm(branch *transaction.Transaction) uint64 {
 	lib := ledger.L(branch.Timestamp().Slot)
 	if !lib.HasUpgrade7() {
 		return 0
+	}
+	if lib.HasUpgrade9() {
+		return upgrade9Term(branch, true)
 	}
 	return ledger.TieBreakScoreTerm(lib.TieBreakSigma, ledger.BranchTieBreakDraw(branch.StemOutput().Output),
 		branch.SequencerOutput().Output.Inflation(), true)
@@ -208,7 +215,8 @@ func TestAdjustedCoverageEarlyCut(t *testing.T) {
 // and the chain origins transaction are all inside: their spends of baseline-state outputs (the fork
 // output, the aux output) count where they are made, as in the classical coverage. Nothing in this
 // branch's history comes from another lineage, so its score equals its classical coverage, plus, under
-// library upgrade 7, the tie-break term of its baseline, whose sequencer output it consumes.
+// library upgrade 7, the tie-break term of its baseline, whose sequencer output it consumes (under
+// upgrade 9 the lottery term, less the chain inflation minted on that output).
 func TestAdjustedCoverageNonSequencerPayment(t *testing.T) {
 	defer reinitTestLedgerNoCoverageMonotonicity()()
 	const nChains, howLong = 2, 3
@@ -220,6 +228,28 @@ func TestAdjustedCoverageNonSequencerPayment(t *testing.T) {
 	score := vid.GetScoreP()
 	require.NotNil(t, score)
 	t.Logf("coverage %d, score %d", vid.GetLedgerCoverage(), *score)
-	require.EqualValues(t, vid.GetLedgerCoverage()+consumedBonusTerm(td.distributionBranchTx), *score)
+	// from library upgrade 9 the baseline's sequencer output carries chain inflation besides the bonus:
+	// minted value, which the classical coverage counts and the score leaves out
+	var chainInflation uint64
+	if ledger.L(td.distributionBranchTx.Timestamp().Slot).HasUpgrade9() {
+		chainInflation = td.distributionBranchTx.SequencerOutput().Output.Inflation() - ledger.BranchBonus
+	}
+	require.EqualValues(t, vid.GetLedgerCoverage()-chainInflation+consumedBonusTerm(td.distributionBranchTx), *score)
 	td.stopAndWait()
+}
+
+// upgrade9Term is the score term of a baseline branch of library upgrade 9: the lottery term T as
+// the node ranks the branch (vertex.LotteryRanker, with the cap from the parent's state), or the
+// draw alone in the upgrade's first two slots.
+func upgrade9Term(branch *transaction.Transaction, consumed bool) uint64 {
+	slot := branch.Timestamp().Slot
+	lib := ledger.L(slot)
+	if !lib.LotteryStarted(slot) {
+		return ledger.DrawScoreTerm(lib.TieBreakSigma, ledger.BranchDraw(branch.StemOutput().Output), consumed)
+	}
+	r, ok := vertex.LotteryRanker(branch.ID())
+	if !ok {
+		panic("no lottery rank for the baseline branch")
+	}
+	return ledger.LotteryScoreTerm(r.T, consumed)
 }

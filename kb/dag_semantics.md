@@ -178,7 +178,9 @@ traversal distance:
 - Consensus is the **biggest ledger coverage rule**: token holders, via
   sequencers, gravitate to the ledger-state delta with the largest coverage.
   Conflicts are resolved implicitly — the conflicting branch/transaction with
-  smaller coverage is **orphaned**. There is no separate ordering or voting step.
+  smaller coverage is **orphaned**. There is no separate ordering or voting step,
+  and no fork choice rule (D11): a sequencer, being a token holder, simply seeks the
+  best future for the transactions it creates.
   Coverages are compared only at one common slot, every part halved per slot of
   distance (D8).
 
@@ -217,13 +219,16 @@ These follow from §1.1–§1.5 and bind every core change:
   after a branch on a baseline 393 slots old replaced the latest reliable branch;
   application in `kb/branch_comparison.md`.
 - **D9 — Consensus reads no aggregate of the ledger state.** Consensus values
-  (coverage, the score, eligibility, health, the latest reliable branch) are
+  (coverage, validity with the branch eligibility gate, health, the latest reliable
+  branch) are
   functions of a transaction's past cone down to its baseline, of the values carried
   by those transactions (the stem aggregates among them), and of point lookups in the
   baseline's state of the outputs the cone consumes. They never depend on an
   aggregate over the ledger state: no scan, enumeration or total of the state that no
   transaction carries. The state can grow without bound; what consensus reads stays
-  bounded by the cone. Add-ons outside the consensus path (the sequencer's delegation
+  bounded by the cone. The reference score is bound by it too (D5), because every
+  node computes it, although it is a heuristic input (D11), not a consensus value.
+  Add-ons outside the consensus path (the sequencer's delegation
   pool, wallets, node monitoring, the API) are not bound by it. Added 2026-11-29.
 - **D10 — Inflation is earned per transit; the branch bonus is only ever added.**
   Every chain output that transits into a new slot is entitled to exactly one slot of
@@ -238,6 +243,26 @@ These follow from §1.1–§1.5 and bind every core change:
   In force from library upgrade 9 (`kb/library_upgrade9.md`); before it the ledger
   paid the bonus instead of the branch output's chain inflation, a defect against the
   model of `kb/inflation.md`. Added 2026-11-30.
+- **D11 — There is no fork choice rule.** No protocol rule selects a branch or a
+  lineage. What other ledgers call a fork choice rule exists here only as part of a
+  sequencer's strategy, a heuristic, just as a proof-of-work miner is free to choose
+  any strategy for what to mine on, all of them ultimately seeking the greatest block
+  height. Consensus is two things, which every node computes identically:
+  **validity** (the ledger's constraints, the branch eligibility gate among them, and
+  the nodes' checks of declared values: the coverage delta, the stem values) and the
+  **biggest ledger coverage** (branch health and the latest reliable branch, from
+  classical coverage compared at one slot, D8). What a sequencer extends and endorses
+  is its own **heuristic**: the score, the tie-break term, the lottery ranking,
+  candidate filters and any ordering among candidates. The reference sequencer's
+  heuristic is a recommendation, and any sequencer may use another. Validity, health
+  and the latest reliable branch never depend on it, so a heuristic can cost the
+  sequencer using it (its branches left out, its bonus lost) but can never make nodes
+  disagree. A heuristic's purpose is to seek the biggest coverage, measured by the
+  score; inside the reference heuristic, a criterion other than the score deciding
+  between candidates is a defect of that heuristic, not a rule of the protocol.
+  Whatever must bind everyone is a ledger rule or part of the coverage computation,
+  never a ranking. The fairness of the branch lottery rests on that incentive (seeking
+  the biggest score pays), not on a rule. Added 2026-12-03.
 
 ### 1.7 Adjusted coverage: the sequencers' decision score
 
@@ -334,17 +359,18 @@ Roles:
   delta and its advance), the sequencer's eligibility rules, branch health, the
   latest reliable branch and the stored branch values (D4). The adjusted coverage is
   never validated, never stored in committed state, never read from it.
-- **From an activation slot**, a constant of the node release, sequencers choose
-  what to extend and endorse by the biggest adjusted coverage among the candidates
+- **From an activation slot**, a constant of the node release, the reference
+  sequencer chooses what to extend and endorse by the biggest adjusted coverage among the candidates
   eligible by classical coverage. Ties are broken by the baseline branch's tie-break
   term, a draw nobody can choose (from library upgrade 7 σ·u − B,
   `kb/library_upgrade7.md`; from library upgrade 9 the capital-weighted lottery,
   `kb/library_upgrade9.md`), then the transaction ID; before upgrade 7, by the branch
   inflation bonus. Before that slot the score is the classical coverage.
-- The biggest coverage rule of §1.5 therefore reads, from the activation slot: the
-  biggest adjusted coverage among transactions admissible by classical coverage. The
-  adjusted coverage is consensus-relevant through the sequencers' choices, not
-  through validity.
+- The reference sequencer therefore seeks the biggest coverage of §1.5, from the
+  activation slot, as the biggest adjusted coverage among transactions admissible by
+  classical coverage. The adjusted coverage is a heuristic (D11): it matters to
+  consensus only through the sequencers' choices, never through validity, health or
+  the latest reliable branch.
 
 Invariants, beside D1-D4:
 

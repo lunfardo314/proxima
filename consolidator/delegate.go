@@ -479,7 +479,8 @@ func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *b
 	if len(eligible) == 0 {
 		return txbuildercore.SequencerCandidate{}, fmt.Errorf("none of the %d active sequencers leaves delegators anything and has room for %s", len(active), util.Prox(amount))
 	}
-	rated := txbuildercore.RateSequencers(eligible, txbuildercore.DelegationCriteria)
+	eligible = txbuildercore.WithinLotteryRange(eligible, amount)
+	rated := txbuildercore.RateSequencers(eligible, txbuildercore.DelegationCriteria(amount))
 	return txbuildercore.DrawSequencer(rated, draw).SequencerCandidate, nil
 }
 

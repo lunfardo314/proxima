@@ -82,7 +82,7 @@ func DelegationRatings(candidates []txbuildercore.SequencerCandidate, lrbSlot ui
 			active = append(active, c)
 		}
 	}
-	rated := txbuildercore.RateSequencers(txbuildercore.DelegationCandidates(active, 0, 0), txbuildercore.DelegationCriteria)
+	rated := txbuildercore.RateSequencers(txbuildercore.DelegationCandidates(active, 0, 0), txbuildercore.DelegationCriteria(0))
 	total := txbuildercore.DrawWeightTotal(len(rated))
 	ret := make(map[base.ChainID]SequencerRating, len(rated))
 	for p, r := range rated {

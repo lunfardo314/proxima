@@ -14,13 +14,8 @@ import (
 // Each criterion sorts the candidates; a candidate's rank under it is its
 // 1-based position, equals sharing the rank of the first of them. The rating
 // is the weighted sum of the ranks, smaller is better; the price criterion
-// weighs as much as all the others together, since they tend to agree with
-// each other (on a network of few large sequencers the balance and the
-// frozen-to-balance ratio, and always the transit count and the transit rate)
-// and would otherwise outvote the price. Each liveness criterion weighs twice
-// the balance: a sequencer's balance grows with whatever it earns, its own
-// mining rewards included, so a sequencer mining into itself would otherwise
-// lead the rating on capital it did not stake. The draw is over the list sorted
+// weighs as much as all the others together, so that they cannot outvote the
+// price. The draw is over the list sorted
 // by rating, linear in position, so the best is drawn N times as often as the
 // worst and nobody eligible is ever left out. Rank sums are scale free: a
 // balance in the billions and a share in promille mix without units, and one
@@ -64,6 +59,12 @@ type SequencerCandidate struct {
 	// (max_frozen_delegations in its data), nil when it keeps the default.
 	// 0 means it freezes nothing.
 	MaxFrozenDelegations *uint32
+	// Uptime is the number of the last UptimeWindowSlots slots in which the sequencer had an
+	// ordinary milestone in the agreed history, counted by the node (kb/library_upgrade9.md).
+	Uptime uint32
+	// C1 is the lower end of the lottery's efficient range of capital, from the LRB supply
+	// (LotteryC1); 0 when unknown, which leaves the range fit without effect.
+	C1 uint64
 	// Bootstrap is set when the output was produced by a bootstrap transaction: a milestone
 	// on an explicit baseline, which a sequencer issues while it sees no branches. Settled in
 	// a branching network it is the sign of a node that is stuck or mis-clocked, not of one
@@ -122,18 +123,29 @@ type Criterion struct {
 	cappedAtMedian bool
 }
 
-// DelegationCriteria: the share left (the price), the balance (skin in the
-// game, and the only stake-weighted component), ascending, the
-// frozen-to-balance ratio, since a delegator earns the same per token anywhere
-// at the same cut and the crowded sequencer has less of its own capital behind
-// each delegated token, and the liveness experience: the transit count and
-// the transit rate, both capped at the median.
-var DelegationCriteria = []Criterion{
-	{"share left", 6, func(a, b *SequencerCandidate) bool { return a.ShareLeft > b.ShareLeft }, false},
-	{"balance", 1, moreBalance, false},
-	{"DE ratio", 1, lessFrozenToBalance, false},
-	{"transits", 2, moreTransits, true},
-	{"transit rate", 2, higherTransitRate, true},
+// UptimeWindowSlots is the window of the uptime criterion.
+const UptimeWindowSlots = 360
+
+// DelegationCriteria for a delegation of amount (kb/library_upgrade9.md): the cut, the share of
+// the delegation's inflation the sequencer keeps, the smaller the better and weighing as much as
+// the other two together; the uptime; and the range fit, the marginal efficiency of the lottery's
+// curve for the delegation at the target's capital. A caller placing no known amount passes 0:
+// the fit is then taken for 1 PROX.
+func DelegationCriteria(amount uint64) []Criterion {
+	d := max(amount, 1_000_000)
+	return []Criterion{
+		{"cut", 2, func(a, b *SequencerCandidate) bool { return a.ShareLeft > b.ShareLeft }, false},
+		{"uptime", 1, func(a, b *SequencerCandidate) bool { return a.Uptime > b.Uptime }, false},
+		{"range fit", 1, func(a, b *SequencerCandidate) bool { return a.RangeFit(d) > b.RangeFit(d) }, false},
+	}
+}
+
+// RangeFit is g(x+d) - g(x), x the candidate's capital (own balance plus frozen coverage): what a
+// delegation of d adds to its weight in the lottery. Compared among candidates for the same d, it
+// orders them by the marginal efficiency (g(x+d) - g(x)) / d.
+func (c *SequencerCandidate) RangeFit(d uint64) uint64 {
+	x := c.Balance + c.FrozenCoverage
+	return LotteryCurve(x+d, c.C1) - LotteryCurve(x, c.C1)
 }
 
 // TagAlongCriteria: the fee the wallet pays on every transaction, the
@@ -172,20 +184,6 @@ func higherTransitRate(a, b *SequencerCandidate) bool {
 	hiA, loA := bits.Mul64(a.Transits, lb)
 	hiB, loB := bits.Mul64(b.Transits, la)
 	return hiA > hiB || (hiA == hiB && loA > loB)
-}
-
-// lessFrozenToBalance compares frozen/balance as cross-multiplied fractions
-// in 128 bits, no division. A zero balance is the worst ratio.
-func lessFrozenToBalance(a, b *SequencerCandidate) bool {
-	switch {
-	case a.Balance == 0:
-		return false
-	case b.Balance == 0:
-		return true
-	}
-	hiA, loA := bits.Mul64(a.FrozenCoverage, b.Balance)
-	hiB, loB := bits.Mul64(b.FrozenCoverage, a.Balance)
-	return hiA < hiB || (hiA == hiB && loA < loB)
 }
 
 // RatedSequencer is a candidate with its ranks, one per criterion in the
@@ -262,16 +260,33 @@ func DrawSequencer(rated []RatedSequencer, draw func(n int) int) *RatedSequencer
 }
 
 // DelegationCandidates keeps the candidates a delegation may go to: those
-// leaving a delegator something, and at least minimumCut promille when the
+// leaving a delegator something but keeping a cut themselves, since a rating
+// favouring a cut of 0 would favour running at a loss, and at least minimumCut promille when the
 // delegation is built at a fixed cut (a target leaving less would never
 // freeze it), and whose max_frozen bound leaves room for amount. A price
 // taker passes cut 0; a caller not placing a known amount passes amount 0.
 func DelegationCandidates(candidates []SequencerCandidate, minimumCut uint16, amount uint64) []SequencerCandidate {
 	ret := make([]SequencerCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		if c.ShareLeft > 0 && c.ShareLeft >= minimumCut && c.CanFreeze() && c.HasRoomFor(amount) {
+		if c.ShareLeft > 0 && c.ShareLeft < 1000 && c.ShareLeft >= minimumCut && c.CanFreeze() && c.HasRoomFor(amount) {
 			ret = append(ret, c)
 		}
+	}
+	return ret
+}
+
+// WithinLotteryRange keeps the candidates a delegation of amount does not take above C2, the upper
+// end of the lottery's efficient range (kb/library_upgrade9.md); all of them when none would stay
+// within it, so a delegation is never left without a target. Candidates without C1 are kept.
+func WithinLotteryRange(candidates []SequencerCandidate, amount uint64) []SequencerCandidate {
+	ret := make([]SequencerCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		if c.C1 == 0 || c.Balance+c.FrozenCoverage+amount <= 2*c.C1 {
+			ret = append(ret, c)
+		}
+	}
+	if len(ret) == 0 {
+		return candidates
 	}
 	return ret
 }

@@ -63,6 +63,9 @@ type (
 		// default pattern. The bootstrap sequencer (base.BoostrapSequencerID) always produces
 		// branches regardless of this flag, so genesis can advance before other sequencers join.
 		ProduceBranches bool
+		// NeverLazy, when true, keeps the sequencer out of the lazy mode of library upgrade 9
+		// (kb/library_upgrade9.md): it issues all its milestones in every slot, as before the upgrade.
+		NeverLazy bool
 	}
 
 	ConfigOption func(options *ConfigOptions)
@@ -163,6 +166,9 @@ func paramsFromConfig() ([]ConfigOption, base.ChainID, error) {
 	}
 	if subViper.GetBool("produce_branches") {
 		cfg = append(cfg, WithProduceBranches)
+	}
+	if subViper.GetBool("never_lazy") {
+		cfg = append(cfg, WithNeverLazy)
 	}
 	// IsSet distinguishes an explicit 0 (accept none) from an absent key (keep the default).
 	if subViper.IsSet("max_tag_along_inputs") {
@@ -275,6 +281,10 @@ func WithProduceBranches(o *ConfigOptions) {
 	o.ProduceBranches = true
 }
 
+func WithNeverLazy(o *ConfigOptions) {
+	o.NeverLazy = true
+}
+
 func (cfg *ConfigOptions) Lines(seqID base.ChainID, controller ledger.SigLock, prefix ...string) *lines.Lines {
 	return lines.New(prefix...).
 		Add("id: %s", seqID.String()).
@@ -295,5 +305,6 @@ func (cfg *ConfigOptions) Lines(seqID base.ChainID, controller ledger.SigLock, p
 		Add("Force activity: %v", cfg.ForceActivity).
 		Add("Disable throttle: %v", cfg.DisableThrottle).
 		Add("Standalone: %v", cfg.Standalone).
-		Add("Produce branches: %v (bootstrap always branches)", cfg.ProduceBranches || seqID == base.BoostrapSequencerID)
+		Add("Produce branches: %v (bootstrap always branches; no effect from library upgrade 9)", cfg.ProduceBranches || seqID == base.BoostrapSequencerID).
+		Add("Never lazy: %v", cfg.NeverLazy)
 }

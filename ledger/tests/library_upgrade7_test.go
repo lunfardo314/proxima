@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"crypto/ed25519"
 	"testing"
 
 	"github.com/lunfardo314/easyfl"
@@ -73,7 +74,7 @@ func (e *sequencerTestEnv) buildWalletSequencerOrigin7(t *testing.T, originTs ba
 			o.MustPushConstraint(ext[0])
 			return
 		}
-		pushSeqExtension(o, nil)
+		pushSeqExtension(o, nil, e.privKey)
 	}))
 	require.NoError(t, err)
 	txb.SetTimestamp(originTs)
@@ -148,8 +149,8 @@ func TestUpgrade7ExtensionElement(t *testing.T) {
 		ext     []byte
 		refused string
 	}{
-		{"a 20-byte commitment", ledger.SeqExtensionBytecode(ledger.BidCommitment(1_000_000, [8]byte{1})), ""},
-		{"a 21-byte commitment", ledger.SeqExtensionBytecode(make([]byte, 21)), badSize},
+		{"a 20-byte commitment", ledger.SeqExtensionBytecode(ledger.BidCommitment(1_000_000, [8]byte{1}), make(ed25519.PublicKey, ed25519.PublicKeySize)), ""},
+		{"a 21-byte commitment", ledger.SeqExtensionBytecode(make([]byte, 21), make(ed25519.PublicKey, ed25519.PublicKeySize)), badSize},
 		{"a later element after the commitment", easyfl.InlineDataBytecode(extraElement.Tuple().Bytes()), ""},
 		{"an empty tuple", easyfl.InlineDataBytecode(tuples.EmptyTupleEditable(256).Tuple().Bytes()), "sequencer extension must hold the bid commitment"},
 	} {

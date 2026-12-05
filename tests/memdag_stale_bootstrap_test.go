@@ -92,14 +92,16 @@ func TestStaleBootstrapStreamDoesNotPinMemDAG(t *testing.T) {
 	td.startSequencersWithTimeout(1000)
 	stuckID := td.chainOrigins[0].ChainID
 
-	// L: a reliable branch committing a milestone M of the second sequencer (not its chain origin)
+	// L: a reliable branch committing a milestone M of the second sequencer (not its chain origin, nor
+	// its branch: the second sequencer wins slots too, and a stream re-spending a branch output is
+	// another case)
 	var baseline *multistate.BranchData
 	var chainOut *ledger.OutputWithID
 	deadline := time.Now().Add(30 * ledger.SlotDuration())
 	for {
 		lrb := td.wrk.Branches().FindLatestReliableBranch()
 		if lrb != nil && lrb.Stem.ID.Slot() > td.distributionBranchTxID.Slot() {
-			if o, err := td.wrk.Branches().GetChainOutputFromBranch(lrb.Stem.ID.TransactionID(), stuckID); err == nil && o.ID.IsSequencerTransaction() {
+			if o, err := td.wrk.Branches().GetChainOutputFromBranch(lrb.Stem.ID.TransactionID(), stuckID); err == nil && o.ID.IsSequencerTransaction() && !o.ID.IsBranchTransaction() {
 				baseline, chainOut = lrb, o
 				break
 			}

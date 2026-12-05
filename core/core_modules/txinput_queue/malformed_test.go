@@ -49,6 +49,7 @@ func TestMalformedAmountDropped(t *testing.T) {
 			environment: env,
 			inGate:      ingate.New[base.TransactionID](time.Minute, cleanIfExceeds, inGateMaxSize),
 			txSenders:   map[base.HolderID]*seenTimestamps{holder: {}},
+			seqSenders:  make(map[base.ChainID]*seenTimestamps),
 			metrics: metrics{
 				nonSequencerTxCounter: prometheus.NewCounter(prometheus.CounterOpts{Name: "test_nonsequencer"}),
 				gossipedCounter:       prometheus.NewCounter(prometheus.CounterOpts{Name: "test_gossiped"}),

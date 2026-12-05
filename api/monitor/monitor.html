@@ -637,20 +637,40 @@ function copyHex(td) {
 
 // renderSequencers lives in the census section: the sequencer chains are where
 // the chained capital sits, so they are reported here rather than as accounts.
+// seqSort is the order of the sequencer table: 'capital' (largest first, the
+// order the rows come in) or 'rating' (the draw order of the delegation rating,
+// the unrated last); remembered in this browser when storage allows
+let seqSort = 'capital';
+try { seqSort = localStorage.getItem('monitor.seqSort') || 'capital'; } catch (e) {}
+let lastSeqData = null;
+function setSeqSort(v) {
+  seqSort = v;
+  try { localStorage.setItem('monitor.seqSort', v); } catch (e) {}
+  if (lastSeqData) renderSequencers(lastSeqData);
+}
+
 function renderSequencers(d) {
-  const rows = (d.network && d.network.sequencers) || [];
+  lastSeqData = d;
+  let rows = ((d.network && d.network.sequencers) || []).slice();
   // the fold is static markup, folded by default; only its title and table are
   // rebuilt, so a fold someone opened stays open across polls
   const n = d.network || {};
   el('sequencers-fold').style.display = n.num_sequencers ? '' : 'none';
   // P% is the probability a wallet drawing a random delegation target picks
   // the sequencer (the delegation rating). The rows come by sequencing capital,
-  // largest first. The counts cover every sequencer output, the list only those
-  // seen in the last 100 slots.
+  // largest first, or by the rating. The counts cover every sequencer output,
+  // the list only those seen in the last 100 slots.
   el('sequencers-title').textContent = 'Sequencers · ' + num(n.num_sequencers) + ' sequencer outputs in total · ' +
           num(n.num_sequencers_active) + ' active · ' + num(rows.length) + ' listed, seen in the last 100 slots';
   if (!rows.length) { el('sequencers').innerHTML = ''; return; }
-  let h = '<div class="scroll"><table><tr>' +
+  if (seqSort === 'rating') {
+    const pos = s => s.rating ? s.rating.position : Infinity;
+    rows.sort((a, b) => pos(a) - pos(b));
+  }
+  const toggle = '<div style="margin:4px 0">sort by ' +
+    (seqSort === 'capital' ? '<b>capital</b>' : '<a href="#" onclick="setSeqSort(\'capital\');return false">capital</a>') + ' · ' +
+    (seqSort === 'rating' ? '<b>delegation rating</b>' : '<a href="#" onclick="setSeqSort(\'rating\');return false">delegation rating</a>') + '</div>';
+  let h = toggle + '<div class="scroll"><table><tr>' +
           '<th>#</th><th>Name</th><th>Chain ID</th><th title="draw probability as a random delegation target">P%</th>' +
           '<th title="sequencing capital: own balance plus the delegations frozen to it, the amount its chain inflation is computed on">Capital</th>' +
           '<th title="share of the capital that is frozen delegations">Delegations %</th>' +

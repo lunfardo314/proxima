@@ -11,6 +11,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/sequencer/txbuilder_seq"
+	"github.com/lunfardo314/proxima/sequencer/v3/factory"
 )
 
 // logFinalizeFailure logs a proposer's finalize() failure. A non-advancing
@@ -56,6 +57,7 @@ func (p *proposal) finalize(source string) (*finalProposal, error) {
 			rankValue = 0
 		}
 	}
+	branch := factory.SlotBranch(p.environment, p.IncrementalAttacher, ts.Slot)
 	slotInflation := p.SlotInflation()
 
 	// coverageDelta is written onto the sequencer constraint of EVERY milestone
@@ -193,6 +195,7 @@ func (p *proposal) finalize(source string) (*finalProposal, error) {
 		coverageDelta:  coverageDelta,
 		ledgerCoverage: ledgerCoverage,
 		rankValue:      rankValue,
+		branch:         branch,
 		inflation:      tx.InflationAmount(),
 		attacherName:   p.IncrementalAttacher.Name(),
 		source:         source,

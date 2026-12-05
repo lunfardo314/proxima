@@ -10,6 +10,7 @@ import (
 	"context"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/lunfardo314/proxima/core/attacher"
 	"github.com/lunfardo314/proxima/core/vertex"
@@ -43,6 +44,9 @@ type (
 	Skeleton struct {
 		*attacher.IncrementalAttacher
 		Value uint64 // RankValue at the time of creation
+		// Branch is the baseline when it is a branch of the target slot (SlotBranch), nil otherwise:
+		// skeletons on different branches rank by the order of the branches (RanksAtLeast)
+		Branch *vertex.WrappedTx
 	}
 
 	Factory struct {
@@ -59,11 +63,20 @@ type (
 		committedOwn map[base.TransactionID]vertex.WrappedOutput
 		// the late-arrival policy's record of late sequencer chains, for its summary log line
 		lateLog *lateLog
-		// RankValue of the best skeleton posted in the target slot, and whether one of them endorses
-		// another sequencer's milestone. Guarded by slotMutex together with targetSlot: a round of the
-		// previous slot, still finishing when the slot changes, must not set them for the new slot.
+		// RankValue and branch of the best skeleton posted in the target slot, and whether one
+		// of them endorses another sequencer's milestone. Guarded by slotMutex together with targetSlot: a
+		// round of the previous slot, still finishing when the slot changes, must not set them for the new slot.
+		// The branches are weak: the memDAG holds its vertices weakly, and an idle or stopped sequencer
+		// keeps its last target slot, so a strong pointer here would keep that slot's branch in the
+		// memDAG for good.
 		bestValue       uint64
+		bestBranch      weak.Pointer[vertex.WrappedTx]
 		endorsingPosted bool
+		// the branch of the target slot the last first-move round ranked first, how many branches of the
+		// slot it knew and whether all of them were scored (from library upgrade 9, nil before)
+		preferredBranch weak.Pointer[vertex.WrappedTx]
+		numBranches     int
+		orderSettled    bool
 		// per-slot diagnostics for SLOT STATS, reset when a new slot is targeted
 		counters     Counters
 		countersSlot uint32
@@ -87,12 +100,32 @@ func (f *Factory) OutCh() <-chan *Skeleton {
 	return f.outCh
 }
 
-// EndorsingPosted tells whether a skeleton endorsing another sequencer's milestone has been posted in
-// the target slot: the first move then has a pair other than the own branch alone to be built from.
-func (f *Factory) EndorsingPosted() bool {
+// FirstMoveReady tells whether the first move of the target slot has the pair it should be built from.
+// From library upgrade 9, every branch of the slot known is scored, a skeleton on the one ranked first
+// (RanksAtLeast) is the best posted, and it endorses another sequencer's milestone or the own branch, which it then extends, is
+// known to rank above another branch: a first move going out before the pair on the preferred branch
+// is ready would stay off it, and the moves after it rank by value. Otherwise, a skeleton endorsing
+// another sequencer's milestone has been posted: the first move has a pair other than the own branch
+// alone to be built from.
+func (f *Factory) FirstMoveReady() bool {
 	f.slotMutex.RLock()
 	defer f.slotMutex.RUnlock()
-	return f.endorsingPosted
+	preferred := f.preferredBranch.Value()
+	if preferred == nil {
+		return f.endorsingPosted
+	}
+	return f.orderSettled && f.bestBranch.Value() == preferred && (f.endorsingPosted || f.numBranches >= 2)
+}
+
+// setPreferredBranch records the branch a first-move round of the slot ranks first among the n it knows,
+// and whether all of them are scored: until they are, an unscored branch, possibly the preferred one,
+// ranks last.
+func (f *Factory) setPreferredBranch(slot uint32, br *vertex.WrappedTx, n int, settled bool) {
+	f.slotMutex.Lock()
+	defer f.slotMutex.Unlock()
+	if slot == f.targetSlot {
+		f.preferredBranch, f.numBranches, f.orderSettled = weak.Make(br), n, settled
+	}
 }
 
 // CountersString lists the diagnostic counters of the current slot.
@@ -129,7 +162,9 @@ func (f *Factory) SetTargetSlot(slot uint32) {
 
 	f.targetSlot = slot
 	f.bestValue = 0
+	f.bestBranch = weak.Pointer[vertex.WrappedTx]{}
 	f.endorsingPosted = false
+	f.preferredBranch, f.numBranches = weak.Pointer[vertex.WrappedTx]{}, 0
 	// slot 0 only pauses the factory within a slot (no-branch mode): keep that slot's counts
 	if slot != 0 && slot != f.countersSlot {
 		f.countersSlot = slot
@@ -147,10 +182,21 @@ func (f *Factory) getTargetSlot() uint32 {
 	return f.targetSlot
 }
 
+// release, when the factory stops, closes the channel and the skeletons still in it and forgets the
+// committed own outputs: a stopped sequencer must not keep vertices of its last slots alive through
+// its factory. Deferred in Run, which owns committedOwn, so no round is running.
+func (f *Factory) release() {
+	close(f.outCh)
+	for sk := range f.outCh {
+		sk.Close()
+	}
+	f.committedOwn = nil
+}
+
 // Run is the main TSF goroutine. It waits for a target slot to be set,
 // then continuously tries to produce skeletons with increasing coverage.
 func (f *Factory) Run() {
-	defer close(f.outCh)
+	defer f.release()
 
 	ticker := time.NewTicker(RunLoopPollInterval)
 	defer ticker.Stop()
@@ -220,27 +266,29 @@ func (f *Factory) runRound(roundCtx context.Context, slot uint32) {
 			return
 		}
 		value := RankValue(f, skeleton, syntheticTs)
+		branch := SlotBranch(f, skeleton, slot)
 		if skeleton.Extending().VID.Slot() < slot {
 			f.counters.Inc("seedReanchor")
 		} else {
 			f.counters.Inc("seedHead")
 		}
 		f.Tracef(TraceTag, "seed skeleton: %s, value: %d", skeleton.Name(), value)
-		f.tryPostSkeleton(roundCtx, slot, skeleton, value, false)
+		f.tryPostSkeleton(roundCtx, slot, skeleton, value, branch, false)
 		// snapshot own milestone after the post, which may block until a milestone is built; if it
 		// changes, the loop ends and the round restarts from the seeds
 		ownMilestoneAtStart := f.GetLatestMilestone(f.SequencerID())
-		f.improvementLoop(roundCtx, syntheticTs, skeleton, value, perLineage, ownMilestoneAtStart)
+		f.improvementLoop(roundCtx, syntheticTs, skeleton, value, branch, perLineage, ownMilestoneAtStart)
 	}
 }
 
-// improvementLoop tries adding endorsements to improve one lineage's skeleton (kb/coverage_adjustment.md). With localThreshold
+// improvementLoop tries adding endorsements to improve one lineage's skeleton (kb/coverage_adjustment.md),
+// on baseline branch, which endorsements do not change (SlotBranch, nil when not a branch of the slot). With localThreshold
 // it goes on while a step improves on the previous one and posts the steps at least as good as the
 // best posted in the slot, so a lineage that starts below another can still overtake it; without,
 // it stops at the first step that is not posted.
 // Uses N persistent workers reading from a job channel.
 // Returns when: no step improves (stall), own milestone changed, or roundCtx canceled.
-func (f *Factory) improvementLoop(roundCtx context.Context, syntheticTs base.LedgerTime, currentBest *attacher.IncrementalAttacher, currentValue uint64, localThreshold bool, ownMilestoneAtStart *vertex.WrappedTx) {
+func (f *Factory) improvementLoop(roundCtx context.Context, syntheticTs base.LedgerTime, currentBest *attacher.IncrementalAttacher, currentValue uint64, branch *vertex.WrappedTx, localThreshold bool, ownMilestoneAtStart *vertex.WrappedTx) {
 	type job struct {
 		clone     *attacher.IncrementalAttacher
 		candidate *vertex.WrappedTx
@@ -353,7 +401,7 @@ func (f *Factory) improvementLoop(roundCtx context.Context, syntheticTs base.Led
 			}
 		}
 
-		posted := bestResult != nil && f.tryPostSkeleton(roundCtx, syntheticTs.Slot, bestResult, bestResultValue, false)
+		posted := bestResult != nil && f.tryPostSkeleton(roundCtx, syntheticTs.Slot, bestResult, bestResultValue, branch, false)
 		improves := bestResult != nil && bestResultValue > currentValue
 		if !posted && !(localThreshold && improves) {
 			if bestResult != nil {
@@ -403,9 +451,10 @@ func (f *Factory) markChecked(currentBest *attacher.IncrementalAttacher, candida
 	f.checkedCombinations.markChecked(currentBest.Extending(), currentBest.Endorsing(), candidate)
 }
 
-// tryPostSkeleton posts a skeleton to the output channel if its RankValue is at least as good
-// as the best so far. An equal value is accepted because the outer loop (sequencer) adds
-// tag-along and delegation inputs that increase it beyond the skeleton's base.
+// tryPostSkeleton posts a skeleton to the output channel if it ranks at least as high as the best so
+// far (RanksAtLeast): by RankValue, or, for a skeleton on branch, a branch of the slot (SlotBranch), by
+// the order of the branches first. An equal value is accepted because the outer loop (sequencer) adds tag-along and
+// delegation inputs that increase it beyond the skeleton's base.
 //
 // The channel is drained only when a milestone is built. A blocking post pauses the factory
 // until then, which keeps the improvement rounds from repeating their work in between. It ends
@@ -414,13 +463,13 @@ func (f *Factory) markChecked(currentBest *attacher.IncrementalAttacher, candida
 // first-move search until that tick. The first-move search posts with dropOldest instead, for the
 // same reason. A full channel then drops its oldest skeleton: skeletons are posted with
 // non-decreasing coverage within a slot, and one of an earlier slot is discarded by the consumer
-// anyway.
+// anyway. Skeletons posted in a slot never rank below one posted before them.
 //
 // slot is the slot the round works for. A round still finishing after the target slot changed posts
 // nothing: its value would become the new slot's threshold, and a skeleton from the end of a slot
 // outranks every skeleton early in the next one, so the factory would post nothing for that slot.
-func (f *Factory) tryPostSkeleton(roundCtx context.Context, slot uint32, a *attacher.IncrementalAttacher, value uint64, dropOldest bool) bool {
-	if !f.raiseBestValue(slot, value) {
+func (f *Factory) tryPostSkeleton(roundCtx context.Context, slot uint32, a *attacher.IncrementalAttacher, value uint64, branch *vertex.WrappedTx, dropOldest bool) bool {
+	if !f.raiseBestValue(slot, value, branch) {
 		return false
 	}
 
@@ -428,6 +477,7 @@ func (f *Factory) tryPostSkeleton(roundCtx context.Context, slot uint32, a *atta
 	sk := &Skeleton{
 		IncrementalAttacher: clone,
 		Value:               value,
+		Branch:              branch,
 	}
 	// read before sending: once in the channel the skeleton belongs to the proposer
 	endorsing := len(clone.Endorsing()) > 0
@@ -461,20 +511,24 @@ func (f *Factory) tryPostSkeleton(roundCtx context.Context, slot uint32, a *atta
 	}
 }
 
-// raiseBestValue raises the best value of the target slot to value, if slot is still the target and
-// value is not below it.
-func (f *Factory) raiseBestValue(slot uint32, value uint64) bool {
+// raiseBestValue makes a skeleton of value on branch the best of the target slot, if slot is still the
+// target and the skeleton ranks at least as high as the best (RanksAtLeast). A skeleton on a preferred
+// branch can lower the best value.
+func (f *Factory) raiseBestValue(slot uint32, value uint64, branch *vertex.WrappedTx) bool {
 	f.slotMutex.Lock()
 	defer f.slotMutex.Unlock()
 	switch {
 	case slot != f.targetSlot:
 		f.counters.Inc("stalePost")
 		return false
-	case value < f.bestValue:
+	case !RanksAtLeast(f, value, branch, f.bestValue, f.bestBranch.Value()):
 		f.counters.Inc("belowBest")
 		return false
 	}
 	f.bestValue = value
+	if branch != nil {
+		f.bestBranch = weak.Make(branch)
+	}
 	return true
 }
 

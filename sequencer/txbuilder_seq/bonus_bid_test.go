@@ -19,9 +19,11 @@ import (
 // mints 1 mote, a stored MaxUint64 5 PROX. Each branch is validated by the ledger, the sealed-bid and
 // interval checks included.
 func TestBranchBonusEdges(t *testing.T) {
-	key := ledger.InitWithTestingLedgerData()
+	// a genesis folding upgrades 1 to 8: upgrade 9 fixes the bonus
+	key := ledger.InitWithTestingLedgerData(ledger.WithFoldedUpgrades(8))
 	t.Cleanup(ledger.ResetForTesting)
 	require.True(t, ledger.L(0).HasUpgrade7())
+	require.False(t, ledger.L(0).HasUpgrade9())
 
 	store := common.NewInMemoryKVStore()
 	seqID, root := multistate.InitStateStoreFromGlobals(store)

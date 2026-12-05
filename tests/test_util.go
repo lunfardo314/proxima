@@ -293,6 +293,8 @@ type workflowTestData struct {
 	// seqVersions, when set, is the version of each sequencer started by
 	// startSequencersWithTimeout, cycled; v3 otherwise
 	seqVersions []string
+	// seqOptions are added to the options of every sequencer started by startSequencersWithTimeout
+	seqOptions []sequencer.ConfigOption
 }
 
 type longConflictTestData struct {
@@ -524,7 +526,7 @@ func (td *workflowTestData) makeChainOriginsBatchTx(amounts []uint64) {
 			// the sequencer's parameters (empty) and the extension element of library upgrade 7, with
 			// no bid: required on every sequencer output under the upgrade, plain data before it
 			o.MustPushConstraint(easyfl.InlineDataBytecode([]byte("{}")))
-			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil))
+			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil, srcPriv.Public().(ed25519.PublicKey)))
 		})
 		idx, err := txb.ProduceOutput(out)
 		require.NoError(td.t, err)
@@ -1260,10 +1262,12 @@ func (td *workflowTestData) startSequencersWithTimeout(maxSlots int, timeout ...
 			version = td.seqVersions[seqNr%len(td.seqVersions)]
 		}
 		td.sequencers[seqNr], err = newTestSequencerOfVersion(version, td.wrk, td.chainOrigins[seqNr].ChainID, td.privKeyAux,
-			sequencer.WithName(fmt.Sprintf("seq%d", seqNr)),
-			sequencer.WithPace(5),
-			sequencer.WithMaxBranches(maxSlots),
-			sequencer.WithProduceBranches, // no-branch is the default now; these tests want branching sequencers
+			append([]sequencer.ConfigOption{
+				sequencer.WithName(fmt.Sprintf("seq%d", seqNr)),
+				sequencer.WithPace(5),
+				sequencer.WithMaxBranches(maxSlots),
+				sequencer.WithProduceBranches, // no-branch is the default now; these tests want branching sequencers
+			}, td.seqOptions...)...,
 		)
 		require.NoError(td.t, err)
 		td.sequencers[seqNr].Start()

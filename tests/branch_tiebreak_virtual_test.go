@@ -19,6 +19,8 @@ import (
 )
 
 func TestBranchTieBreakHeldOrVirtual(t *testing.T) {
+	// upgrade 7's tie-break; upgrade 9 replaces it with the lottery
+	withGenesisFoldingUpgrades(t, 8)
 	require.True(t, ledger.L(1).HasUpgrade7())
 	store := common.NewInMemoryKVStore()
 	seqID, genesisRoot := multistate.InitStateStoreFromGlobals(store)

@@ -14,10 +14,11 @@ import (
 )
 
 // pushSeqExtension appends to a sequencer output the sequencer's parameters (empty) at index 5
-// and the extension element of library upgrade 7 at index 6, element 0 the given bid commitment.
-func pushSeqExtension(o *ledger.OutputBuilder, commitment []byte) {
+// and the extension element of library upgrade 7 at index 6, element 0 the given bid commitment,
+// the VRF key of upgrade 9 the public key of the chain's controller privKey.
+func pushSeqExtension(o *ledger.OutputBuilder, commitment []byte, privKey ed25519.PrivateKey) {
 	o.MustPushConstraint(easyfl.InlineDataBytecode([]byte("{}")))
-	o.MustPushConstraint(ledger.SeqExtensionBytecode(commitment))
+	o.MustPushConstraint(ledger.SeqExtensionBytecode(commitment, privKey.Public().(ed25519.PublicKey)))
 }
 
 // mustMakeSequencerChainOrigin issues a sequencer transaction that produces a
@@ -75,7 +76,7 @@ func mustMakeSequencerChainOrigin(
 		if len(withExtension) > 0 && withExtension[0] {
 			// the sequencer's parameters (empty) and the extension element of library upgrade 7,
 			// with no bid, so the chain stays a valid sequencer from the upgrade's slot on
-			pushSeqExtension(o, nil)
+			pushSeqExtension(o, nil, privKey)
 		}
 	})
 	chainIdx, err := txb.ProduceOutput(chainOut)
