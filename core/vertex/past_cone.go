@@ -211,6 +211,27 @@ func (pb *PastConeBase) ContainsBootstrapTransaction(slot uint32) bool {
 	return false
 }
 
+// HoldsSubstitutedBaseline reports whether a sequencer vertex not in the baseline state, in the
+// pending delta if one is open and otherwise in the whole past cone, was attached against the
+// retained-history floor substituted for its own, older baseline: such a vertex was not fully checked
+// on this node. A floor substituted by the restart rebuild, a branch above the retained-history floor,
+// does not count.
+func (pc *PastCone) HoldsSubstitutedBaseline() bool {
+	pb := pc.PastConeBase
+	if pc.delta != nil {
+		pb = pc.delta
+	}
+	for vid, flags := range pb.vertices {
+		if !vid.IsSequencerTransaction() || flags.FlagsUp(FlagPastConeVertexInTheState) || !vid.BaselineSubstituted() {
+			continue
+		}
+		if baseline, ok := vid.BaselineBranch(); ok && (pc.branches == nil || baseline.Slot() <= pc.branches.EarliestSlot()) {
+			return true
+		}
+	}
+	return false
+}
+
 // References reports whether vid is present in the past cone — a direct map lookup, cheaper
 // than building a VertexSet. Safe to call lock-free only on a Good (immutable) past cone.
 func (pb *PastConeBase) References(vid *WrappedTx) bool {

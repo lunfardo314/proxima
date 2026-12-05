@@ -254,6 +254,9 @@ func (a *IncrementalAttacher) insertVirtuallyConsumedOutput(wOut vertex.WrappedO
 	} else if conflict != nil {
 		return fmt.Errorf("past cone contains double-spend %s", conflict.IDStringShort())
 	}
+	if a.pastCone.HoldsSubstitutedBaseline() {
+		return fmt.Errorf("%w: consuming %s", ErrSubstitutedBaselineInPastCone, wOut.IDStringShort())
+	}
 	a.inputs = append(a.inputs, wOut)
 	return nil
 }
@@ -299,6 +302,9 @@ func (a *IncrementalAttacher) insertEndorsement(endorsement *vertex.WrappedTx) e
 		return err
 	} else if conflict != nil {
 		return fmt.Errorf("insertEndorsement: double-spend (conflict) %s in the past cone", conflict.IDStringShort())
+	}
+	if a.pastCone.HoldsSubstitutedBaseline() {
+		return fmt.Errorf("%w: endorsing %s", ErrSubstitutedBaselineInPastCone, endorsement.IDShortString())
 	}
 	a.endorse = append(a.endorse, endorsement)
 	return nil

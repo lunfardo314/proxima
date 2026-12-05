@@ -116,6 +116,11 @@ func runMilestoneAttacher(
 			// on it, a wave each new milestone renews; left without one, a dependent that needs it
 			// restarts it. Logged at the pull.
 			a.LogTx(time.Now(), err.Error(), a.vid.ID())
+		case errors.Is(err, ErrBaselineBelowFloor):
+			// This node lacks the baseline state to check the milestone, which says nothing about it:
+			// a node with a longer history may hold it. No verdict, as at a pull deadline.
+			env.IncCounter("floor_unverifiable")
+			a.LogTx(time.Now(), err.Error(), a.vid.ID())
 		default:
 			vid.SetTxStatusBad(err)
 			if vid.IsBranchTransaction() && errors.Is(err, errStemValueMismatch) {

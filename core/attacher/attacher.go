@@ -120,6 +120,14 @@ func (a *attacher) solidifyBaselineUnwrapped(v *vertex.Vertex, vidUnwrapped *ver
 		baselineDirectionID.IsBranchTransaction(), lazyProvidedBaseline(a.providedBaseline))
 
 	resolved := func(branchID base.TransactionID, substituted bool) (*base.TransactionID, bool) {
+		if substituted && vidUnwrapped.Slot() > branchID.Slot() {
+			// A floor stands in for a baseline only for a transaction no newer than the floor: the
+			// snapshot boundary of kb/dag_semantics.md. A newer one would escape the coverage checks
+			// on this node alone, so it gets no verdict here.
+			a.setError(fmt.Errorf("%w: %s resolves to floor %s of an older slot",
+				ErrBaselineBelowFloor, vidUnwrapped.IDShortString(), branchID.StringShort()))
+			return nil, false
+		}
 		vidUnwrapped.SetBaselineBranchIDNoLock(util.Ref(branchID))
 		if substituted {
 			vidUnwrapped.SetBaselineSubstitutedNoLock()
@@ -129,7 +137,8 @@ func (a *attacher) solidifyBaselineUnwrapped(v *vertex.Vertex, vidUnwrapped *ver
 
 	if floorBranchID, ok := a.Branches().EarliestStateKnowsTransaction(baselineDirectionID); ok {
 		// floor substitution #1: the direction is already committed at the retained-history floor.
-		// Unless the direction is that floor branch itself, the producer's baseline was older.
+		// Unless the direction is that floor branch itself, the producer's baseline was older, which
+		// resolved admits only for a transaction no newer than the floor.
 		a.Tracef(TraceTagBaseline, "solidify %s: RESOLVED %s via earliest-state floor (direction %s)",
 			vidUnwrapped.IDShortString, floorBranchID.StringShort, baselineDirectionID.StringShort)
 		return resolved(floorBranchID, floorBranchID != baselineDirectionID)
@@ -189,13 +198,13 @@ func (a *attacher) solidifyBaselineUnwrapped(v *vertex.Vertex, vidUnwrapped *ver
 
 	case vertex.Undefined:
 		// Floor bound: if the (not-yet-Good) direction is already committed in the provided floor baseline,
-		// the dependency is rooted in it — stop the backward pull at the committed frontier instead of
-		// fully attaching the committed predecessor (the cascade that floods). The floor is a superset
-		// state of the dependency's own baseline, so adopting it as the baseline is sound. This does NOT
-		// fire when the direction is a newer (delta) branch — that resolves via the Good case above to the
-		// dependency's real, newer baseline.
-		// A floor of a later slot serves too, when it does not contain the transaction (floorCanBeBaselineOf).
-		if a.providedBaseline != nil && a.floorCanBeBaselineOf(*a.providedBaseline, vidUnwrapped.ID()) &&
+		// stop the backward pull at the committed frontier and adopt the floor as the baseline instead of
+		// fully attaching the committed predecessor (kb/restart_rebuild.md). Only a floor no older than the
+		// dependency serves, and only when it does not contain it (floorCanBeBaselineOf): for a dependency
+		// newer than the floor, its own baseline is reachable through its direction, and adopting the floor
+		// would spare it the coverage checks on a node that met it first as a dependency.
+		if a.providedBaseline != nil && vidUnwrapped.Slot() <= a.providedBaseline.Slot() &&
+			a.floorCanBeBaselineOf(*a.providedBaseline, vidUnwrapped.ID()) &&
 			a.Branches().BranchKnowsTransaction(*a.providedBaseline, baselineDirectionID) {
 			// floor substitution #2: adopt the caller's floor instead of the direction's own baseline
 			a.Tracef(TraceTagBaseline, "solidify %s: RESOLVED %s via provided-baseline floor (direction %s, isBranch=%v)",
