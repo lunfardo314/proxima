@@ -819,7 +819,7 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 	q.sendersMutex.Unlock()
 
 	if seen == nil {
-		if !q.isHolderKnownInLRB(holderID, tx.Inputs()) {
+		if !q.isHolderKnownInLRB(holderID, tx.Inputs()) && !q.isSequencerKnownInLRB(tx) {
 			// An unknown sender is ambiguous: it may be spam, or this node may be lagging
 			// and not yet have seen the sender funded. Two exemptions resolve it.
 			// Mining transactions taking the opening payout option: a fresh miner's
@@ -883,6 +883,20 @@ func (q *TxInputQueue) isHolderKnownInLRB(acc base.HolderID, inputs []base.Outpu
 		ret = true
 	}
 	return
+}
+
+// isSequencerKnownInLRB tells whether tx is a sequencer transaction of a chain with an output in the
+// LRB state. A sequencer's identity is its chain, not its key: the controller may change at any
+// transition (library upgrade 9), and the first milestone signed by the new controller must not wait
+// for an output locked to it to reach the LRB, since only that milestone can bring one there.
+func (q *TxInputQueue) isSequencerKnownInLRB(tx *transaction.Transaction) bool {
+	sd := tx.SequencerTransactionData()
+	lrb := q.GetLatestReliableBranch()
+	if sd == nil || lrb == nil {
+		return false
+	}
+	_, err := q.Branches().GetStateReaderForTheBranch(lrb.TxID()).GetUTXOForChainID(sd.SequencerID)
+	return err == nil
 }
 
 func (q *TxInputQueue) cleanupSenders() {
