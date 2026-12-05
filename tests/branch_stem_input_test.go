@@ -81,7 +81,7 @@ func forgedBranchWithoutStem(t *testing.T) (*transaction.Transaction, error) {
 				upgradeSlot, _ := lib.Upgrade9Activation()
 				f := ledger.NextSeqCapitalFields(txb.ChainInput(), 1, o.TokenBalance()-setAside, false, upgradeSlot)
 				lottery := ledger.NextLotteryCapital(txb.ChainInput(), 1, upgradeSlot)
-				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(lottery), f), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(lottery), f, ledger.SeqVRFKeyOf(o)), ledger.SeqExtensionFixedIndex)
 			}
 		}).Bytes()
 		_, err = txb.ProduceOutput(ledger.NewOutput(func(b *ledger.OutputBuilder) {

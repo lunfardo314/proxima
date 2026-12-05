@@ -41,7 +41,7 @@ func TestUpgrade7FreezeBatch(t *testing.T) {
 			o.PutConstraint(ledger.NewChainConstraint(seqID, 0, predTs.Slot, 0, 0, 1, 0).Bytes(), ledger.ConstraintIndexChain)
 			o.MustPushConstraint(ledger.NewSequencerConstraint(0).Bytes())
 			o.MustPushConstraint(easyfl.InlineDataBytecode(seqdata.New().SetName("small").Bytes()))
-			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil))
+			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil, privKey.Public().(ed25519.PublicKey)))
 		})
 		ret, ok := ledger.AsOutputWithChainID(o, base.MustNewOutputID(base.RandomTransactionID(true, 2, predTs), 0))
 		require.True(t, ok)

@@ -97,7 +97,8 @@ A new chain may be created in any slot, so its M1 starts at 0: the period it sta
 - **b = 0: min(P.M0, w_s(P));**
 - **b = 1: min(P.M1, w_s(P));**
 - **b ≥ 2: w_s(P),** since P was held unchanged through the whole of the previous period;
-- **0** when P was produced before X: its fields were never checked.
+- **0** when P was produced before X: its fields were never checked;
+- **0** when the branch changes the VRF key (3.9): the new key's draw for the slot is known a slot ahead, so a key chosen for it must not weigh at once.
 
 In each case it is the least the chain held, without interruption, since the start of the period before the branch's, and no more than it holds now. A branch records it as element 0 of its sequencer output's tuple (8 bytes; element 0, the bid commitment of upgrade 7, is unused since the bid is gone, and is empty on other outputs), so that eligibility and the lottery read it from the branch itself. M0 and M1 carry their running values through branches.
 
@@ -197,7 +198,7 @@ Library upgrade 5 fixes the key that signs a sequencer chain's transactions betw
 From X the VRF key is fixed instead of the controller:
 
 - **The VRF key** is element 3 of the sequencer output's extension tuple: the 32-byte public key under which the chain's branches prove their VRF. `stemLock` verifies a branch's proof under element 3 of the branch's sequencer output, no longer under the signer's key.
-- **It changes only in the first slot of a period.** In any other slot element 3 equals the predecessor's. A change resets the capital fields (3.3): capital weighs only once held under one VRF key for a full period, as it weighed under one signing key before.
+- **It changes only in the first slot of a period.** In any other slot element 3 equals the predecessor's. A change resets the capital fields (3.3): capital weighs only once held under one VRF key for a full period, as it weighed under one signing key before. A branch that itself changes the key records lottery capital 0, so the new key does not weigh in the slot it is chosen in either; upgrade 5 left that one slot open, the branch's lottery capital read from the predecessor.
 - **The controller,** the holder of the output's `sigLock`, may change at any transition, and its change resets nothing. The successor stays a `sigLock` and the predecessor a sequencer output (upgrade 5), so a chain cannot shed its VRF key by leaving the sequencer form.
 - **Migration.** The successor of a predecessor from before X, whatever its tuple holds, carries the signer's public key as its VRF key: the release writes element 3 before X unchecked, so it is not read, as the capital fields of such a predecessor are not (3.3). The old rules fix the signer, so this opens no choice and needs no window slot: existing chains keep drawing under the key they draw under today, with no reset.
 - **Chain origins** choose their VRF key freely, as they choose their key today. A new chain weighs only after 60 to 120 slots.
@@ -406,7 +407,7 @@ Function codes are finite and never freed (327 of 703 EasyFL-bodied codes free);
 - **Monitor** (3.8): `api/monitor`.
 - **Sequencer `v3`,** every change switched on at slot X (no new sequencer version): the gate in the branch proposer and the bootstrap sequencer branching every slot; recovery after an empty slot; quiet mode by the waiting work; every move by the order of the slot's branches (3.7); R1/R2 respected by the branch builder and the zone proposers; the synced test tolerating one empty slot.
 - **Capital fields** are written on every sequencer output from the release on, unchecked before X.
-- **The VRF key** (3.9): the reference sequencer proves with its controller key and writes that key's public key as element 3; `proxi node seq init` does the same for a new chain.
+- **The VRF key** (3.9): the reference sequencer proves with its controller key and keeps the chain's VRF key as element 3; `proxi node seq init` writes the wallet's public key for a new chain, or `--vrf_pubkey` when the controller is another address. The sequencer's transaction builder takes an optional separate VRF key, so far used only by tests.
 
 ### 5.3 Activation
 

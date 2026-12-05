@@ -51,12 +51,12 @@ add(
 )
 
 // Replaced, the name kept from upgrade 7 (a new name would be a new symbol): the chain predecessor
-// carries capital fields the ledger checked, an extension tuple of at least three elements on an
-// output of the upgrade's slot or later. Before the upgrade the fields were written unchecked.
+// carries capital fields and a VRF key the ledger checked, an extension tuple of at least four
+// elements on an output of the upgrade's slot or later. Before the upgrade they were written unchecked.
 func constBranchSaltTxConstraintIndex :
 and(
    lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-   lessThan(u64/2, uint8Bytes(tupleLen(_predSeqExtension))),
+   lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension))),
    not(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}}))
 )
 
@@ -65,8 +65,12 @@ and(
 // current 60-slot period; element 2 (M0), the same since the start of the previous one. Each output
 // takes m, the smaller of its own weight and its predecessor's at this transaction, into running
 // minima advanced by the number b of period boundaries since the predecessor: b = 0 keeps both,
-// b = 1 moves M1 into M0, b >= 2 restarts both at m. A chain origin carries zeros; a key change, and
-// a predecessor without checked fields, start M1 at m and M0 at 0. Element 0, the bid commitment of
+// b = 1 moves M1 into M0, b >= 2 restarts both at m. A chain origin carries zeros; a change of the
+// VRF key, and a predecessor without checked fields, start M1 at m and M0 at 0. Element 3 is the VRF
+// key, the 32-byte public key the chain's branches prove their VRF under (stemLock): free on an
+// origin, the signer's public key after a predecessor without checked fields, and otherwise the
+// predecessor's, except in the first slot of a period. The controller, the holder of the output's
+// lock, may change at any transition and resets nothing. Element 0, the bid commitment of
 // upgrade 7, is empty, except on the sequencer output of a branch, where it is the branch's lottery
 // capital (8 bytes): the least the chain held since the start of the period before the branch's,
 // and no more than the predecessor's weight now, 0 on a predecessor without checked fields.
@@ -76,13 +80,26 @@ and(
       lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(selfNumConstraints)),
       !!!sequencer_output_must_carry_the_extension_element
    ),
-   require(lessThan(u64/2, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields),
+   require(lessThan(u64/3, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields_and_the_VRF_key),
    require(
       and(
          equalUint(len(atTuple8(_selfSeqExtension, 1)), u64/8),
          equalUint(len(atTuple8(_selfSeqExtension, 2)), u64/8)
       ),
       !!!capital_fields_must_be_8_bytes_each
+   ),
+   require(equalUint(len(atTuple8(_selfSeqExtension, 3)), u64/32), !!!VRF_key_must_be_32_bytes),
+   require(
+      if(
+         equal(selfChainPredInputIndex, 0x),
+         0x01,
+         if(
+            not(constBranchSaltTxConstraintIndex),
+            equal(atTuple8(_selfSeqExtension, 3), signaturePublicKey(txSignatureData)),
+            or(_isControllerChangeSlot, equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3)))
+         )
+      ),
+      !!!VRF_key_can_change_only_in_the_first_slot_of_a_period
    ),
    require(
       if(
@@ -95,6 +112,11 @@ and(
                   not(constBranchSaltTxConstraintIndex),
                   u64/0,
                   if(
+                     // a branch changing its VRF key weighs nothing: its new key's draw is known
+                     // a slot ahead
+                     not(equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3))),
+                     u64/0,
+                  if(
                      equalUint(div(txSlot, constControllerChangeSlots), div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots)),
                      min(atTuple8(_predSeqExtension, 2), _branchSalt),
                      if(
@@ -102,6 +124,7 @@ and(
                         min(atTuple8(_predSeqExtension, 1), _branchSalt),
                         _branchSalt
                      )
+                  )
                   )
                )
             )
@@ -115,7 +138,7 @@ and(
          equal(selfChainPredInputIndex, 0x),
          and(isZero(atTuple8(_selfSeqExtension, 1)), isZero(atTuple8(_selfSeqExtension, 2))),
          if(
-            or(not(equal(selfIndexValue(0), txHolderID(txSignatureData))), not(constBranchSaltTxConstraintIndex)),
+            if(not(constBranchSaltTxConstraintIndex), 0x01, not(equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3)))),
             and(
                equalUint(atTuple8(_selfSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
                isZero(atTuple8(_selfSeqExtension, 2))
@@ -142,6 +165,69 @@ and(
       ),
       !!!wrong_capital_fields
    )
+)
+
+// Replaced, the name kept from upgrade 5: the key that signs a sequencer chain's transactions is
+// free. Upgrade 5 fixed it between periods because the branch VRF was verified under the signer's
+// key; from this upgrade it is verified under the chain's VRF key (element 3 of the extension tuple),
+// which is fixed between periods instead (_seqExtensionShape). A sequencer transition still extends
+// a sequencer output, so a chain cannot shed its VRF key by leaving the sequencer form, and is locked
+// by sigLock.
+// $0 chain predecessor input index
+func _sequencerKeyFixed :
+or(
+   equal($0, 0x),
+   and(
+      require(_consumedIsSequencerOutput($0), !!!sequencer_chain_predecessor_must_be_a_sequencer_output),
+      require(equal(parseBytecode(selfSiblingConstraint(lockConstraintIndex), 0x), #sigLock), !!!sequencer_output_must_be_sig_locked)
+   )
+)
+
+// Replaced: as in upgrade 8, except that a branch's VRF proof is verified under the VRF key of its
+// sequencer output (element 3 of the extension tuple, _seqExtensionShape) instead of the signer's
+// key, so that the controller can change without changing the chain's draws.
+func stemLock: and(
+	require(isBranchTransaction, !!!must_be_a_branch_transaction),
+    require(equalUint(selfNumConstraints, 4), !!!stem_output_must_contain_exactly_4_UTXO_elements),
+	require(equal(selfBlockIndex, lockConstraintIndex), !!!locks_must_be_at_lockConstraintIndex),
+	require(isZero(selfTokenBalanceValue), !!!amount_must_be_zero),
+	mustSize($0, 33),
+	_enforceGenesisStemValues($0, $1, $2, $3, $4),
+    or(
+       and(
+          selfIsConsumedOutput,
+          require(
+             equal(inputIDByIndex(selfOutputIndex), _predOutputIDOnSuccessor),
+             !!!wrong_stem_predecessor_output_ID_on_successor
+          ),
+             // ECVRF (RFC 9381) under the VRF key of the branch's sequencer output. $1 is the VRF
+             // proof of this predecessor stem.
+		  require(
+             vrfVerify(
+                atTuple8(parseInlineData(atPath(concat(pathToProducedOutputs, txSequencerOutputIndex, seqExtensionConstraintIndex))), 3),
+                branchVRFMessage($1, txSlot),
+                vrfProofOnSuccessor
+             ),
+             !!!VRF_proof_check_failed
+          ),
+            // supply recurrence: totalSupply == predTotalSupply + slotInflation - burned
+          require(
+             equalUint(_totalSupplyOnSuccessor, sub(add($2, _slotInflationOnSuccessor), _burnedOnCrossing)),
+             !!!supply_inconsistent_with_predecessor
+          ),
+            // total-coverage halving recurrence:
+            //   totalCoverage == (predTotalCoverage >> K) + coverageDelta
+          require(
+             equalUint(_totalCoverageOnSuccessor, add(rshift64($3, _kSlotsBack), _coverageDeltaOfSeqOutput)),
+             !!!total_coverage_inconsistent_with_predecessor
+          )
+       ),
+       and(
+          selfIsProducedOutput,
+          equal(selfOutputIndex, txStemOutputIndex),
+          _enforceCoverageContributionUpperBound
+       )
+    )
 )
 
 // ---- capital enters a slot early (R1, R2) and the eligibility gate ----

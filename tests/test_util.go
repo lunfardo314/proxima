@@ -526,7 +526,7 @@ func (td *workflowTestData) makeChainOriginsBatchTx(amounts []uint64) {
 			// the sequencer's parameters (empty) and the extension element of library upgrade 7, with
 			// no bid: required on every sequencer output under the upgrade, plain data before it
 			o.MustPushConstraint(easyfl.InlineDataBytecode([]byte("{}")))
-			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil))
+			o.MustPushConstraint(ledger.SeqExtensionBytecode(nil, srcPriv.Public().(ed25519.PublicKey)))
 		})
 		idx, err := txb.ProduceOutput(out)
 		require.NoError(td.t, err)

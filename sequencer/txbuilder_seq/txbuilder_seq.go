@@ -1,8 +1,8 @@
 package txbuilder_seq
 
 import (
-	"errors"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 
 	"github.com/lunfardo314/easyfl"
@@ -80,6 +80,7 @@ type (
 		nextSeqData     *seqdata.SequencerData
 		signatureType   byte
 		privateKey      []byte
+		vrfPrivateKey   []byte
 		publicKey       []byte
 		chainInput      *ledger.OutputWithChainID
 		stemInput       *ledger.OutputWithID // it is branch tx if != nil
@@ -134,6 +135,10 @@ type (
 		PublicKey             []byte
 		StateReader           multistate.IndexedStateReader
 		DoNotInflateMainChain bool
+		// VRFPrivateKey, when set, is the key the branch proves its VRF with and whose public key the
+		// sequencer output carries as its VRF key (library upgrade 9); else the signing key proves
+		// and the chain's VRF key is kept.
+		VRFPrivateKey []byte
 	}
 )
 
@@ -145,6 +150,7 @@ func New(par Params) (*SeqTxBuilder, error) {
 		signatureType:         par.SignatureType,
 		privateKey:            par.PrivateKey,
 		publicKey:             par.PublicKey,
+		vrfPrivateKey:         par.VRFPrivateKey,
 		chainInput:            par.Predecessor,
 		stemInput:             par.Stem,
 		TxBuilder:             txbuildercore.New(0),
@@ -210,7 +216,11 @@ func New(par Params) (*SeqTxBuilder, error) {
 		// ECVRF (RFC 9381) proof over the branch's VRF message, as the library of
 		// the branch's slot defines it.
 		msg := ret.Library.BranchVRFMessage(prevStem.VRFProof, ret.TxData.Timestamp.Slot)
-		proof, err := vrf.Prove(ret.privateKey, msg)
+		vrfKey := ret.vrfPrivateKey
+		if vrfKey == nil {
+			vrfKey = ret.privateKey
+		}
+		proof, err := vrf.Prove(vrfKey, msg)
 		util.AssertNoError(err)
 		ret.vrfProof = proof
 	}
@@ -692,20 +702,27 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// the extension element. Before library upgrade 9, element 0 commits to the bonus of this
 		// output's own sequencer data, which the next branch reveals; from it, element 0 is empty, or
 		// the lottery capital on a branch. The capital fields of upgrade 9 follow, written before the
-		// upgrade too (unchecked), so the builder needs no switch for them. The builder keeps the
-		// chain's key, so this is never a key change.
+		// upgrade too (unchecked), so the builder needs no switch for them. Element 3, the VRF key,
+		// is kept: the predecessor's, or the signer's after a predecessor from before upgrade 9. The
+		// sequencer proves its VRF with its controller key, so the two are one key by convention.
 		upgradeSlot, _ := txb.Library.Upgrade9Activation()
 		slot := txb.TxData.Timestamp.Slot
 		selfWeight := uint64(max(txb.chainOutAmounts[ledger.AmountIndexTokenBalance]+txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage], 0))
-		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, false, upgradeSlot)
+		vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, upgradeSlot)
+		if txb.vrfPrivateKey != nil {
+			vrfKey = ed25519.PrivateKey(txb.vrfPrivateKey).Public().(ed25519.PublicKey)
+		}
+		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot), upgradeSlot)
 		var elem0 []byte
 		switch {
 		case !txb.Library.HasUpgrade9():
 			elem0 = ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, slot))
+		case txb.stemInput != nil && ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot):
+			elem0 = ledger.LotteryCapitalBytes(0)
 		case txb.stemInput != nil:
 			elem0 = ledger.LotteryCapitalBytes(ledger.NextLotteryCapital(txb.chainInput, slot, upgradeSlot))
 		}
-		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital))
+		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital, vrfKey))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
 	}))
 	if err != nil {

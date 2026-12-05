@@ -1,12 +1,15 @@
 package ledger
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/binary"
 	"fmt"
 
 	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/easyfl/tuples"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/util"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -29,10 +32,10 @@ func BidCommitment(bonus uint64, salt [8]byte) []byte {
 }
 
 // SeqExtensionBytecode is the extension element of a chain origin: element 0 (the bid commitment
-// of upgrade 7, 20 bytes, or nil for none) and the capital fields of library upgrade 9, zero for an
-// origin.
-func SeqExtensionBytecode(commitment []byte) []byte {
-	return SeqExtensionWithCapitalBytecode(commitment, SeqCapitalFields{})
+// of upgrade 7, 20 bytes, or nil for none), the capital fields of library upgrade 9, zero for an
+// origin, and its VRF key (SeqExtensionWithCapitalBytecode).
+func SeqExtensionBytecode(commitment []byte, vrfKey ed25519.PublicKey) []byte {
+	return SeqExtensionWithCapitalBytecode(commitment, SeqCapitalFields{}, vrfKey)
 }
 
 // SeqCapitalFields are elements 1 and 2 of the extension tuple (library upgrade 9): M1, the least
@@ -42,10 +45,13 @@ type SeqCapitalFields struct {
 	M1, M0 uint64
 }
 
-// SeqExtensionWithCapitalBytecode is the extension element with element 0 and the capital fields.
-// Element 0 is the bid commitment before upgrade 9; from it, empty, except on the sequencer output
-// of a branch, where it is the branch's lottery capital (LotteryCapitalBytes).
-func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields) []byte {
+// SeqExtensionWithCapitalBytecode is the extension element with element 0, the capital fields and
+// the VRF key. Element 0 is the bid commitment before upgrade 9; from it, empty, except on the
+// sequencer output of a branch, where it is the branch's lottery capital (LotteryCapitalBytes).
+// Element 3 is the VRF key of library upgrade 9: the public key the chain's branches prove their VRF
+// under (NextSeqVRFKey).
+func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields, vrfKey ed25519.PublicKey) []byte {
+	util.Assertf(len(vrfKey) == ed25519.PublicKeySize, "SeqExtensionWithCapitalBytecode: VRF key must be %d bytes", ed25519.PublicKeySize)
 	t := tuples.EmptyTupleEditable(256)
 	t.MustPush(elem0)
 	var m1, m0 [8]byte
@@ -53,6 +59,7 @@ func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields) []byte {
 	binary.BigEndian.PutUint64(m0[:], f.M0)
 	t.MustPush(m1[:])
 	t.MustPush(m0[:])
+	t.MustPush(vrfKey)
 	return easyfl.InlineDataBytecode(t.Tuple().Bytes())
 }
 
@@ -97,12 +104,36 @@ func SeqOutputWeight(o *OutputWithChainID, txSlot uint32) uint64 {
 const CapitalPeriodSlots = 60
 
 // checkedCapitalFields are the fields of a chain predecessor as the ledger reads them: ok only on an
-// output of upgrade 9's slot or later, the fields before it being unchecked.
+// output of upgrade 9's slot or later carrying the VRF key too, the fields before it being unchecked.
 func checkedCapitalFields(pred *OutputWithChainID, upgradeSlot uint32) (SeqCapitalFields, bool) {
-	if pred.ID.Slot() < upgradeSlot {
+	if pred.ID.Slot() < upgradeSlot || SeqVRFKeyOf(pred.Output) == nil {
 		return SeqCapitalFields{}, false
 	}
 	return SeqCapitalFieldsOf(pred.Output)
+}
+
+// SeqVRFKeyOf returns element 3 of the output's extension tuple, the VRF key of library upgrade 9,
+// nil when the output carries none.
+func SeqVRFKeyOf(o *Output) ed25519.PublicKey {
+	t, ok := seqExtensionTuple(o)
+	if !ok || t.NumElements() < 4 {
+		return nil
+	}
+	if k := t.MustAt(3); len(k) == ed25519.PublicKeySize {
+		return k
+	}
+	return nil
+}
+
+// NextSeqVRFKey is the VRF key a sequencer output keeps when it extends pred without changing it
+// (_seqExtensionShape): the predecessor's when it carries checked fields, the signer's public key
+// after a predecessor from before upgrade 9, whatever it holds. A different key is valid only in the
+// first slot of a period and resets the capital fields.
+func NextSeqVRFKey(pred *OutputWithChainID, signerKey ed25519.PublicKey, upgradeSlot uint32) ed25519.PublicKey {
+	if _, checked := checkedCapitalFields(pred, upgradeSlot); checked {
+		return SeqVRFKeyOf(pred.Output)
+	}
+	return signerKey
 }
 
 // periodBoundaries is the number of 60-slot periods started after the predecessor's slot, up to and
@@ -111,17 +142,24 @@ func periodBoundaries(pred *OutputWithChainID, txSlot uint32) uint32 {
 	return txSlot/CapitalPeriodSlots - pred.ID.Slot()/CapitalPeriodSlots
 }
 
+// IsSeqVRFKeyChange is whether a sequencer output carrying vrfKey changes the VRF key of its chain
+// predecessor: only a predecessor with checked fields has one to change.
+func IsSeqVRFKeyChange(pred *OutputWithChainID, vrfKey ed25519.PublicKey, upgradeSlot uint32) bool {
+	_, checked := checkedCapitalFields(pred, upgradeSlot)
+	return checked && !bytes.Equal(vrfKey, SeqVRFKeyOf(pred.Output))
+}
+
 // NextSeqCapitalFields are the capital fields a sequencer output must carry (_seqExtensionShape),
 // given its chain predecessor pred (nil for a chain origin), the slot of the transaction, the
-// output's own weight (its balance plus its frozen coverage of the current epoch), whether it moves
-// to another key than the transaction's signer, and upgradeSlot, the activation slot of upgrade 9.
-func NextSeqCapitalFields(pred *OutputWithChainID, txSlot uint32, selfWeight uint64, keyChange bool, upgradeSlot uint32) SeqCapitalFields {
+// output's own weight (its balance plus its frozen coverage of the current epoch), whether it changes
+// the chain's VRF key, and upgradeSlot, the activation slot of upgrade 9.
+func NextSeqCapitalFields(pred *OutputWithChainID, txSlot uint32, selfWeight uint64, vrfKeyChange bool, upgradeSlot uint32) SeqCapitalFields {
 	if pred == nil {
 		return SeqCapitalFields{}
 	}
 	m := min(SeqOutputWeight(pred, txSlot), selfWeight)
 	prev, checked := checkedCapitalFields(pred, upgradeSlot)
-	if keyChange || !checked {
+	if vrfKeyChange || !checked {
 		return SeqCapitalFields{M1: m}
 	}
 	switch periodBoundaries(pred, txSlot) {
@@ -137,6 +175,7 @@ func NextSeqCapitalFields(pred *OutputWithChainID, txSlot uint32, selfWeight uin
 // NextLotteryCapital is the lottery capital the ledger requires of a branch of slot txSlot extending
 // pred: the least the chain held since the start of the period before the branch's, and no more than
 // pred's weight now; 0 when pred carries no checked fields.
+// It is for a branch keeping the chain's VRF key: a branch changing it records 0.
 func NextLotteryCapital(pred *OutputWithChainID, txSlot uint32, upgradeSlot uint32) uint64 {
 	prev, checked := checkedCapitalFields(pred, upgradeSlot)
 	if !checked {

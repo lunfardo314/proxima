@@ -172,10 +172,11 @@ func TestUpgrade9BranchInflationAndCapitalFields(t *testing.T) {
 		{"no lottery capital on a branch", nil, honest, "wrong lottery capital"},
 	} {
 		refused("capital fields: "+c.name, c.msg, func(txb *txbuilder_seq.SeqTxBuilder) {
-			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(c.elem0, c.f))
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(c.elem0, c.f, ledger.SeqVRFKeyOf(honestTx.SequencerOutput().Output)))
 		})
 	}
-	refused("an extension without the capital fields", "sequencer extension must hold the capital fields", func(txb *txbuilder_seq.SeqTxBuilder) {
+	// a branch's stemLock reads the VRF key first, so the missing element refuses it there
+	refused("an extension without the capital fields", "index is out of range", func(txb *txbuilder_seq.SeqTxBuilder) {
 		commitmentOnly := tuples.EmptyTupleEditable(256)
 		commitmentOnly.MustPush(nil)
 		withExtension(t, txb, easyfl.InlineDataBytecode(commitmentOnly.Tuple().Bytes()))
@@ -192,6 +193,15 @@ type seq2 struct {
 	id    base.ChainID
 	stem  *ledger.OutputWithID
 	other ed25519.PrivateKey // another key, for a key change
+	vrf   ed25519.PrivateKey // the chain's VRF key when not its controller key
+}
+
+// vrfKey is the private key the chain's branches prove their VRF with.
+func (q *seq2) vrfKey() ed25519.PrivateKey {
+	if q.vrf != nil {
+		return q.vrf
+	}
+	return q.key
 }
 
 func newSeq2(t *testing.T, s *u9State, keyIdx int) *seq2 {
@@ -219,7 +229,7 @@ func (q *seq2) pred(ts base.LedgerTime, balance uint64, fields ...ledger.SeqCapi
 		o.PutConstraint(ledger.NewChainConstraint(q.id, 0, 1, 0, 0, 5, 0).Bytes(), ledger.ConstraintIndexChain)
 		o.MustPushConstraint(ledger.NewSequencerConstraint(1).Bytes())
 		o.MustPushConstraint(easyfl.InlineDataBytecode(seqdata.New().Bytes()))
-		o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, f))
+		o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, f, q.vrfKey().Public().(ed25519.PublicKey)))
 	})
 	ret, ok := ledger.AsOutputWithChainID(o, base.MustNewOutputID(base.RandomTransactionID(true, 0, ts), 0))
 	require.True(q.t, ok)
@@ -236,6 +246,7 @@ func (q *seq2) build(ts base.LedgerTime, p *ledger.OutputWithChainID, alter ...f
 		PrivateKey:    q.key,
 		PublicKey:     q.key.Public().(ed25519.PublicKey),
 		StateReader:   q.s.reader(),
+		VRFPrivateKey: q.vrf,
 	}
 	if ts.IsSlotBoundary() {
 		par.Stem = q.stem
@@ -260,7 +271,7 @@ func (q *seq2) build(ts base.LedgerTime, p *ledger.OutputWithChainID, alter ...f
 func (q *seq2) draw(slot uint32) uint64 {
 	stem, ok := q.stem.Output.StemLock()
 	require.True(q.t, ok)
-	proof, err := vrf.Prove(q.key, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
+	proof, err := vrf.Prove(q.vrfKey(), ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
 	require.NoError(q.t, err)
 	u, ok := ledger.BranchDrawFromProof(proof)
 	require.True(q.t, ok)
@@ -318,8 +329,9 @@ func TestUpgrade9EligibilityGate(t *testing.T) {
 // R2: a branch of any chain but the bootstrap one extends a milestone, not a branch, of the parent
 // branch's slot or later. R1: a milestone in the pre-branch zone (after tick 102) does not extend the
 // sequencer's own branch. The branch records its lottery capital in element 0: within the
-// predecessor's period, the smaller of its M0 and its weight now. An output moved to another key
-// restarts its running minima: M1 at what it holds, M0 at 0.
+// predecessor's period, the smaller of its M0 and its weight now. An output changing its VRF key, in
+// the first slot of a period only, restarts its running minima: M1 at what it holds, M0 at 0. A
+// change of controller, the holder of the output's lock, is allowed in any slot and restarts nothing.
 func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 	s := newU9State(t)
 	for slot := uint32(1); slot <= 3; slot++ {
@@ -378,29 +390,125 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	// a key change, allowed in a slot divisible by 60: the output moved to another key restarts its
-	// running minima, M1 at what the chain holds (no inflation within the slot), M0 at 0
+	// a VRF key change, allowed in a slot divisible by 60, restarts the running minima: M1 at what
+	// the chain holds (no inflation within the slot), M0 at 0. Another controller changes nothing.
 	const window = 60
-	moveKey := func(fields ledger.SeqCapitalFields) func(txb *txbuilder_seq.SeqTxBuilder) {
+	otherVRF := q.other.Public().(ed25519.PublicKey)
+	alterOutput := func(lock ed25519.PrivateKey, vrfKey ed25519.PublicKey, fields ledger.SeqCapitalFields) func(txb *txbuilder_seq.SeqTxBuilder) {
 		return func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, idx := seqOutputOf(t, txb)
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
-				b.PutLock(ledger.SigLockFromED25519PrivateKey(q.other))
-				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, fields), ledger.SeqExtensionFixedIndex)
+				b.PutLock(ledger.SigLockFromED25519PrivateKey(lock))
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, fields, vrfKey), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 		}
 	}
-	t.Run("key change: M1 restarted, M0 zero", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{M1: own}))
+	ownVRF := q.key.Public().(ed25519.PublicKey)
+	kept := ledger.SeqCapitalFields{M1: own, M0: own}
+	reset := ledger.SeqCapitalFields{M1: own}
+	t.Run("VRF key change: M1 restarted, M0 zero", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, reset))
 		require.NoError(t, err)
 	})
-	t.Run("key change: the fields carried over", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{M1: own, M0: own}))
+	t.Run("VRF key change: the fields carried over", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, kept))
 		refused(err, "wrong capital fields")
 	})
-	t.Run("key change: zeros", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), moveKey(ledger.SeqCapitalFields{}))
+	t.Run("VRF key change: zeros", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, ledger.SeqCapitalFields{}))
 		refused(err, "wrong capital fields")
+	})
+	t.Run("VRF key change outside the first slot of a period", func(t *testing.T) {
+		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.key, otherVRF, reset))
+		refused(err, "VRF key can change only in the first slot of a period")
+	})
+	t.Run("controller change in any slot: the fields kept", func(t *testing.T) {
+		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.other, ownVRF, kept))
+		require.NoError(t, err)
+	})
+	t.Run("controller change: no restart", func(t *testing.T) {
+		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.other, ownVRF, reset))
+		refused(err, "wrong capital fields")
+	})
+	t.Run("controller and VRF key change together in the first slot of a period", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.other, otherVRF, reset))
+		require.NoError(t, err)
+	})
+	t.Run("after a predecessor from before the upgrade: the signer's key", func(t *testing.T) {
+		// the test ledger folds upgrade 9 at genesis, so the Go rule is checked with a later
+		// activation slot: whatever key the predecessor carries, unchecked, the signer's is kept
+		p := q.pred(base.T(window+10, 50), own, kept)
+		require.Equal(t, otherVRF, ledger.NextSeqVRFKey(p, otherVRF, window+20))
+		require.Equal(t, ownVRF, ledger.NextSeqVRFKey(p, otherVRF, 0))
+		require.False(t, ledger.IsSeqVRFKeyChange(p, otherVRF, window+20))
+	})
+}
+
+// The VRF key (element 3 of the extension tuple) is what a branch proves its VRF under, not the
+// signer's key, so a chain can change its controller and keep its draws: a branch signed by one key
+// and proved by the chain's VRF key is valid in any slot, and a proof by the signer under another
+// VRF key is refused. A branch that changes its VRF key, in the first slot of a period, records no
+// lottery capital: its new key's draw is known a slot ahead, so it must not weigh at once.
+func TestUpgrade9VRFKeyOnBranches(t *testing.T) {
+	s := newU9State(t)
+	for slot := uint32(1); slot < ledger.CapitalPeriodSlots; slot++ {
+		_, err := s.branch(slot, nil, true)
+		require.NoError(t, err)
+	}
+	const own = 30_000 * base.PROX
+	window := uint32(ledger.CapitalPeriodSlots)
+	parent := window - 1
+	capitalOf := func(tx *transaction.Transaction) uint64 { return ledger.LotteryCapital(tx.SequencerOutput().Output) }
+	refused := func(err error, msg string) {
+		require.Error(t, err)
+		require.NoError(t, util.MustErrorWith(err, msg))
+	}
+
+	t.Run("a branch changing its VRF key records no lottery capital", func(t *testing.T) {
+		q := newSeq2(t, s, 21)
+		pred := q.pred(base.T(parent, 50), own) // carries the chain's key
+		q.vrf = q.other
+		tx, err := q.build(base.T(window, 0), pred)
+		require.NoError(t, err)
+		require.Zero(t, capitalOf(tx))
+		require.Equal(t, q.other.Public().(ed25519.PublicKey), ledger.SeqVRFKeyOf(tx.SequencerOutput().Output))
+
+		_, err = q.build(base.T(window, 0), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
+			o, _ := seqOutputOf(t, txb)
+			f, _ := ledger.SeqCapitalFieldsOf(o)
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(own), f, ledger.SeqVRFKeyOf(o)))
+		})
+		refused(err, "wrong lottery capital")
+	})
+	t.Run("the signer's proof under another VRF key", func(t *testing.T) {
+		// the extension of a valid VRF key change, proved by the other key, on a branch proved by
+		// the signer's key
+		q := newSeq2(t, s, 23)
+		pred := q.pred(base.T(parent, 50), own)
+		q.vrf = q.other
+		changed, err := q.build(base.T(window, 0), pred)
+		require.NoError(t, err)
+		ext := changed.SequencerOutput().Output.ConstraintsRawBytes()[ledger.SeqExtensionFixedIndex]
+		q.vrf = nil
+		_, err = q.build(base.T(window, 0), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
+			withExtension(t, txb, ext)
+		})
+		refused(err, "VRF proof check failed")
+	})
+
+	// another controller in an ordinary slot: the next branch is signed by it and proved by the
+	// chain's unchanged VRF key, and keeps its lottery capital
+	_, err := s.branch(window, nil, true)
+	require.NoError(t, err)
+	t.Run("a branch signed by a new controller, proved by the chain's VRF key", func(t *testing.T) {
+		old := newSeq2(t, s, 25)
+		q := newSeq2(t, s, 27)
+		q.vrf = old.key // the controller is key 27, the chain's VRF key that of key 25
+		q.id = old.id
+		tx, err := q.build(base.T(window+1, 0), q.pred(base.T(window, 50), own))
+		require.NoError(t, err)
+		require.EqualValues(t, own, capitalOf(tx), "a controller change keeps the lottery capital")
+		require.Equal(t, old.key.Public().(ed25519.PublicKey), ledger.SeqVRFKeyOf(tx.SequencerOutput().Output))
 	})
 }
 
@@ -437,7 +545,7 @@ func TestUpgrade9CapitalFieldsByPeriod(t *testing.T) {
 			require.Zero(t, ledger.LotteryCapital(tx.SequencerOutput().Output), "a milestone carries no lottery capital")
 
 			_, err = q.build(c.ts, pred(), func(txb *txbuilder_seq.SeqTxBuilder) {
-				withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: c.want.M1, M0: c.want.M0 + 1}))
+				withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: c.want.M1, M0: c.want.M0 + 1}, q.key.Public().(ed25519.PublicKey)))
 			})
 			require.Error(t, err)
 			require.NoError(t, util.MustErrorWith(err, "wrong capital fields"))
@@ -451,7 +559,7 @@ func TestUpgrade9CapitalFieldsByPeriod(t *testing.T) {
 			left := o.TokenBalance() / 3
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
 				b.PutAmounts(int64(left), int64(o.Inflation()))
-				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: left, M0: left}), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: left, M0: left}, ledger.SeqVRFKeyOf(o)), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 			txb.TxData.OutputBytes = append(txb.TxData.OutputBytes, ledger.NewOutput(func(b *ledger.OutputBuilder) {
 				b.WithAmounts(int64(o.TokenBalance() - left)).WithLock(q.addr)

@@ -125,7 +125,7 @@ func TestUpgrade7SealedBid(t *testing.T) {
 		require.NoError(t, build(state, 1, func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, idx := seqOut(txb)
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
-				b.PutConstraint(ledger.SeqExtensionBytecode(nil), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionBytecode(nil, ledger.SeqVRFKeyOf(o)), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 		}, true), "a sequencer output without a bid is allowed")
 		err := build(state, 2, nil, false)
