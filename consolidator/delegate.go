@@ -150,9 +150,11 @@ func (k *Consolidator) askStopUnderMinimum(dels []*ownDelegation, outs []*ledger
 		t := market[d.view.Target]
 		unfreeze := d.view.UnfreezeSlot(k.consts)
 		k.askedStop[d.view.ChainID] = slot
+		// a fee above the ceiling is not paid: the request is skipped and, being
+		// marked asked, not tried again within the tag-along window
 		fee, err := k.requiredTagAlongFee(t.ID)
 		if err != nil {
-			k.logf("stop request for %s deferred: %v", d.view.ChainID.StringShort(), err)
+			k.logf("stop request for %s skipped: %v", d.view.ChainID.StringShort(), err)
 			return nil
 		}
 		projection, err := k.c.EvalU64(0, fmt.Sprintf("chainInflationMultiStep(u64/%d, u64/%d, u64/%d)", d.balance, slot, unfreeze-slot+1))
@@ -386,10 +388,16 @@ func (k *Consolidator) listOwnDelegations(holderID base.HolderID) ([]*ownDelegat
 }
 
 // chooseDelegationTarget picks the sequencer a delegation goes to: the
-// configured one, or one drawn by the delegation rating. The delegation then
-// requires exactly what it leaves. amount is what the delegation will hold.
+// configured one, or one drawn by the delegation rating among those asking a
+// tag-along fee within the ceiling, since a stop request pays the target's
+// fee. The delegation then requires exactly what it leaves. amount is what the
+// delegation will hold.
 func (k *Consolidator) chooseDelegationTarget(market map[base.ChainID]txbuildercore.SequencerCandidate, amount uint64) (txbuildercore.SequencerCandidate, error) {
-	return DrawDelegationTarget(candidateList(market), k.cfg.DelegateTo, amount, rand.Intn,
+	active := candidateList(market)
+	if k.cfg.DelegateTo == nil {
+		active = txbuildercore.FeeAtMost(active, k.cfg.TagAlongMaxFee)
+	}
+	return DrawDelegationTarget(active, k.cfg.DelegateTo, amount, rand.Intn,
 		FreezeCountRoom(k.c, k.lib, k.consts, k.nowSlot()))
 }
 

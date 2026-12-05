@@ -95,9 +95,12 @@ type Config struct {
 	// TagAlongSeqID is the sequencer the wallet's own transactions tag along
 	// with; nil draws an active one by the tag-along rating before each
 	// transaction. TagAlongFee is the wallet's preferred fee, paid when it is
-	// above the sequencer's declared minimum.
-	TagAlongSeqID *base.ChainID
-	TagAlongFee   uint64
+	// above the sequencer's declared minimum. TagAlongMaxFee is the most paid
+	// as a tag-along fee: a target asking more is not drawn, and a transaction
+	// it would price is not built.
+	TagAlongSeqID  *base.ChainID
+	TagAlongFee    uint64
+	TagAlongMaxFee uint64
 }
 
 func (c *Config) sendEnabled() bool     { return c.SendTo != nil }
@@ -121,6 +124,8 @@ func (c *Config) Validate() error {
 		return errors.New("threshold_prox must be at least minimum_balance_prox")
 	case c.StatusPeriod < 0:
 		return errors.New("status_period must not be negative")
+	case c.TagAlongFee > c.TagAlongMaxFee:
+		return errors.New("tag_along.fee must not exceed tag_along.max_fee")
 	}
 	return nil
 }
@@ -303,14 +308,31 @@ func (k *Consolidator) submitOne(txBytes []byte, consumed ...[]byte) error {
 
 // requiredTagAlongFee is the fee a transaction tagging along with seqID must
 // carry: the sequencer's declared minimum, or the wallet's preferred fee when
-// that is larger. The sequencer must be readable; a transaction built on a
-// guessed fee is one the target silently never picks up.
+// that is larger, refused above the ceiling TagAlongMaxFee. The sequencer must
+// be readable; a transaction built on a guessed fee is one the target silently
+// never picks up.
 func (k *Consolidator) requiredTagAlongFee(seqID base.ChainID) (uint64, error) {
+	minFee, err := retry(k.verbosef, "minimum fee of sequencer "+seqID.StringShort(), 3, func() (uint64, error) {
+		return k.sequencerMinimumFee(seqID)
+	})
+	if err != nil {
+		return 0, err
+	}
+	fee := max(minFee, k.cfg.TagAlongFee)
+	if fee > k.cfg.TagAlongMaxFee {
+		return 0, fmt.Errorf("sequencer %s requires a tag-along fee of %s, above tag_along.max_fee %s",
+			seqID.StringShort(), util.Prox(fee), util.Prox(k.cfg.TagAlongMaxFee))
+	}
+	return fee, nil
+}
+
+// sequencerMinimumFee is the minimum tag-along fee the sequencer declares.
+func (k *Consolidator) sequencerMinimumFee(seqID base.ChainID) (uint64, error) {
 	info, err := k.c.GetSequencerTargetInfo(seqID)
 	if err != nil {
 		return 0, fmt.Errorf("cannot read the minimum tag-along fee of sequencer %s: %w", seqID.StringShort(), err)
 	}
-	return max(info.MinimumFee, k.cfg.TagAlongFee), nil
+	return info.MinimumFee, nil
 }
 
 // checkTargets verifies that a configured explicit target exists on the
@@ -652,8 +674,11 @@ func (k *Consolidator) sendToSequencer(p *plan) []base.OutputID {
 		k.logf("sending deferred: sequencer %s has no settled milestone in the last %d slots", target.StringShort(), txbuildercore.ActiveSequencerSlots)
 		return nil
 	}
+	// the whole amount goes to the configured sequencer as one tag-along, so its
+	// minimum fee is the least it takes, not a fee on top: no ceiling applies
 	minFee, err := retry(k.verbosef, "minimum fee of sequencer "+target.StringShort(), 3, func() (uint64, error) {
-		return k.requiredTagAlongFee(target)
+		minFee, err := k.sequencerMinimumFee(target)
+		return max(minFee, k.cfg.TagAlongFee), err
 	})
 	if err != nil {
 		k.logf("sending deferred: %v", err)
@@ -772,14 +797,16 @@ func (k *Consolidator) refreshTagAlong() bool {
 		if len(active) == 0 {
 			return k.deferTagAlong(fmt.Sprintf("no sequencer has a settled milestone in the last %d slots", txbuildercore.ActiveSequencerSlots))
 		}
-		rated := txbuildercore.RateSequencers(candidateList(active), txbuildercore.TagAlongCriteria)
+		eligible := txbuildercore.FeeAtMost(candidateList(active), k.cfg.TagAlongMaxFee)
+		if len(eligible) == 0 {
+			return k.deferTagAlong(fmt.Sprintf("no active sequencer asks a tag-along fee within tag_along.max_fee %s", util.Prox(k.cfg.TagAlongMaxFee)))
+		}
+		rated := txbuildercore.RateSequencers(eligible, txbuildercore.TagAlongCriteria)
 		k.tagAlongSeqID = txbuildercore.DrawSequencer(rated, rand.Intn).ID
 	} else if _, ok := active[k.tagAlongSeqID]; !ok {
 		return k.deferTagAlong(fmt.Sprintf("tag-along sequencer %s has no settled milestone in the last %d slots", k.tagAlongSeqID.StringShort(), txbuildercore.ActiveSequencerSlots))
 	}
-	fee, err := retry(k.verbosef, "required tag-along fee", 3, func() (uint64, error) {
-		return k.requiredTagAlongFee(k.tagAlongSeqID)
-	})
+	fee, err := k.requiredTagAlongFee(k.tagAlongSeqID)
 	if err != nil {
 		return k.deferTagAlong(err.Error())
 	}

@@ -67,7 +67,7 @@ func (m *miner) choosePayout(succSlot uint32) (minePayout, bool) {
 		// a layout that is not itself a tag-along pays an inclusion fee as a wallet does
 		p.minted = a
 		if p.option != txbuildercore.MinePayoutFull {
-			p.fee = max(glb.GetTagAlongFee(), m.targetCandidates(succSlot)[p.target].MinimumFee)
+			p.fee = m.inclusionFee(m.targetCandidates(succSlot)[p.target])
 		}
 	}
 	return p, ok
@@ -129,6 +129,9 @@ func (m *miner) placeReward(a uint64, slot uint32, active map[base.ChainID]txbui
 	for _, c := range active {
 		candidates = append(candidates, c)
 	}
+	// a new delegation pays its target the inclusion fee, which never exceeds the fixed
+	// mine fee: a target asking more would not take the transit
+	candidates = txbuildercore.FeeAtMost(candidates, m.fee)
 	first, rest := dels, []*ownDelegation(nil)
 	if m.cfg.DelegateTo != nil {
 		_, err := consolidator.SelectDelegationTarget(candidates, m.cfg.DelegateTo, a, nil)
@@ -222,6 +225,14 @@ func (m *miner) openingPayout(active map[base.ChainID]txbuildercore.SequencerCan
 		target: target,
 		why:    fmt.Sprintf("%s PROX to the account (the account is not known on the ledger yet)", util.Th(m.consts.MineOpeningAmountProx, ",")),
 	}
+}
+
+// inclusionFee is the tag-along fee a transit or a reclaim pays the target t
+// under transaction-hash work: the profile fee or the target's minimum, capped
+// at the fixed mine fee. The minimum is the sequencer's own choice, so it is
+// never paid above the cap; a target asking more does not take the transaction.
+func (m *miner) inclusionFee(t txbuildercore.SequencerCandidate) uint64 {
+	return min(max(glb.GetTagAlongFee(), t.MinimumFee), m.fee)
 }
 
 // targetCandidates is the active sequencers a reward can be paid into at slot:
