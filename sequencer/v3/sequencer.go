@@ -1096,11 +1096,30 @@ func (seq *Sequencer) noBranchMode() bool {
 // upgrade 9 on the stem of the branch its latest milestone is built on, its capital capped by its
 // chain's output in that branch's state. Computed once per parent and slot: the draw is
 // deterministic, and the capital is fixed before the slot but for what leaves the chain, which the
-// branch proposer checks again. True when it cannot tell.
+// branch proposer checks again. True when it cannot tell. False whenever the chain's VRF key at slot
+// is not the controller key the branch would be proved with, as after a controller change until the
+// next first slot of a period.
 func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	ms := seq.GetLatestMilestone(seq.sequencerID)
 	if ms == nil {
 		return true
+	}
+	chainOut := ms.FindChainOutput(&seq.sequencerID)
+	if chainOut == nil {
+		return true
+	}
+	pred, err := chainOut.AsChainOutput()
+	if err != nil {
+		return true
+	}
+	// a branch moving the VRF key to the controller's records lottery capital 0
+	var vrfKeyChange bool
+	if upgradeSlot, ok := ledger.L(slot).Upgrade9Activation(); ok && slot >= upgradeSlot {
+		ownKey := seq.controllerKey.Public().(ed25519.PublicKey)
+		if !bytes.Equal(ledger.NextSeqVRFKey(pred, ownKey, slot, upgradeSlot), ownKey) {
+			return false
+		}
+		vrfKeyChange = ledger.IsSeqVRFKeyChange(pred, ownKey, upgradeSlot)
 	}
 	parent, ok := ms.BaselineBranch()
 	if !ok || !ledger.L(slot).LotteryStarted(slot) || seq.sequencerID == base.BoostrapSequencerID {
@@ -1121,19 +1140,14 @@ func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	if !ok {
 		return true
 	}
-	chainOut := ms.FindChainOutput(&seq.sequencerID)
-	if chainOut == nil {
-		return true
-	}
-	pred, err := chainOut.AsChainOutput()
-	if err != nil {
-		return true
-	}
 	var capCap uint64
 	if o, err := seq.Branches().GetChainOutputFromBranch(parent, seq.sequencerID); err == nil {
 		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
 			capCap = ledger.SeqOutputWeight(&oc, slot)
 		}
+	}
+	if vrfKeyChange {
+		capCap = 0
 	}
 	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
 	u, ok := ledger.BranchDrawFromProof(proof)

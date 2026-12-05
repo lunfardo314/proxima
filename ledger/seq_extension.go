@@ -125,12 +125,12 @@ func SeqVRFKeyOf(o *Output) ed25519.PublicKey {
 	return nil
 }
 
-// NextSeqVRFKey is the VRF key a sequencer output keeps when it extends pred without changing it
-// (_seqExtensionShape): the predecessor's when it carries checked fields, the signer's public key
-// after a predecessor from before upgrade 9, whatever it holds. A different key is valid only in the
-// first slot of a period and resets the capital fields.
-func NextSeqVRFKey(pred *OutputWithChainID, signerKey ed25519.PublicKey, upgradeSlot uint32) ed25519.PublicKey {
-	if _, checked := checkedCapitalFields(pred, upgradeSlot); checked {
+// NextSeqVRFKey is the VRF key a sequencer output signed by signerKey in txSlot carries
+// (_seqExtensionShape): the signer's wherever the ledger lets the key be set, that is after a
+// predecessor from before upgrade 9 and in the first slot of a period, else the predecessor's. A
+// change resets the capital fields.
+func NextSeqVRFKey(pred *OutputWithChainID, signerKey ed25519.PublicKey, txSlot, upgradeSlot uint32) ed25519.PublicKey {
+	if _, checked := checkedCapitalFields(pred, upgradeSlot); checked && txSlot%CapitalPeriodSlots != 0 {
 		return SeqVRFKeyOf(pred.Output)
 	}
 	return signerKey

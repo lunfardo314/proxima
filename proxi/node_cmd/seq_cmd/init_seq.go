@@ -69,7 +69,6 @@ submits at the earliest timestamp instead.`,
 	c.Flags().Uint32("epoch-slots", 0, "delegation epoch slots (default: library default)")
 	c.Flags().Uint8("max-frozen-epochs", 0, "max frozen epochs (default: library default)")
 	c.Flags().Bool("no_grind", false, "do not choose the chain ID for its epoch grid; submit at the earliest timestamp")
-	c.Flags().String("vrf_pubkey", "", "the chain's VRF key, the hex public key of the sequencer's controller key (default: the wallet's own, required when the controller is another address)")
 
 	c.InitDefaultHelpCmd()
 	return c
@@ -140,7 +139,7 @@ func runSeqInitCmd(cmd *cobra.Command, args []string) {
 	glb.Assertf(isSig, "sequencer controller must be a wallet address (sigLock), got %s: proxi does not produce chainLock outputs", target.Name())
 
 	noGrind, _ := cmd.Flags().GetBool("no_grind")
-	cid, txid := makeSequencerChainOrigin(target, amount, epochSlots, maxFrozenEpochs, &sd, !noGrind, originVRFKey(cmd, target))
+	cid, txid := makeSequencerChainOrigin(target, amount, epochSlots, maxFrozenEpochs, &sd, !noGrind)
 	glb.Infof("new sequencer chain id is %s", cid.String())
 	if !glb.NoWait() {
 		glb.TrackTxInclusion(txid, time.Second)
@@ -171,9 +170,11 @@ func makeSequencerChainOrigin(
 	maxFrozenEpochs byte,
 	initialSeqData *seqdata.SequencerData,
 	grind bool,
-	vrfKey ed25519.PublicKey,
 ) (chainID base.ChainID, txid base.TransactionID) {
 	walletData := glb.GetWalletData()
+	// the VRF key of a new chain is the key that signs its origin (library upgrade 9): a chain made for
+	// another controller proves under the controller's key from its first first slot of a period
+	vrfKey := walletData.PrivateKey.Public().(ed25519.PublicKey)
 	clnt := glb.GetClient()
 	consts := glb.GetLedgerConstants()
 
@@ -238,7 +239,7 @@ func makeSequencerChainOrigin(
 		b, id, idx, cons, err := composeSequencerChainOriginTx(
 			walletData.PrivateKey, inps, target, onChainAmount,
 			*tagAlongSeqID, feeAmount, t,
-			epochSlots, maxFrozenEpochs, initialSeqData, vrfKey,
+			epochSlots, maxFrozenEpochs, initialSeqData,
 		)
 		glb.AssertNoError(err)
 		cid := base.MakeOriginChainID(base.MustNewOutputID(id, idx))
@@ -350,22 +351,6 @@ func nearestGrid(offset uint32, others []gridWeight, epochSlots uint32) uint32 {
 // sibling chain constraint is an origin, so SetSequencerData is intentionally NOT
 // called. No endorsements either — the origin reaches the tangle via its
 // tag-along output.
-// originVRFKey is the VRF key of a new chain (library upgrade 9): the --vrf_pubkey flag, or the
-// wallet's public key when the chain's controller is the wallet itself. The sequencer proves its VRF
-// with its controller key, so the two must be the same key.
-func originVRFKey(cmd *cobra.Command, target ledger.Lock) ed25519.PublicKey {
-	if s, _ := cmd.Flags().GetString("vrf_pubkey"); s != "" {
-		k, err := hex.DecodeString(s)
-		glb.AssertNoError(err)
-		glb.Assertf(len(k) == ed25519.PublicKeySize, "--vrf_pubkey must be a %d-byte hex public key", ed25519.PublicKeySize)
-		return k
-	}
-	walletKey := glb.GetWalletData().PrivateKey
-	glb.Assertf(ledger.SigLockFromED25519PrivateKey(walletKey).String() == target.String(),
-		"the controller is not the wallet's address: give its public key with --vrf_pubkey")
-	return walletKey.Public().(ed25519.PublicKey)
-}
-
 func composeSequencerChainOriginTx(
 	walletPrivateKey ed25519.PrivateKey,
 	walletOutputs []*ledger.OutputWithID,
@@ -377,7 +362,6 @@ func composeSequencerChainOriginTx(
 	epochSlots uint32,
 	maxFrozenEpochs byte,
 	initialSeqData *seqdata.SequencerData,
-	vrfKey ed25519.PublicKey,
 ) (txBytes []byte, txid base.TransactionID, chainOutIdx byte, consumed [][]byte, err error) {
 	lib := glb.GetTxLibrary()
 	walletHolderID := base.HolderIDFromED25519PrivateKey(walletPrivateKey)
@@ -429,7 +413,7 @@ func composeSequencerChainOriginTx(
 		seqDataBytes = initialSeqData.Bytes()
 	}
 	chainOriginBuilder.MustPushConstraint(engine.InlineDataBytecode(seqDataBytes))
-	chainOriginBuilder.MustPushConstraint(ledger.SeqExtensionBytecode(nil, vrfKey))
+	chainOriginBuilder.MustPushConstraint(ledger.SeqExtensionBytecode(nil, walletPrivateKey.Public().(ed25519.PublicKey)))
 	chainOutIdx = txb.ProduceOutput(chainOriginBuilder.Output().Bytes())
 
 	if tagAlongFee > 0 {

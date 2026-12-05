@@ -135,9 +135,9 @@ type (
 		PublicKey             []byte
 		StateReader           multistate.IndexedStateReader
 		DoNotInflateMainChain bool
-		// VRFPrivateKey, when set, is the key the branch proves its VRF with and whose public key the
-		// sequencer output carries as its VRF key (library upgrade 9); else the signing key proves
-		// and the chain's VRF key is kept.
+		// VRFPrivateKey, for tests only, proves a branch's VRF instead of the signing key. The VRF
+		// key the output carries is never taken from it (NextSeqVRFKey): the ledger sets it only to
+		// the signer's key.
 		VRFPrivateKey []byte
 	}
 )
@@ -150,7 +150,6 @@ func New(par Params) (*SeqTxBuilder, error) {
 		signatureType:         par.SignatureType,
 		privateKey:            par.PrivateKey,
 		publicKey:             par.PublicKey,
-		vrfPrivateKey:         par.VRFPrivateKey,
 		chainInput:            par.Predecessor,
 		stemInput:             par.Stem,
 		TxBuilder:             txbuildercore.New(0),
@@ -158,6 +157,7 @@ func New(par Params) (*SeqTxBuilder, error) {
 		ProducedOutputs:       make([]*ledger.Output, 0),
 		rdr:                   par.StateReader,
 		doNotInflateMainChain: par.DoNotInflateMainChain,
+		vrfPrivateKey:         par.VRFPrivateKey,
 	}
 	// Read this sequencer chain's immutable delegation params from the
 	// sequencer constraint at slot 4. The constraint is mandatory on
@@ -216,6 +216,8 @@ func New(par Params) (*SeqTxBuilder, error) {
 		// ECVRF (RFC 9381) proof over the branch's VRF message, as the library of
 		// the branch's slot defines it.
 		msg := ret.Library.BranchVRFMessage(prevStem.VRFProof, ret.TxData.Timestamp.Slot)
+		// proved with the signing key: the sequencer tries a branch only when the chain's VRF key is
+		// its own (eligibleForSlot)
 		vrfKey := ret.vrfPrivateKey
 		if vrfKey == nil {
 			vrfKey = ret.privateKey
@@ -337,6 +339,14 @@ func (txb *SeqTxBuilder) StemInput() *ledger.OutputWithID {
 // VRFProof is the VRF proof of the branch this txbuilder builds, nil on a non-branch.
 func (txb *SeqTxBuilder) VRFProof() []byte {
 	return txb.vrfProof
+}
+
+// ChangesVRFKey tells whether the sequencer output this builder makes moves the chain's VRF key to the
+// signer's: a branch doing so records lottery capital 0 (library upgrade 9).
+func (txb *SeqTxBuilder) ChangesVRFKey() bool {
+	upgradeSlot, _ := txb.Library.Upgrade9Activation()
+	vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, txb.TxData.Timestamp.Slot, upgradeSlot)
+	return ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot)
 }
 
 func (txb *SeqTxBuilder) ChainInput() *ledger.OutputWithChainID {
@@ -703,21 +713,19 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// output's own sequencer data, which the next branch reveals; from it, element 0 is empty, or
 		// the lottery capital on a branch. The capital fields of upgrade 9 follow, written before the
 		// upgrade too (unchecked), so the builder needs no switch for them. Element 3, the VRF key,
-		// is kept: the predecessor's, or the signer's after a predecessor from before upgrade 9. The
-		// sequencer proves its VRF with its controller key, so the two are one key by convention.
+		// moves to the signer's key wherever the ledger allows (NextSeqVRFKey), so after a controller
+		// change the chain proves under its new key from the next first slot of a period.
 		upgradeSlot, _ := txb.Library.Upgrade9Activation()
 		slot := txb.TxData.Timestamp.Slot
 		selfWeight := uint64(max(txb.chainOutAmounts[ledger.AmountIndexTokenBalance]+txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage], 0))
-		vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, upgradeSlot)
-		if txb.vrfPrivateKey != nil {
-			vrfKey = ed25519.PrivateKey(txb.vrfPrivateKey).Public().(ed25519.PublicKey)
-		}
-		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot), upgradeSlot)
+		vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, slot, upgradeSlot)
+		keyChange := txb.ChangesVRFKey()
+		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, keyChange, upgradeSlot)
 		var elem0 []byte
 		switch {
 		case !txb.Library.HasUpgrade9():
 			elem0 = ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, slot))
-		case txb.stemInput != nil && ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot):
+		case txb.stemInput != nil && keyChange:
 			elem0 = ledger.LotteryCapitalBytes(0)
 		case txb.stemInput != nil:
 			elem0 = ledger.LotteryCapitalBytes(ledger.NextLotteryCapital(txb.chainInput, slot, upgradeSlot))

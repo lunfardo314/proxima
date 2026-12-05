@@ -390,10 +390,18 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	// a VRF key change, allowed in a slot divisible by 60, restarts the running minima: M1 at what
-	// the chain holds (no inflation within the slot), M0 at 0. Another controller changes nothing.
+	// a VRF key change, allowed in a slot divisible by 60 and only to the signer's key, restarts the
+	// running minima: M1 at what the chain holds (no inflation within the slot), M0 at 0. Another
+	// controller changes nothing. A change is made from a predecessor carrying another key, as after
+	// a controller change.
 	const window = 60
 	otherVRF := q.other.Public().(ed25519.PublicKey)
+	predOtherVRF := func(ts base.LedgerTime) *ledger.OutputWithChainID {
+		q.vrf = q.other
+		defer func() { q.vrf = nil }()
+		return q.pred(ts, own)
+	}
+	const keyRule = "VRF key must be kept or set to the signers key in the first slot of a period"
 	alterOutput := func(lock ed25519.PrivateKey, vrfKey ed25519.PublicKey, fields ledger.SeqCapitalFields) func(txb *txbuilder_seq.SeqTxBuilder) {
 		return func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, idx := seqOutputOf(t, txb)
@@ -407,20 +415,24 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 	kept := ledger.SeqCapitalFields{M1: own, M0: own}
 	reset := ledger.SeqCapitalFields{M1: own}
 	t.Run("VRF key change: M1 restarted, M0 zero", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, reset))
+		_, err := q.build(base.T(window, 60), predOtherVRF(base.T(window, 50)), alterOutput(q.key, ownVRF, reset))
 		require.NoError(t, err)
 	})
 	t.Run("VRF key change: the fields carried over", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, kept))
+		_, err := q.build(base.T(window, 60), predOtherVRF(base.T(window, 50)), alterOutput(q.key, ownVRF, kept))
 		refused(err, "wrong capital fields")
 	})
 	t.Run("VRF key change: zeros", func(t *testing.T) {
-		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, ledger.SeqCapitalFields{}))
+		_, err := q.build(base.T(window, 60), predOtherVRF(base.T(window, 50)), alterOutput(q.key, ownVRF, ledger.SeqCapitalFields{}))
 		refused(err, "wrong capital fields")
 	})
 	t.Run("VRF key change outside the first slot of a period", func(t *testing.T) {
-		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.key, otherVRF, reset))
-		refused(err, "VRF key can change only in the first slot of a period")
+		_, err := q.build(base.T(window+10, 60), predOtherVRF(base.T(window+10, 50)), alterOutput(q.key, ownVRF, reset))
+		refused(err, keyRule)
+	})
+	t.Run("VRF key change to a key other than the signer's", func(t *testing.T) {
+		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.key, otherVRF, reset))
+		refused(err, keyRule)
 	})
 	t.Run("controller change in any slot: the fields kept", func(t *testing.T) {
 		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.other, ownVRF, kept))
@@ -430,25 +442,28 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 		_, err := q.build(base.T(window+10, 60), q.pred(base.T(window+10, 50), own), alterOutput(q.other, ownVRF, reset))
 		refused(err, "wrong capital fields")
 	})
-	t.Run("controller and VRF key change together in the first slot of a period", func(t *testing.T) {
+	t.Run("controller and VRF key change together: refused, the signer is the old controller", func(t *testing.T) {
 		_, err := q.build(base.T(window, 60), q.pred(base.T(window, 50), own), alterOutput(q.other, otherVRF, reset))
-		require.NoError(t, err)
+		refused(err, keyRule)
 	})
 	t.Run("after a predecessor from before the upgrade: the signer's key", func(t *testing.T) {
 		// the test ledger folds upgrade 9 at genesis, so the Go rule is checked with a later
 		// activation slot: whatever key the predecessor carries, unchecked, the signer's is kept
 		p := q.pred(base.T(window+10, 50), own, kept)
-		require.Equal(t, otherVRF, ledger.NextSeqVRFKey(p, otherVRF, window+20))
-		require.Equal(t, ownVRF, ledger.NextSeqVRFKey(p, otherVRF, 0))
+		require.Equal(t, otherVRF, ledger.NextSeqVRFKey(p, otherVRF, window+11, window+20))
+		require.Equal(t, ownVRF, ledger.NextSeqVRFKey(p, otherVRF, window+11, 0))
+		// in the first slot of a period the key moves to the signer's
+		require.Equal(t, otherVRF, ledger.NextSeqVRFKey(p, otherVRF, 2*window, 0))
 		require.False(t, ledger.IsSeqVRFKeyChange(p, otherVRF, window+20))
 	})
 }
 
 // The VRF key (element 3 of the extension tuple) is what a branch proves its VRF under, not the
-// signer's key, so a chain can change its controller and keep its draws: a branch signed by one key
-// and proved by the chain's VRF key is valid in any slot, and a proof by the signer under another
-// VRF key is refused. A branch that changes its VRF key, in the first slot of a period, records no
-// lottery capital: its new key's draw is known a slot ahead, so it must not weigh at once.
+// signer's key, so a chain can change its controller and keep its draws: a branch signed by a new
+// controller and proved by the chain's VRF key is valid in any slot, and a proof by the signer under
+// another VRF key is refused. In the first slot of a period the key moves to the signer's, and a
+// branch doing so records no lottery capital: its new key's draw is known a slot ahead, so it must
+// not weigh at once.
 func TestUpgrade9VRFKeyOnBranches(t *testing.T) {
 	s := newU9State(t)
 	for slot := uint32(1); slot < ledger.CapitalPeriodSlots; slot++ {
@@ -463,15 +478,20 @@ func TestUpgrade9VRFKeyOnBranches(t *testing.T) {
 		require.Error(t, err)
 		require.NoError(t, util.MustErrorWith(err, msg))
 	}
-
-	t.Run("a branch changing its VRF key records no lottery capital", func(t *testing.T) {
-		q := newSeq2(t, s, 21)
-		pred := q.pred(base.T(parent, 50), own) // carries the chain's key
+	// a predecessor carrying another VRF key than its controller's, as after a controller change
+	predOtherVRF := func(q *seq2, ts base.LedgerTime) *ledger.OutputWithChainID {
 		q.vrf = q.other
+		defer func() { q.vrf = nil }()
+		return q.pred(ts, own)
+	}
+
+	t.Run("a branch moving its VRF key to the signer's records no lottery capital", func(t *testing.T) {
+		q := newSeq2(t, s, 21)
+		pred := predOtherVRF(q, base.T(parent, 50))
 		tx, err := q.build(base.T(window, 0), pred)
 		require.NoError(t, err)
 		require.Zero(t, capitalOf(tx))
-		require.Equal(t, q.other.Public().(ed25519.PublicKey), ledger.SeqVRFKeyOf(tx.SequencerOutput().Output))
+		require.Equal(t, q.key.Public().(ed25519.PublicKey), ledger.SeqVRFKeyOf(tx.SequencerOutput().Output))
 
 		_, err = q.build(base.T(window, 0), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, _ := seqOutputOf(t, txb)
@@ -480,30 +500,19 @@ func TestUpgrade9VRFKeyOnBranches(t *testing.T) {
 		})
 		refused(err, "wrong lottery capital")
 	})
-	t.Run("the signer's proof under another VRF key", func(t *testing.T) {
-		// the extension of a valid VRF key change, proved by the other key, on a branch proved by
-		// the signer's key
-		q := newSeq2(t, s, 23)
-		pred := q.pred(base.T(parent, 50), own)
-		q.vrf = q.other
-		changed, err := q.build(base.T(window, 0), pred)
-		require.NoError(t, err)
-		ext := changed.SequencerOutput().Output.ConstraintsRawBytes()[ledger.SeqExtensionFixedIndex]
-		q.vrf = nil
-		_, err = q.build(base.T(window, 0), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
-			withExtension(t, txb, ext)
-		})
-		refused(err, "VRF proof check failed")
-	})
 
-	// another controller in an ordinary slot: the next branch is signed by it and proved by the
-	// chain's unchanged VRF key, and keeps its lottery capital
+	// the next branches are in an ordinary slot, where the chain's VRF key is kept
 	_, err := s.branch(window, nil, true)
 	require.NoError(t, err)
+	t.Run("the signer's proof under another VRF key", func(t *testing.T) {
+		q := newSeq2(t, s, 23)
+		_, err := q.build(base.T(window+1, 0), predOtherVRF(q, base.T(window, 50)))
+		refused(err, "VRF proof check failed")
+	})
 	t.Run("a branch signed by a new controller, proved by the chain's VRF key", func(t *testing.T) {
 		old := newSeq2(t, s, 25)
 		q := newSeq2(t, s, 27)
-		q.vrf = old.key // the controller is key 27, the chain's VRF key that of key 25
+		q.vrf = old.key // the controller is key 27, the chain's VRF key that of key 25, which proves
 		q.id = old.id
 		tx, err := q.build(base.T(window+1, 0), q.pred(base.T(window, 50), own))
 		require.NoError(t, err)

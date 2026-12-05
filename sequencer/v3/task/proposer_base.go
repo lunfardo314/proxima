@@ -110,7 +110,8 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 }
 
 // branchEligible tells whether the proposed branch passes the gate of library upgrade 9 with its
-// capital capped by the weight of the chain's output in the parent's state, the branch's baseline.
+// capital capped by the weight of the chain's output in the parent's state, the branch's baseline,
+// and 0 when the branch moves the chain's VRF key.
 func (t *taskData) branchEligible(prop *proposal) bool {
 	u, ok := ledger.BranchDrawFromProof(prop.SeqTxBuilder.VRFProof())
 	if !ok || prop.SeqTxBuilder.StemInput() == nil {
@@ -121,6 +122,9 @@ func (t *taskData) branchEligible(prop *proposal) bool {
 		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
 			capCap = ledger.SeqOutputWeight(&oc, t.targetTs.Slot)
 		}
+	}
+	if prop.SeqTxBuilder.ChangesVRFKey() {
+		capCap = 0
 	}
 	return ledger.BranchEligibleOn(u, prop.SeqTxBuilder.ChainInput(), prop.SeqTxBuilder.StemInput(), t.targetTs.Slot, capCap)
 }

@@ -34,19 +34,24 @@ func _sealedBidRevealed : 0x01
 
 // Replaced, the name kept from upgrade 7 (a new name would be a new symbol): w_t(P), the weight of
 // the chain predecessor read by this transaction, its balance plus its frozen coverage at the
-// transaction's epoch offset, 0 beyond its frozen span.
+// transaction's epoch offset, 0 beyond its frozen span and from the most epochs a freeze may span
+// on, as SeqOutputWeight reads it: cells past that are never checked on a sequencer output.
 func _branchSalt :
 add(
    predecessorTokenBalance,
-   frozenCoverageAt(
-      atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
-      if(lessThanUint(sub(
+   if(
+      lessThanUint(sub(
          delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
          delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), u64/255), byte(sub(
-         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
-         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
-      ), 7), 0xff)
+      ), constDelegationMaxFrozenEpochs),
+      frozenCoverageAt(
+         atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
+         byte(sub(
+            delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
+            delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
+         ), 7)
+      ),
+      u64/0
    )
 )
 
@@ -55,9 +60,9 @@ add(
 // elements on an output of the upgrade's slot or later. Before the upgrade they were written unchecked.
 func constBranchSaltTxConstraintIndex :
 and(
+   not(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}})),
    lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
-   lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension))),
-   not(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}}))
+   lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
 )
 
 // Replaced: a produced sequencer output carries the extension tuple with the capital fields of
@@ -89,17 +94,23 @@ and(
       !!!capital_fields_must_be_8_bytes_each
    ),
    require(equalUint(len(atTuple8(_selfSeqExtension, 3)), u64/32), !!!VRF_key_must_be_32_bytes),
+      // the VRF key is set only to the signer's public key, which proves the chain holds it: on an
+      // origin, after a predecessor from before the upgrade, and in the first slot of a period. A key
+      // set without that proof would let a chain name another sequencer's key and copy its branch
+      // proofs, since the VRF message does not name the chain.
    require(
-      if(
-         equal(selfChainPredInputIndex, 0x),
-         0x01,
-         if(
-            not(constBranchSaltTxConstraintIndex),
-            equal(atTuple8(_selfSeqExtension, 3), signaturePublicKey(txSignatureData)),
-            or(_isControllerChangeSlot, equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3)))
+      or(
+         and(
+            not(equal(selfChainPredInputIndex, 0x)),
+            constBranchSaltTxConstraintIndex,
+            equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3))
+         ),
+         and(
+            or(equal(selfChainPredInputIndex, 0x), not(constBranchSaltTxConstraintIndex), _isControllerChangeSlot),
+            equal(atTuple8(_selfSeqExtension, 3), signaturePublicKey(txSignatureData))
          )
       ),
-      !!!VRF_key_can_change_only_in_the_first_slot_of_a_period
+      !!!VRF_key_must_be_kept_or_set_to_the_signers_key_in_the_first_slot_of_a_period
    ),
    require(
       if(
@@ -325,5 +336,53 @@ or(
             !!!branch_not_eligible_in_this_slot
          )
       ){{end}}
+   )
+)
+
+// Replaced: as before, and the receipt paid to the master has exactly its four elements (amounts,
+// index values, sigLock, the input-index literal), the layout the master spends with its key alone.
+func returnToSender :
+or(
+   // -------- produce side: only valid alongside a sendWithDeadline lock --------
+   and(
+      selfIsProducedOutput,
+      require(not(isZero($0)),                 !!!returnToSender:_amount_must_be_positive),
+      require(lessOrEqualThan(len($0), u64/8), !!!returnToSender:_amount_must_be_at_most_8_bytes),
+      // selfHasLockType compares the prefix of this output's own lock
+      // (slot lockConstraintIndex) against the #sendWithDeadline call
+      // prefix — a real boolean, so the friendly label below actually
+      // fires on a mismatch (vs the 3-arg parseBytecode form, which raises).
+      require(
+         selfHasLockType(#sendWithDeadline),
+         !!!returnToSender:_lock_must_be_sendWithDeadline
+      )
+   ),
+   // -------- consume side --------
+   and(
+      selfIsConsumedOutput,
+      or(
+         // (a) master self-spend / reclaim → noop. masterID is the
+         // consumed output's index-value 0 (master-first §4.1).
+         equal(selfIndexValue(0), txHolderID(txSignatureData)),
+         // (b) anyone else (target accept, or third-party cleanup) → must
+         // produce the binding receipt to the master. K = receipt output
+         // index (1 byte of this constraint's unlock params).
+         and(
+            require(equal(receiptNumConstraints(byte(selfUnlockParameters,0)), u64/4),
+                    !!!returnToSender:_receipt_must_have_exactly_4_elements),
+            // 2-arg parseBytecode returns the receipt lock's call prefix;
+            // compare to #sigLock for a boolean (friendly label fires).
+            require(equal(parseBytecode(receiptSigLock(byte(selfUnlockParameters,0)), 0x), #sigLock),
+                    !!!returnToSender:_receipt_lock_must_be_sigLock),
+            require(equal(receiptHolderID(byte(selfUnlockParameters,0)), selfIndexValue(0)),
+                    !!!returnToSender:_receipt_must_pay_master),
+            require(receiptLiteralMatchesInputIdx(byte(selfUnlockParameters,0)),
+                    !!!returnToSender:_receipt_literal_must_equal_input_index),
+            require(
+               lessOrEqualThan(uint8Bytes($0), receiptBase(byte(selfUnlockParameters,0))),
+               !!!returnToSender:_receipt_underpaid
+            )
+         )
+      )
    )
 )
