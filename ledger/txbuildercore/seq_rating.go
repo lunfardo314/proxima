@@ -291,6 +291,19 @@ func WithinLotteryRange(candidates []SequencerCandidate, amount uint64) []Sequen
 	return ret
 }
 
+// FeeAtMost keeps the candidates whose minimum tag-along fee is at most maxFee.
+// The rating only ranks a high fee last and the draw leaves nobody out, so a
+// wallet paying a drawn target a fee filters by its own ceiling first.
+func FeeAtMost(candidates []SequencerCandidate, maxFee uint64) []SequencerCandidate {
+	ret := make([]SequencerCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		if c.MinimumFee <= maxFee {
+			ret = append(ret, c)
+		}
+	}
+	return ret
+}
+
 // FreezeEpochsFull reports whether the target sequencer can freeze nothing more
 // at slot under its per-epoch count cap: every epoch a freeze can run to, from
 // the slot's epoch on for the maximum number of frozen epochs, already holds

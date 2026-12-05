@@ -16,6 +16,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/multistate"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
+	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/keystore"
 	"github.com/lunfardo314/proxima/util/set"
 	"github.com/spf13/cobra"
@@ -308,6 +309,21 @@ func GetTagAlongFee() uint64 {
 	return viper.GetUint64("tag_along.fee")
 }
 
+// DefaultTagAlongMaxFee is the ceiling on the tag-along fee when the profile
+// sets no 'tag_along.max_fee': 1 PROX, ten times the sequencers' default
+// minimum fee and equal to the fixed fee of a mine transit.
+const DefaultTagAlongMaxFee = base.PROX
+
+// GetTagAlongMaxFee is the most this wallet pays as a tag-along fee, in motes.
+// A sequencer declares its own minimum fee, so a target asking more than this
+// is refused rather than paid.
+func GetTagAlongMaxFee() uint64 {
+	if !viper.IsSet("tag_along.max_fee") {
+		return DefaultTagAlongMaxFee
+	}
+	return viper.GetUint64("tag_along.max_fee")
+}
+
 var tagAlongSequencerID atomic.Pointer[base.ChainID]
 
 // TagAlongSequencerRandom is the tag_along.sequencer_id value that asks the
@@ -387,6 +403,10 @@ func randomActiveSequencerID() base.ChainID {
 	AssertNoError(err)
 	Assertf(len(active) > 0, "no sequencer has a settled milestone in the last %d slot(s): cannot pick a tag-along target at random",
 		txbuildercore.ActiveSequencerSlots)
+
+	active = txbuildercore.FeeAtMost(active, GetTagAlongMaxFee())
+	Assertf(len(active) > 0, "no active sequencer asks a tag-along fee within tag_along.max_fee %s: cannot pick a tag-along target at random",
+		util.Prox(GetTagAlongMaxFee()))
 
 	rated := txbuildercore.RateSequencers(active, txbuildercore.TagAlongCriteria)
 	drawn := txbuildercore.DrawSequencer(rated, rand.IntN)

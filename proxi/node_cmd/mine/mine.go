@@ -270,7 +270,11 @@ func runMineCmd(cmd *cobra.Command, _ []string) {
 	m.ledgerHash = hex.EncodeToString(h0[:])
 	glb.Assertf(minerVersionSupported(consts.MinerVersion), "%s", minerVersionMismatch(consts.MinerVersion))
 	requiredFee, err := retryCall("required tag-along fee", 0, func() (uint64, error) {
-		return glb.GetRequiredTagAlongFee(m.tagAlongSeqID)
+		fee, err := glb.GetRequiredTagAlongFee(m.tagAlongSeqID)
+		if errors.Is(err, glb.ErrTagAlongFeeAboveCeiling) {
+			return 0, terminalError{err}
+		}
+		return fee, err
 	})
 	glb.AssertNoError(err)
 	glb.Assertf(requiredFee <= m.fee,
@@ -1058,6 +1062,7 @@ func (m *miner) buildTransit(tip *mineTip, succSlot uint32, succB, succC uint64,
 	if p.fee != 0 {
 		fee = p.fee
 	}
+	glb.Assertf(fee < p.minted, "inclusion fee %s is not below the minted amount %s", util.Prox(fee), util.Prox(p.minted))
 	switch p.option {
 	case txbuildercore.MinePayoutOpening:
 		holder := m.holderID

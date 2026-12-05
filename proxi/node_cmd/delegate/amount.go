@@ -207,7 +207,8 @@ func chooseRandomSequencerForDelegation(requiredCut uint16, amount uint64) (base
 	if err != nil {
 		return base.ChainID{}, err
 	}
-	eligible := txbuildercore.DelegationCandidates(active, requiredCut, amount)
+	// a stop request pays the target's tag-along fee: targets asking more than the ceiling are left out
+	eligible := txbuildercore.DelegationCandidates(txbuildercore.FeeAtMost(active, glb.GetTagAlongMaxFee()), requiredCut, amount)
 	if len(eligible) == 0 {
 		return base.ChainID{}, fmt.Errorf("none of the %d sequencers active in the last %d slots leaves delegators at least %d promille and has room for %s under its max_frozen bound",
 			len(active), txbuildercore.ActiveSequencerSlots, max(requiredCut, 1), util.Prox(amount))
