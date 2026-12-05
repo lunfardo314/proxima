@@ -89,6 +89,13 @@ type (
 		inGate       *ingate.Gate[base.TransactionID]
 		sendersMutex sync.Mutex
 		txSenders    map[base.HolderID]*seenTimestamps
+		// the pace records of sequencer transactions whose signer controls the chain, by chain: a
+		// sequencer is its chain, and its controller key may change at any transition (library upgrade 9)
+		seqSenders map[base.ChainID]*seenTimestamps
+		// seqAdmitted holds the sequencer transactions admitted as their signer's own chain, with that
+		// chain: their outputs may serve as the next milestone's predecessor before the vertex is
+		// validated, as a new controller's back-to-back milestones need
+		seqAdmitted map[base.TransactionID]base.ChainID
 		// sender pace config
 		checkSeq    bool
 		checkNonSeq bool
@@ -193,6 +200,8 @@ func New(env environment) *TxInputQueue {
 		environment:   env,
 		inGate:        ingate.New[base.TransactionID](inGateBlackListTTLSlots*ledger.L(0).SlotDuration(), cleanIfExceeds, inGateMaxSize),
 		txSenders:     make(map[base.HolderID]*seenTimestamps),
+		seqSenders:    make(map[base.ChainID]*seenTimestamps),
+		seqAdmitted:   make(map[base.TransactionID]base.ChainID),
 		mineSolutions: make(map[string]uint32),
 		mineOutputs:   make(map[base.OutputID][]byte),
 		mineBest:      make(map[base.OutputID][]byte),
@@ -219,6 +228,8 @@ func New(env environment) *TxInputQueue {
 	ret.RepeatInBackground(Name+"_senderRebuildMap", senderRebuildMapPeriod, func() bool {
 		ret.sendersMutex.Lock()
 		ret.txSenders = maps.Clone(ret.txSenders)
+		ret.seqSenders = maps.Clone(ret.seqSenders)
+		ret.seqAdmitted = maps.Clone(ret.seqAdmitted)
 		ret.sendersMutex.Unlock()
 		return true
 	})
@@ -538,7 +549,12 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 			q.LogTx(time.Now(), "invalid mining tx -> IGNORED", txid)
 			q.WarnTopicf("rate_control", 1, "tx %s: invalid mining tx -> IGNORED", txid.StringShort())
 			return
-		case tx.MineWorkIsTxID() && !q.improvesBestMineTransit(tx.MustInputAt(0), tx.MineSolutionKey(), tx.Slot()):
+		case tx.MineWorkIsTxID() && tx.Slot() > ledger.TimeNow().Slot+1:
+			// nothing settles it before its slot; it is pulled if a milestone includes it then
+			q.IncCounter("mine_too_far_ahead")
+			q.LogTx(time.Now(), "mining tx more than one slot ahead -> IGNORED", txid)
+			return
+		case tx.MineWorkIsTxID() && !q.improvesBestMineTransit(tx.MustInputAt(0), tx.MineSolutionKey(), tx.Slot(), ledger.TimeNow().Slot):
 			// Once K is far below the hashrate, honest miners alone find thousands of
 			// valid solutions per slot; only one that beats the best already seen can
 			// matter, a few per slot.
@@ -551,7 +567,9 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 	// record the branch slot for forward-sync anchoring. Only genuine peer branches
 	// count: not API submissions (fromPeer == "") and not our own gossiped txs
 	// (fromPeer == self), so a lone sequencer never self-triggers forward-sync.
-	if tx.IsBranchTransaction() && fromPeer != "" && fromPeer != q.SelfPeerID() {
+	// Nor a branch past this node's clock, whose inputs are not checked yet: the mark is
+	// what peers have, and a genuine branch is recorded once the clock reaches its slot.
+	if tx.IsBranchTransaction() && fromPeer != "" && fromPeer != q.SelfPeerID() && tx.Timestamp().Slot <= ledger.TimeNow().Slot {
 		q.RecordBranchSlotFromPeers(tx.Timestamp().Slot)
 	}
 
@@ -814,12 +832,18 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 		return false
 	}
 
+	seqID, ownChain := signersChain(tx, holderID, q.knownOutput)
 	q.sendersMutex.Lock()
-	seen := q.txSenders[holderID]
+	var seen *seenTimestamps
+	if ownChain {
+		seen = q.seqSenders[seqID]
+	} else {
+		seen = q.txSenders[holderID]
+	}
 	q.sendersMutex.Unlock()
 
 	if seen == nil {
-		if !q.isHolderKnownInLRB(holderID, tx.Inputs()) && !q.isSequencerKnownInLRB(tx) {
+		if !ownChain && !q.isHolderKnownInLRB(holderID, tx.Inputs()) {
 			// An unknown sender is ambiguous: it may be spam, or this node may be lagging
 			// and not yet have seen the sender funded. Two exemptions resolve it.
 			// Mining transactions taking the opening payout option: a fresh miner's
@@ -861,10 +885,21 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 	}
 
 	q.sendersMutex.Lock()
-	q.txSenders[holderID] = seen
+	if ownChain {
+		q.seqSenders[seqID] = seen
+		if pass {
+			q.seqAdmitted[tx.ID()] = seqID
+		}
+	} else {
+		q.txSenders[holderID] = seen
+	}
 	q.sendersMutex.Unlock()
 	if !pass {
-		txLogMsg := fmt.Sprintf("timestamp is too close to another tx from the same sender %s -> IGNORED", holderID.String())
+		sender := holderID.String()
+		if ownChain {
+			sender = "sequencer " + seqID.StringShort()
+		}
+		txLogMsg := fmt.Sprintf("timestamp is too close to another tx from the same sender %s -> IGNORED", sender)
 		q.LogTx(time.Now(), txLogMsg, tx.ID())
 		q.WarnTopicf("rate_control", 1, "tx %s: %s", tx.IDShortString(), txLogMsg)
 		return false
@@ -885,18 +920,80 @@ func (q *TxInputQueue) isHolderKnownInLRB(acc base.HolderID, inputs []base.Outpu
 	return
 }
 
-// isSequencerKnownInLRB tells whether tx is a sequencer transaction of a chain with an output in the
-// LRB state. A sequencer's identity is its chain, not its key: the controller may change at any
-// transition (library upgrade 9), and the first milestone signed by the new controller must not wait
-// for an output locked to it to reach the LRB, since only that milestone can bring one there.
-func (q *TxInputQueue) isSequencerKnownInLRB(tx *transaction.Transaction) bool {
+// signersChain returns the chain of a sequencer transaction when its signer controls it: the chain
+// predecessor the transaction consumes, found by output, is locked to the signer. Such a sender is
+// known, and paced by its chain: a sequencer is its chain, and the controller may change at any
+// transition (library upgrade 9), so the first milestones of a new controller extend milestones the
+// LRB does not hold yet. The chain ID a transaction carries is only a claim until then: taken on its
+// word, it would let any key pass as a known sequencer and fill another sequencer's pace record.
+func signersChain(tx *transaction.Transaction, holderID base.HolderID, output func(oid base.OutputID, chainID base.ChainID) *ledger.Output) (base.ChainID, bool) {
 	sd := tx.SequencerTransactionData()
-	lrb := q.GetLatestReliableBranch()
-	if sd == nil || lrb == nil {
-		return false
+	if sd == nil {
+		return base.ChainID{}, false
 	}
-	_, err := q.Branches().GetStateReaderForTheBranch(lrb.TxID()).GetUTXOForChainID(sd.SequencerID)
-	return err == nil
+	cc := tx.SequencerOutput().Output.ChainConstraint()
+	if cc == nil || cc.IsOrigin() {
+		return base.ChainID{}, false
+	}
+	predID, err := tx.InputAt(cc.PredecessorInputIndex)
+	if err != nil {
+		return base.ChainID{}, false
+	}
+	pred := output(predID, sd.SequencerID)
+	if pred == nil {
+		return base.ChainID{}, false
+	}
+	// the predecessor must be an output of the chain the transaction claims, under the signer's sigLock:
+	// partial validation checks neither, so both the chain ID and the predecessor are only claims
+	pcc := pred.ChainConstraint()
+	if pcc == nil {
+		return base.ChainID{}, false
+	}
+	predChainID := pcc.ChainID
+	if pcc.IsOrigin() {
+		predChainID = base.MakeOriginChainID(predID)
+	}
+	if predChainID != sd.SequencerID || pred.Lock().Name() != ledger.SigLockName {
+		return base.ChainID{}, false
+	}
+	if !bytes.Equal(pred.Lock().IndexValues()[0], ledger.SigLock(holderID).ControllerID()) {
+		return base.ChainID{}, false
+	}
+	return sd.SequencerID, true
+}
+
+// knownOutput finds an output of chainID's predecessor that can be trusted before full validation: in
+// the memDAG on a vertex validated GOOD or on a transaction this queue admitted as chainID's own,
+// else in the LRB state; nil when in none. A vertex enters the memDAG before it is validated and a
+// BAD one lingers, so an output read from any vertex would be whatever its sender wrote.
+func (q *TxInputQueue) knownOutput(oid base.OutputID, chainID base.ChainID) *ledger.Output {
+	if vid := q.GetVertex(oid.TransactionID()); vid != nil {
+		q.sendersMutex.Lock()
+		admitted, found := q.seqAdmitted[oid.TransactionID()]
+		q.sendersMutex.Unlock()
+		if vid.GetTxStatus() == vertex.Good || found && admitted == chainID {
+			if o, err := vid.OutputAt(oid.Index()); err == nil && o != nil {
+				return o
+			}
+		}
+	}
+	lrb := q.GetLatestReliableBranch()
+	if lrb == nil {
+		return nil
+	}
+	rdr := q.Branches().GetStateReaderForTheBranch(lrb.TxID())
+	if rdr == nil {
+		return nil
+	}
+	odata, found := rdr.GetUTXO(oid)
+	if !found {
+		return nil
+	}
+	o, err := ledger.OutputFromBytes(odata)
+	if err != nil {
+		return nil
+	}
+	return o
 }
 
 func (q *TxInputQueue) cleanupSenders() {
@@ -910,9 +1007,14 @@ func (q *TxInputQueue) cleanupSenders() {
 	q.sendersMutex.Lock()
 	defer q.sendersMutex.Unlock()
 
-	maps.DeleteFunc(q.txSenders, func(_ base.HolderID, timestamps *seenTimestamps) bool {
+	stale := func(timestamps *seenTimestamps) bool {
 		return timestamps.sequencer.lastestTicksSinceGenesis() < nowTicks-senderCleanupHorizonTicks &&
 			timestamps.nonSequencer.lastestTicksSinceGenesis() < nowTicks-senderCleanupHorizonTicks
+	}
+	maps.DeleteFunc(q.txSenders, func(_ base.HolderID, timestamps *seenTimestamps) bool { return stale(timestamps) })
+	maps.DeleteFunc(q.seqSenders, func(_ base.ChainID, timestamps *seenTimestamps) bool { return stale(timestamps) })
+	maps.DeleteFunc(q.seqAdmitted, func(txid base.TransactionID, _ base.ChainID) bool {
+		return int64(txid.Timestamp().TicksSinceGenesis()) < int64(nowTicks)-senderCleanupHorizonTicks
 	})
 }
 
@@ -1050,18 +1152,18 @@ func (q *TxInputQueue) provenMineOutput(oid base.OutputID) ([]byte, bool) {
 }
 
 // improvesBestMineTransit reports whether a validated transit spending pred, with its
-// MineSolutionKey key and slot, goes further, and if so records it. Each successor slot
-// is a contest of its own: within the slot of the best one seen for pred only a strictly
-// better transit passes, a later slot starts a new contest, an earlier one is stale. A
-// best transit that is never settled thus holds the gate for its own slot only, not until
-// the predecessor is forgotten.
-func (q *TxInputQueue) improvesBestMineTransit(pred base.OutputID, key []byte, slot uint32) bool {
+// MineSolutionKey key and slot, goes further, and if so records it. A transit passes when it
+// ranks before the best one seen for pred in the canonical order of kb/mine_conflict_rule.md
+// (the key starts with the slot, so an older slot always wins). A later slot starts a new
+// contest only once the best one's slot has passed unsettled at nowSlot.
+func (q *TxInputQueue) improvesBestMineTransit(pred base.OutputID, key []byte, slot, nowSlot uint32) bool {
 	q.mineBestMutex.Lock()
 	defer q.mineBestMutex.Unlock()
 
 	if best, ok := q.mineBest[pred]; ok {
 		bestSlot := binary.BigEndian.Uint32(best[:4]) // MineSolutionKey starts with the slot
-		if slot < bestSlot || (slot == bestSlot && bytes.Compare(key, best) >= 0) {
+		newContest := slot > bestSlot && bestSlot < nowSlot
+		if !newContest && bytes.Compare(key, best) >= 0 {
 			return false
 		}
 	}

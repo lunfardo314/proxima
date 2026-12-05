@@ -91,6 +91,7 @@ func newForgedCopyTestQueue(env *forgedCopyTestEnvironment) *TxInputQueue {
 		environment: env,
 		inGate:      ingate.New[base.TransactionID](time.Minute, cleanIfExceeds, inGateMaxSize),
 		txSenders:   make(map[base.HolderID]*seenTimestamps),
+		seqSenders:  make(map[base.ChainID]*seenTimestamps),
 		checkNonSeq: true,
 	}
 	q.filterHitCounter = prometheus.NewCounter(prometheus.CounterOpts{Name: "filter_hit"})
