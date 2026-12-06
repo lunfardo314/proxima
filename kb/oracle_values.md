@@ -154,9 +154,9 @@ The check is made where and when the `NumSeq` check is made, on the same set of 
 
 The computation is one pass over `S(B)`, already enumerated for the counts, parsing one extension element per sequencer transaction; the sort is over at most the number of accepted keys times the number of sequencers in the delta.
 
-### 5.1 Proposed addition to `kb/dag_semantics.md`
+### 5.1 Addition to `kb/dag_semantics.md`
 
-Not applied: the document is a hard constraint, evolved only with the user's approval. Proposed text, after the shared part in §1.7:
+Approved by the user and applied 2026-12-06, after the shared part in §1.7:
 
 > **Oracle values of a branch** (from the activation slot of the node release that introduces them, `kb/oracle_values.md`): the map key → (sequencer ID → value) derived from the declarations in the sequencer outputs of the non-branch sequencer transactions of `B`'s delta, each sequencer's declaration being the declared set of its latest transaction in the delta that declares anything. It is a function of `B`'s delta and of the list of accepted keys only (D1, D9). A branch commits to it on its stem and is invalid if the commitment differs. It enters no other value: not coverage, the score, eligibility, health or the latest reliable branch.
 
@@ -166,13 +166,13 @@ Not applied: the document is a hard constraint, evolved only with the user's app
 
 ```json
 "oracle": {
-  "vote1":   {"value": "yes"},
+  "vote1":   "0x01",
   "BTC/USD": {"source": "https://example.org/btcusd", "max_age": 6}
 }
 ```
 
-- **Static (`value`)**, for votes and other values that change only when the controller changes them: copied as is into every declaration. A UTF-8 string, or `0x` followed by hex for raw bytes.
-- **From a source (`source`)**, for prices and other feeds: the sequencer fetches the URL in the background, every slot, and declares the response body, trimmed, read as UTF-8 text or `0x` hex as above. A value whose last successful fetch is more than `max_age` slots old (default 6) is not declared, so a dead source makes the key disappear instead of repeating a stale value.
+- **Static: a string**, for votes and other values that change only when the controller changes them: copied as is into every declaration. A UTF-8 string, or `0x` followed by hex for raw bytes. `vote1` takes one byte (section 2.1), so `"0x01"` or `"y"`, not `"yes"`.
+- **From a source: an object** with `source`, for prices and other feeds: the sequencer fetches the URL in the background, every slot, and declares the response body, trimmed, read as UTF-8 text or `0x` hex as above. For a price key it reads a decimal number, such as `97000.5`, and declares it in the key's encoding, an 8-byte float64. A value whose last successful fetch is more than `max_age` slots old (default 6) is not declared, so a dead source makes the key disappear instead of repeating a stale value.
 
 Keys not in the list, empty values and values longer than the key's maximum are left out by the sequencer, as the canonical rule would drop them anyway.
 
