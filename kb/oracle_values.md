@@ -1,6 +1,6 @@
 # Oracle values
 
-> **SPEC, not built. Draft of 2026-12-06 on `feat/oracle-values`.** A node release with an activation slot: no library upgrade, no EasyFL symbol, no change of any output's layout. Sequencers declare key/value pairs in their sequencer outputs; for every branch, each node derives from the branch's delta a deterministic table key → (sequencer ID → value), the **oracle values** of the branch; the branch commits to its hash on its stem, and a node refuses a branch whose commitment does not match, as it refuses a wrong `NumSeq`. Nodes keep the serialized table beside the branch in the txstore, and push it to the dagstore. Open questions in section 11 (key length and declaration rule decided 2026-12-06). Read before touching the sequencer output's extension tuple, the stem's `DAGDeltaData` tuple, `enforceStemValues` or the txstore key space.
+> **SPEC, not built. Draft of 2026-12-06 on `feat/oracle-values`.** A node release with an activation slot: no library upgrade, no EasyFL symbol, no change of any output's layout. Sequencers declare key/value pairs in their sequencer outputs; for every branch, each node derives from the branch's delta a deterministic table key → (sequencer ID → value), the **oracle values** of the branch; the branch commits to its hash on its stem, and a node refuses a branch whose commitment does not match, as it refuses a wrong `NumSeq`. Nodes keep the serialized table beside the branch in the txstore, and push it to the dagstore. This is basic infrastructure: its first and, for now, only use is sequencer voting; price feeds and other oracles come when needed. Ships in the release after v1.9.0, activation tentatively slot 489900 (Tuesday 2026-12-15 08:01:55 UTC). Open questions in section 11. Read before touching the sequencer output's extension tuple, the stem's `DAGDeltaData` tuple, `enforceStemValues` or the txstore key space.
 
 ## Summary
 
@@ -35,7 +35,7 @@
 | oracle values | Per branch: key → (sequencer ID → value) (section 3.2). |
 | commitment | blake2b-256 of the serialized oracle values, or empty (section 4). |
 
-The stem carries a tuple of the branch's derived aggregates (`ledger/lock_stem.go`: frozen coverage, transaction counts, baseline root), today named `DAGDeltaData` in the code. It is not the same thing as the oracle values; this spec adds the commitment to it as one more element, and renames it `DAGDeltaData` so the two names no longer collide (section 10). The spec uses the new name throughout.
+The stem carries a tuple of the branch's derived aggregates (`ledger/lock_stem.go`: frozen coverage, transaction counts, baseline root), today named `OracleData` in the code. It is not the same thing as the oracle values; this spec adds the commitment to it as one more element, and renames it `DAGDeltaData` so the two names no longer collide (section 10). The spec uses the new name throughout.
 
 ## 1. Where the declaration lives
 
@@ -67,18 +67,16 @@ type OracleKey struct {
 
 `MaxValueLen` bounds each key to the size its values need, so a key meant for one byte cannot carry 255.
 
-**The initial list:**
+**The initial list** holds two voting keys:
 
 | Key | `MaxValueLen` | Value |
 |---|---|---|
-| `vote1` | 1 | a vote, its meaning set by whoever puts the question |
+| `vote1` | 1 | a vote as a one-character string, for example `y` or `n`; its meaning is set by whoever puts the question |
 | `vote2` | 1 | the same, for a second question |
-| `BTC/USD` | 8 | the price of 1 BTC in USD, an IEEE 754 double (float64), big-endian |
-| `PROX/USD` | 8 | the price of 1 PROX in USD, an IEEE 754 double (float64), big-endian |
 
-Price keys follow the usual BASE/QUOTE form: `BTC/USD` is the price of one BTC in USD. Prices are 8-byte doubles rather than 4-byte floats: a float's 24-bit mantissa keeps about 7 significant digits, which may be too coarse for a price, and the 4 bytes saved per price come to 0.8 KB per branch at 100 sequencers declaring both prices. The ledger does not check that a value is a valid number; values are bytes to it.
+Keys for prices and other feeds are added when they are needed. A price key would follow the usual BASE/QUOTE form (`BTC/USD`, the price of one BTC in USD), with a value of 8 bytes, a float64, so that a 4-byte float's 7 significant digits do not limit it; these are examples, not part of the list. The ledger never checks what a value means; values are bytes to it.
 
-Every node must hold the same list: a pair with a key one node accepts and another does not gives the two different commitments for the same branch. Changing the list is therefore a consensus change and ships like one, in a release every node runs before any sequencer declares under a new key (section 11, item 2).
+Every node must hold the same list: a pair with a key one node accepts and another does not gives the two different commitments for the same branch. Changing the list is therefore a consensus change and ships like one, in a release every node runs before any sequencer declares under a new key (section 11, item 1).
 
 `MaxOracleKeyLen` is 8 bytes. Keys are readable strings, so the list needs no separate name; printable ASCII also guarantees the key holds no 0x00 byte. The description is informational: the node does not check values against it.
 
@@ -86,7 +84,7 @@ Every node must hold the same list: a pair with a key one node accepts and anoth
 
 Given the bytes of element 4, every node computes the declared set as follows:
 
-1. Parse element 4 as a tuple; if it does not parse, the set is empty.
+1. Parse element 4 as a tuple of at most 256 elements (`tuples.TupleFromBytes(b, 256)`, which also refuses trailing bytes); if it does not parse, the set is empty. The limit is part of the rule: under another limit a long declaration would parse on one node and not on another.
 2. Split each element at its first 0x00 byte into key and value; an element with no 0x00 byte is dropped.
 3. Drop every pair whose key is not in the list (section 2.1), whose value is empty, or whose value is longer than the key's `MaxValueLen`. An empty key is never valid, so a pair with an empty key or value is a no-op, as specified.
 4. Sort the remaining elements in ascending byte order of `key || 0x00 || value`.
@@ -119,7 +117,7 @@ The oracle values of `B` are the map key → (sequencer ID → value) built from
 
 **Colliding prefixes.** The table names sequencers by the first 8 bytes of their chain IDs (section 4). If several sequencers with a declaration share those 8 bytes, the rule for repeated keys applies to them: only the one with the greatest full chain ID is kept, and the others are left out, as if they had declared nothing. Every prefix in a table then names one sequencer.
 
-The result depends only on the transactions of `B`'s delta and on the list of accepted keys: it is deterministic in the sense of D1 of `kb/dag_semantics.md`, and it reads nothing but the past cone, as D9 requires.
+The oracle values are defined only when every transaction of `S(B)` is available with its bytes (section 5). The result depends only on the transactions of `B`'s delta and on the list of accepted keys: it is deterministic in the sense of D1 of `kb/dag_semantics.md`, and it reads nothing but the past cone, as D9 requires.
 
 ## 4. Serialization and commitment
 
@@ -136,23 +134,23 @@ E_ij         = index_ij (2 bytes) || value_ij (1..MaxValueLen)   indexes ascendi
 - **An entry** `E_ij` names its sequencer by its position in `D`, a 2-byte big-endian index from 0, followed by the value. The index has a fixed width, so the entry splits without a separator. `D` is in the order of the full IDs, so entries ordered by index are ordered by sequencer ID, as section 3.2 requires.
 - **Limits.** A tuple holds at most 16,383 elements, so `D` holds at most 16,383 IDs, within the 2-byte index; a delta with more declaring sequencers is not reachable within the attachment budget, and a branch whose oracle values cannot be serialized is invalid.
 
-Why a dictionary of prefixes: a sequencer is written once per table, in 8 bytes, and each of its entries costs 2 bytes for the reference, so the IDs no longer dominate a table of short values. With the initial list (section 2.1) and every sequencer declaring all four keys, the table is about 3.9 KB per branch at 100 sequencers (the dictionary 0.9 KB of it), about 33 MB per day at one branch per slot of about 10 s, against 11.8 KB with the full ID in every entry.
+Why a dictionary of prefixes: a sequencer is written once per table, in 8 bytes, and each of its entries costs 2 bytes for the reference, so the IDs no longer dominate a table of short values. With four keys, two 1-byte votes and two 8-byte prices, and every sequencer declaring all four, the table is about 3.9 KB per branch at 100 sequencers (the dictionary 0.9 KB of it), about 33 MB per day at one branch per slot of about 10 s, against 11.8 KB with the full ID in every entry.
 
 **Prefix to chain.** The table names sequencers by prefix, not by full ID. A reader maps a prefix to its chain ID through the branch's delta, or keeps a cache of prefix → chain ID, as any front end can: the set of sequencers changes slowly, so the cache is small and almost always hits. Two declaring chains sharing a prefix in one table by chance has probability about N²/2⁶⁵ per branch, negligible. When it happens, all but one of them drop out of that table (section 3.2): their values disappear for that branch, as if not declared, and the table stays deterministic and unambiguous. Doing it on purpose, to suppress another sequencer's values, means making a chain that shares its 8-byte prefix and has a greater full ID: about 2⁶⁵ hashes.
 
 The other forms considered: the full ID in every entry (largest), a dictionary of full IDs (repeats about 2.4 KB of IDs per branch, almost all the same from one branch to the next), and an adaptive prefix from 4 bytes (smaller still, but its length varies from table to table).
 
-The **commitment** is `blake2b-256(oracleValues)`, 32 bytes, or empty when the oracle values are empty. Empty oracle values have no serialization and are not stored.
+The **commitment** is `blake2b-256(oracleValues)`, 32 bytes, or empty when the oracle values are empty. Empty oracle values have no serialization and are not stored. On the stem, "no oracle values" has two forms, both valid: element 5 present and empty, or no element 5 at all (the tuple ends with the baseline root, element 4, as before this release). From `S_OV` the builder writes element 5, empty when there are no oracle values; before `S_OV` it writes no element 5.
 
 **On the branch.** The commitment is element 5 of the stem's `DAGDeltaData` tuple (output index 3 of the stem, `ConstraintIndexChain`). That tuple is the branch's set of derived values that nodes already recompute and check in `enforceStemValues`; it is read element by element, with absent elements read as empty, precisely so that values can be appended without changing any EasyFL arity, and an empty element costs nothing. A `TxConstraints` entry was the alternative: it must evaluate to non-empty, so the empty commitment would become an absent entry, and index 0 still holds the stale bid-salt slot. The dagstore already reads `DAGDeltaData` into its branch row (schema 5).
 
 ## 5. Validation
 
-From the activation slot `S_OV` (section 9), for a branch `B` of slot `S_OV` or later, `enforceStemValues` computes `B`'s oracle values and their commitment and compares it with element 5 of the stem's `DAGDeltaData`: the declared element must be exactly the computed commitment, 32 bytes or empty. A mismatch rejects the branch (`errStemValueMismatch`) and is logged in the computed-versus-declared block with the others. An absent element 5 reads as empty, so a branch from a builder without this release passes only when there is nothing to commit to. Before `S_OV` element 5 is not read.
+From the activation slot `S_OV` (section 9; in the code a release constant `OracleValuesActivationSlot`), for a branch `B` of slot `S_OV` or later, `enforceStemValues` computes `B`'s oracle values and their commitment and compares it with element 5 of the stem's `DAGDeltaData`: the declared element must be exactly the computed commitment, 32 bytes or empty. A mismatch rejects the branch (`errStemValueMismatch`) and is logged in the computed-versus-declared block with the others. An absent element 5 reads as empty, so a branch from a builder without this release passes only when there is nothing to commit to. Before `S_OV` element 5 is not read.
 
-The check is made where and when the `NumSeq` check is made, on the same set of transactions: it adds no case to the snapshot boundary or floor substitution (`kb/dag_semantics.md` §2.4). If the body of a transaction of `S(B)` is missing, the attacher cannot compute the value and gives no verdict, as for the shared part (`sharedPart` returning `ok = false`), rather than marking the branch bad.
+The check is made where and when the `NumSeq` check is made, on the same set of transactions: it adds no case to the snapshot boundary or floor substitution (`kb/dag_semantics.md` §2.4). **Defined only on a complete delta.** A declaration exists only in a transaction's bytes, so the oracle values of `B` are defined only when every transaction of `S(B)` is available with its bytes. When one is not, they are not defined, and the node gives no verdict on the commitment: it neither accepts nor rejects the branch on it. In attachment this is the brief case of a vertex left without its body by a concurrent reattachment (the case `sharedPart` meets, returning `ok = false`); the attacher returns the existing transient error (`ErrAttacherTransientStaleState`) and attaches the branch again later, when the delta is complete.
 
-The computation is one pass over `S(B)`, already enumerated for the counts, parsing one extension element per sequencer transaction; the sort is over at most the number of accepted keys times the number of sequencers in the delta.
+The computation is part of the one pass over `B`'s delta that already yields the counts (section 10), parsing one extension element per sequencer transaction; the sort is over at most the number of accepted keys times the number of sequencers in the delta.
 
 ### 5.1 Addition to `kb/dag_semantics.md`
 
@@ -162,22 +160,25 @@ Approved by the user and applied 2026-12-06, after the shared part in §1.7:
 
 ## 6. The sequencer
 
-**Where values come from** is sequencer policy, not consensus: the protocol only reads what ends up in element 4, and how a sequencer produces it is up to the sequencer. The reference sequencer takes its configuration from two places. Normally it is in the **sequencer data**, the JSON of element 5 of the sequencer output (`seqdata.SequencerData`). It may also come from the node's config file, under `sequencer.oracle` in the same format, for a key the sequencer data does not configure. The controller sets the sequencer data like any other sequencer parameter, by a set-params request (`proxi node sequencer set-params`, section 10, or `--json` for the whole data). Configuration in the sequencer data is read from the sequencer's own chain output, so it travels with the chain, whatever node runs it. Configuration in the config file stays on the node, and is the place for a source that needs a secret. A new key `oracle` holds one entry per oracle key, of one of two kinds:
+**Where values come from** is sequencer policy, not consensus: the protocol only reads what ends up in element 4, and how a sequencer produces it is up to the sequencer.
+
+**This version: static values from the sequencer data.** The reference sequencer reads its oracle configuration from the **sequencer data**, the JSON of element 5 of its own sequencer output (`seqdata.SequencerData`), so the configuration travels with the chain, whatever node runs it. The controller sets it by a set-params request (`proxi node sequencer set-params`, section 10). A new key `oracle` holds one entry per oracle key:
 
 ```json
 "oracle": {
-  "vote1":   "0x01",
-  "vote2":   {"value": "y", "until_slot": 460000},
-  "BTC/USD": {"source": "https://example.org/btcusd", "max_age": 6}
+  "vote1": "y",
+  "vote2": {"value": "n", "until_slot": 460000}
 }
 ```
 
-- **Static: a string**, for votes and other values that change only when the controller changes them: copied as is into every declaration. A UTF-8 string, or `0x` followed by hex for raw bytes. `vote1` takes one byte (section 2.1), so `"0x01"` or `"y"`, not `"yes"`. A static value declared only up to a slot is an object with `value` and `until_slot`: it is declared in milestones of slots up to `until_slot` inclusive, and after that the entry is a no-op until the controller removes or replaces it. Without `until_slot` it is declared for as long as the entry stays.
-- **From a source: an object** with `source`, for prices and other feeds: the sequencer fetches the URL in the background, every slot, and declares the response body, trimmed, read as UTF-8 text or `0x` hex as above. For a price key it reads a decimal number, such as `97000.5`, and declares it in the key's encoding, an 8-byte float64. A value whose last successful fetch is more than `max_age` slots old (default 6) is not declared, so a dead source makes the key disappear instead of repeating a stale value.
+- **A string** is a static value, declared as long as the entry stays. A UTF-8 string, or `0x` followed by hex for raw bytes.
+- **An object with `value` and `until_slot`** is declared in milestones of slots up to `until_slot` inclusive; after that the entry is a no-op until the controller removes or replaces it.
 
-Keys not in the list, empty values and values longer than the key's maximum are left out by the sequencer, as the canonical rule would drop them anyway.
+Keys not in the list, empty values and values longer than the key's maximum are left out by the sequencer, as the canonical rule would drop them anyway. Builds that do not know the key `oracle` keep it unchanged (`SequencerData.extra`). The sequencer data is in the ledger state and readable by anyone, so anyone can see what a sequencer is configured to declare.
 
-The sequencer data is part of the sequencer output, so it is in the ledger state and readable by anyone. A source URL there is public and must carry no secret, such as an API key; such a source belongs in the config file. The upside is transparency: anyone can compare what a sequencer declared with the source it names. Builds that do not know the key `oracle` keep it unchanged (`SequencerData.extra`). The configuration is carried on every milestone, and shares the output's 8,192-byte limit with element 4.
+**Later.** Values fetched from a source (a URL polled every slot, a price converted to the key's encoding, a value no longer declared once stale) and configuration in the node's config file, the place for a source that needs a secret, come with the first price or feed key. The format above leaves room for them: a source is an object with `source` instead of `value`.
+
+**The output size limit.** A sequencer output may not exceed 8,192 bytes (`MaxOutputSize`), and the declaration counts toward it beside the sequencer data and the rest of the output. The sequencer makes sure of it: if adding the declaration would take the output over the limit, the milestone carries no declaration and the sequencer logs a clear warning naming the size. The limit itself does not change.
 
 **What the builder writes: once per slot.** The first non-branch milestone of the slot carries the sequencer's full current set in element 4 (a branch declares nothing, section 3.1, so where the sequencer's first transaction of a slot is its branch, the milestone after it declares). More precisely, a non-branch milestone carries the set, already canonical (keys sorted, each once, values within limits), **unless a milestone of the same slot on its own chain line already carries one**; then element 4 is empty. The builder checks this by walking its chain predecessors back to the slot's start. In the normal case only the first milestone after the branch declares. Two cases make the sequencer declare again in the same slot, and both are needed:
 
@@ -190,13 +191,15 @@ A sequencer whose declaring milestone never enters the next branch's delta has n
 
 ## 7. The txstore
 
-A node that attaches a branch with non-empty oracle values writes the serialization to the txstore under the 33-byte key `txid(B) || 0x4F` ('O'), from the attacher's wrap-up, through the txstore writer. Every branch attached as good gets its entry, competing branches of one slot included, each under its own ID.
+A node that attaches a branch with non-empty oracle values writes the serialization to the txstore under the 33-byte key `txid(B) || 0x4F` ('O'), from the attacher's wrap-up. Every branch attached as good gets its entry, competing branches of one slot included, each under its own ID.
 
-- The key begins with the branch's txid, so it falls under the slot's prefix: `DeleteSlot` and the dagstore's purge of the nodes' txstore remove it with the slot, with no new code.
-- Every reader iterating the txstore by prefix must skip keys that are not 32 bytes long. `BranchesInSlot` already does (`base.TransactionIDFromBytes` refuses them); the others are to be checked when this is built: the DAG explorer (`/api/slot`), `proxi db txstore`, `txstore/conewalk`, and the dagstore's branch listing for feeders.
-- An entry is checked by hashing it against the branch's commitment, so it can come from anywhere.
-- **Pulling.** A new type of pull request asks a peer for the oracle values of a branch by its txid; the peer answers from its txstore, or not at all when it has no entry. The receiver checks the answer against the branch's commitment and drops it on a mismatch. A node that attached a branch without computing its oracle values (in sync against a floor) pulls them in the background. **Nothing waits for a pulled answer**: attachment, sync and the sequencer never depend on it. The txstore may therefore lack the oracle values of some branches, and the API answers `404` for them.
-- API: `GET /api/v1/oracle_values?branch=<txid>`, the parsed table and the raw bytes, `404` when there is none; `branch=lrb` for the latest reliable branch. `proxi node oracle [<branch txid>|lrb]` prints it.
+- **Writing.** The txstore gets a method that takes a branch's txid and the blob, beside the one for transaction bytes (`global.TxBytesStore`, implemented by the txstore, the txstore writer and the dummy store). The write goes through the txstore writer's queue and cache, together with transaction bytes, in the same batches. The branch's bytes and its oracle values are not written atomically; nothing needs them to be. Writing an entry that exists already is a no-op, so a branch attached again changes nothing.
+- **Unavailable values.** A node that did not compute a branch's oracle values (a branch taken in sync against a floor, or one the node never attached) has no entry for it, and does not fetch one: oracle values may be unavailable on any node.
+- **Purge.** The key begins with the branch's txid, so it falls under the slot's prefix: `DeleteSlot` and the dagstore's purge of the nodes' txstore remove it with the slot, with no new code.
+- **Prefix readers.** Every reader iterating the txstore by prefix must skip keys that are not 32 bytes long. `BranchesInSlot` already does (`base.TransactionIDFromBytes` refuses them); the others are to be checked when this is built: the DAG explorer (`/api/slot`), `proxi db txstore`, `txstore/conewalk`, and the dagstore's branch listing for feeders.
+- **Checking a copy.** An entry is checked by hashing it against the branch's commitment, so it can come from anywhere.
+- **Pulling.** A new pull message type asks for the oracle values of branches by txid. Its structure is the same as the pull of transactions; only the message type differs. Only the dagstore sends it. A node answers from its txstore, never from a cache, and does not answer when it has no entry; a dagstore answers from its own table. Nodes never pull oracle values from each other.
+- **API.** Two calls: the oracle values of a branch by its txid, and the oracle values of the latest reliable branch. Both return the table as a map key → (chain ID → value), the full chain IDs taken from the node's cache of the sequencers it has seen (the tippool's `latestSequencerData`); a prefix not found there is shown as the 8-byte prefix in hex. `404` when the node has no entry. No inclusion proof is served.
 
 ## 8. The dagstore
 
@@ -205,7 +208,7 @@ The node pushes transactions to its dagstores after stage 2, before attaching th
 - **Push.** After writing the entry (section 7), the node sends `(branch txid, oracle values)` to its trusted dagstores in a new peering message on the gossip protocol, through the same bounded per-peer queue.
 - **Check.** The dagstore hashes the bytes and compares them with element 5 of the branch's stem; until the branch's bytes are there the pair waits in intake. A mismatch is dropped and the feeder logged, as a wrong branch listing is.
 - **Store.** One row per branch: `branch_oracle(branch, bytes)`, kept and pruned with the branch.
-- **History.** The dagstore uses the same pull request as nodes (section 7) for the walk of history, for any branch whose values did not arrive by push, and for replication between dagstores (a dagstore as feeder answers from its own table). A feeder without the entry does not answer; the dagstore asks another, and a branch whose values no feeder holds stays without them.
+- **History.** The dagstore pulls oracle values (section 7) for the walk of history, for any branch whose values did not arrive by push, and for replication between dagstores (a dagstore as feeder answers from its own table). A feeder without the entry does not answer; the dagstore asks another, and a branch whose values no feeder holds stays without them.
 - **Prefixes.** The dagstore resolves each dictionary prefix to its full chain ID from the branch's cone, which it holds, and stores the full ID (its `chain` dictionary), so its queries are by chain.
 - **Indexing: to be decided.** The natural candidate is one row per entry, `oracle_value(branch, slot, key, sequencer, value)`, indexed on `(key, slot)` and on `(sequencer, key, slot)`, for the canonical lineage only. It answers "the values of key k over a range of slots" and "what sequencer q claimed for k".
 
@@ -213,7 +216,7 @@ The dagstore's spec is in its own repository (`lunfardo314/dagstore`, `SPEC.md`)
 
 ## 9. Activation and release
 
-A node release, like the shared part of the score (`kb/shared_coverage.md`): the rule applies to branches of slot `S_OV` or later, chosen when the release is built and at least a few days after it. No library upgrade and no new EasyFL symbol: the extension tuple and `DAGDeltaData` already have room, and nothing in the ledger reads either new element.
+A node release, like the shared part of the score (`kb/shared_coverage.md`): the rule applies to branches of slot `S_OV` or later. It ships in the release after v1.9.0, once library upgrade 9 has activated; `S_OV` is tentatively slot 489900, Tuesday 2026-12-15 08:01:55 UTC, the first slot of a 60-slot period. No library upgrade and no new EasyFL symbol: the extension tuple and `DAGDeltaData` already have room, and nothing in the ledger reads either new element.
 
 Old nodes accept a branch carrying element 5, since they ignore it. A sequencer without the release builds branches with no element 5, which new nodes refuse from `S_OV` as soon as anyone in the delta declares a value. Every sequencer must therefore run the release before `S_OV`, and no sequencer should declare a value before `S_OV`. Wallets are unaffected.
 
@@ -222,6 +225,14 @@ Tests: the canonical rule on hostile inputs (unsorted, repeated keys, 0x00 insid
 ## 10. Implementation notes
 
 **Rename `OracleData` to `DAGDeltaData`.** The stem's tuple of derived aggregates is unrelated to oracle values, and the shared name would mislead every reader of both. Renamed with it: the type `ledger.OracleData` and `OracleDataFromBytes`, the methods `Output.OracleData` and `MustOracleData`, `txbuildercore.OracleElementsFromBytes` (to `DAGDeltaElementsFromBytes`), the printed form `oracleData(...)` and the "oracle block" of `enforceStemValues`' mismatch log, and the comments that name it (`ledger/lock_stem.go`, `ledger/output.go`, `ledger/genesis.go`, `ledger/multistate`, `ledger/txbuildercore/library_proof.go`, `core/attacher`, `core/vertex/past_cone.go`, `sequencer/txbuilder_seq`, `api`). The bytes do not change, so the rename is no consensus change and may ship before the rest. The dagstore imports these packages and takes the new names when it moves to a proxima commit carrying them; its `SPEC.md` speaks of "the stem's oracle data" and is updated to the new name there.
+
+**One package, `ledger/oracle`.** The list of accepted keys, the canonical rule, the per-branch derivation from a set of declaring transactions, the serialization and its parser: pure functions with no dependence on the `ledger.L()` singleton, imported by the node, the sequencer, `proxi` and the dagstore alike.
+
+**The extension tuple.** The sequencer output's extension tuple is built by one Go helper, `SeqExtensionWithCapitalBytecode` (`ledger/seq_extension.go`), which writes elements 0 to 3 today. Its signature gets one more argument, the declaration: `SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields, vrfKey ed25519.PublicKey, declaration []byte)`. The declaration is written as element 4, and `nil` means an empty element 4, no declaration. A reader `SeqOracleDeclarationOf` returns element 4 the way `SeqVRFKeyOf` returns element 3.
+
+**One pass over the delta for all its values.** `PastCone.NumNewTransactionStats` (`core/vertex/past_cone.go`) walks the delta once for the three counts of `DAGDeltaData` (`NumConfirmedTransactions`, `NumSeqTransactions`, `NumSeq`). It is replaced by one function, `PastCone.DAGDeltaValues`, that makes the same walk and also collects each sequencer's latest declaring transaction, returning the counts and the oracle values (serialized, with their commitment) together, or `ok = false` when a body it needs is missing (section 5). The verifier (`enforceStemValues`) and the branch builder (through the attacher's wrapper, `NumNewTransactionStatsInPastCone`, which the proposer calls with its own sequencer ID) both call it, so builder and verifier compute every delta value the same way. Besides saving a second walk, the counts and the oracle values then share one way of handling a vertex that is briefly incomplete in an otherwise solid past cone, instead of two. The frozen coverage and the baseline root come from elsewhere and stay where they are.
+
+**The activation constant** `OracleValuesActivationSlot` is a release constant, like the shared-coverage slot, read by the attacher and the branch builder.
 
 **The command line for oracle configuration.** `proxi node sequencer set-params` (alias `seq`) gets a separate path for oracle entries, beside the existing per-field flags and `--json`. It changes only the `oracle` key of the sequencer data, leaving every other field as it is:
 
@@ -236,11 +247,16 @@ proxi node seq set-params --remove-oracle-value <key>
 - `proxi` refuses a key not in the list, a value longer than the key's `MaxValueLen`, and an `--until-slot` already past; the list is compiled into `proxi`, as into the node, so no API call is needed.
 - Each command is one set-params request, at its usual fee.
 
-This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x01 --until-slot <end of the vote>`, changes the vote by setting the key again, and withdraws it with `--remove-oracle-value vote1`. Source entries are set with `--json` for now, or in the node's config file.
+This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x01 --until-slot <end of the vote>`, changes the vote by setting the key again, and withdraws it with `--remove-oracle-value vote1`. `proxi node sequencer info` shows the sequencer data JSON, including the `oracle` key, so no new display command is needed.
+
+**Documentation.** The sequencer operator guide on the docs site gets a section on voting with oracle values, and `ARCHITECTURE.md` a mention.
+
+**Not in this version:** metrics, sources and price keys (section 6), and any inclusion proof in the API.
 
 ## 11. Open questions
 
-Decided 2026-12-06: keys up to 8 bytes, readable strings, each with its own maximum value length (section 2.1), and the initial list; a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); oracle values pulled by their own request, never waited for (sections 7, 8); sequencers in a dictionary of 8-byte chain ID prefixes, referenced by 2-byte indexes (section 4).
+Decided 2026-12-06: keys up to 8 bytes, readable strings, each with its own maximum value length, and the initial list of two voting keys (section 2.1); the 256-element parse limit (section 2.2); a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); sequencers in a dictionary of 8-byte chain ID prefixes, referenced by 2-byte indexes (section 4); oracle values written beside transactions in the txstore, pulled only by the dagstore, never waited for (sections 7, 8); static values from the sequencer data only in this version (section 6); the release after v1.9.0, activation tentatively slot 489900 (section 9).
 
-1. **Size.** A pair costs at most 264 bytes in the output and 257 in the table, plus one 8-byte dictionary entry per sequencer. The list, with each key's `MaxValueLen`, bounds the table. A cap on the size of one declared set, applied in canonical order as part of the rule, is a further option once the list grows.
-2. **The activation slot.** A later change of the list is a consensus change; without a slot in the list itself, it needs its own activation slot in the release that carries it, or must come with a release that every node runs before anyone declares under the new key. A sequencer declaring a new key early would otherwise split old nodes from new ones.
+1. **Changing the list.** A later change of the list is a consensus change; without a slot in the list itself, it needs its own activation slot in the release that carries it, or must come with a release that every node runs before anyone declares under the new key. A sequencer declaring a new key early would otherwise split old nodes from new ones.
+2. **Size, once the list grows.** A pair costs at most 264 bytes in the output and 257 in the table, plus one 8-byte dictionary entry per sequencer; with the two 1-byte voting keys a table is about 1.7 KB per branch at 100 sequencers, the dictionary 0.9 KB of it. A cap on the size of one declared set is an option for later lists.
+3. **Indexing in the dagstore** (section 8).
