@@ -73,10 +73,10 @@ type OracleKey struct {
 |---|---|---|
 | `vote1` | 1 | a vote, its meaning set by whoever puts the question |
 | `vote2` | 1 | the same, for a second question |
-| `USD/BTC` | 8 | the price of 1 BTC in USD, an IEEE 754 double (float64), big-endian |
-| `USD/PROX` | 8 | the price of 1 PROX in USD, an IEEE 754 double (float64), big-endian |
+| `BTC/USD` | 8 | the price of 1 BTC in USD, an IEEE 754 double (float64), big-endian |
+| `PROX/USD` | 8 | the price of 1 PROX in USD, an IEEE 754 double (float64), big-endian |
 
-Prices are 8-byte doubles rather than 4-byte floats: a float's 24-bit mantissa keeps about 7 significant digits, and the 4 bytes saved per price are small beside the 24-byte sequencer ID of each entry. The ledger does not check that a value is a valid number; values are bytes to it.
+Price keys follow the usual BASE/QUOTE form: `BTC/USD` is the price of one BTC in USD. Prices are 8-byte doubles rather than 4-byte floats: a float's 24-bit mantissa keeps about 7 significant digits, which may be too coarse for a price, and the 4 bytes saved per price come to 0.8 KB per branch at 100 sequencers declaring both prices. The ledger does not check that a value is a valid number; values are bytes to it.
 
 Every node must hold the same list: a pair with a key one node accepts and another does not gives the two different commitments for the same branch. Changing the list is therefore a consensus change and ships like one, in a release every node runs before any sequencer declares under a new key (section 10, item 2).
 
@@ -125,16 +125,20 @@ Non-empty oracle values serialize as nested tuples in the encoding of EasyFL's `
 
 ```
 oracleValues = tuple( D, K_1, K_2, ..., K_n )                 n >= 1
-D            = tuple( seqID_1, seqID_2, ..., seqID_m )           the dictionary: 24-byte sequencer IDs, ascending, m >= 1
+D            = tuple( prefix_1, prefix_2, ..., prefix_m )        the dictionary: 8-byte prefixes of the sequencer IDs, m >= 1
 K_i          = tuple( key_i, E_i1, E_i2, ..., E_ik )             keys ascending, k >= 1
 E_ij         = index_ij (2 bytes) || value_ij (1..MaxValueLen)   indexes ascending
 ```
 
-- **The dictionary** `D` lists, once each, the sequencers that appear in the table, that is those with a non-empty declaration, their 24-byte IDs (`base.ChainIDLength`) in ascending byte order.
-- **An entry** `E_ij` names its sequencer by its position in `D`, a 2-byte big-endian index from 0, followed by the value. The index has a fixed width, so the entry splits without a separator. `D` is sorted, so entries ordered by index are ordered by sequencer ID, as section 3.2 requires.
+- **The dictionary** `D` lists, once each, the sequencers that appear in the table, that is those with a non-empty declaration, each by the first 8 bytes of its 24-byte chain ID (`base.ChainIDLength`), in ascending order of the full ID.
+- **An entry** `E_ij` names its sequencer by its position in `D`, a 2-byte big-endian index from 0, followed by the value. The index has a fixed width, so the entry splits without a separator. `D` is in the order of the full IDs, so entries ordered by index are ordered by sequencer ID, as section 3.2 requires.
 - **Limits.** A tuple holds at most 16,383 elements, so `D` holds at most 16,383 IDs, within the 2-byte index; a delta with more declaring sequencers is not reachable within the attachment budget, and a branch whose oracle values cannot be serialized is invalid.
 
-Why a dictionary: a sequencer's 24-byte ID is written once per table instead of once per entry, and with short values such as prices and votes the ID is most of an entry. With the initial list (section 2.1) and every sequencer declaring all four keys, the table is about 5.5 KB per branch at 100 sequencers, against 11.8 KB with the ID in every entry. Unlike a shortened ID, the table still names every sequencer exactly, so it can be read on its own, by the dagstore or by anyone proving a value from the commitment, without the DAG. A fixed 8-byte prefix and an adaptive prefix (4 bytes, grown on a collision) were considered: the first is no smaller with four keys and larger with more, the second smaller (about 3.8 KB) but readable only together with the branch's delta.
+Why a dictionary of prefixes: a sequencer is written once per table, in 8 bytes, and each of its entries costs 2 bytes for the reference, so the IDs no longer dominate a table of short values. With the initial list (section 2.1) and every sequencer declaring all four keys, the table is about 3.9 KB per branch at 100 sequencers (the dictionary 0.9 KB of it), about 33 MB per day at one branch per slot of about 10 s, against 11.8 KB with the full ID in every entry.
+
+**Prefix to chain.** The table names sequencers by prefix, not by full ID. A reader maps a prefix to its chain ID through the branch's delta, or keeps a cache of prefix → chain ID, as any front end can: the set of sequencers changes slowly, so the cache is small and almost always hits. Two chains sharing a prefix in one table by chance has probability about N²/2⁶⁵ per branch, negligible; a chain made to share another's prefix costs about 2⁶⁴ hashes. Should two dictionary entries nonetheless be equal, they stay separate entries, ordered by the full IDs, so the table stays deterministic and only a reader keyed on the prefix alone sees two claims under one name.
+
+The other forms considered: the full ID in every entry (largest), a dictionary of full IDs (repeats about 2.4 KB of IDs per branch, almost all the same from one branch to the next), and an adaptive prefix from 4 bytes (smaller still, but its length varies from table to table).
 
 The **commitment** is `blake2b-256(oracleValues)`, 32 bytes, or empty when the oracle values are empty. Empty oracle values have no serialization and are not stored.
 
@@ -199,6 +203,7 @@ The node pushes transactions to its dagstores after stage 2, before attaching th
 - **Check.** The dagstore hashes the bytes and compares them with element 5 of the branch's stem; until the branch's bytes are there the pair waits in intake. A mismatch is dropped and the feeder logged, as a wrong branch listing is.
 - **Store.** One row per branch: `branch_oracle(branch, bytes)`, kept and pruned with the branch.
 - **History.** The dagstore uses the same pull request as nodes (section 7) for the walk of history, for any branch whose values did not arrive by push, and for replication between dagstores (a dagstore as feeder answers from its own table). A feeder without the entry does not answer; the dagstore asks another, and a branch whose values no feeder holds stays without them.
+- **Prefixes.** The dagstore resolves each dictionary prefix to its full chain ID from the branch's cone, which it holds, and stores the full ID (its `chain` dictionary), so its queries are by chain.
 - **Indexing: to be decided.** The natural candidate is one row per entry, `oracle_value(branch, slot, key, sequencer, value)`, indexed on `(key, slot)` and on `(sequencer, key, slot)`, for the canonical lineage only. It answers "the values of key k over a range of slots" and "what sequencer q claimed for k".
 
 The dagstore's spec is in its own repository (`lunfardo314/dagstore`, `SPEC.md`); this section is what its change has to cover.
@@ -213,7 +218,7 @@ Tests: the canonical rule on hostile inputs (unsorted, repeated keys, 0x00 insid
 
 ## 10. Open questions
 
-Decided 2026-12-06: keys up to 8 bytes, readable strings, each with its own maximum value length (section 2.1), and the initial list; a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); oracle values pulled by their own request, never waited for (sections 7, 8); sequencer IDs in a dictionary with 2-byte indexes (section 4).
+Decided 2026-12-06: keys up to 8 bytes, readable strings, each with its own maximum value length (section 2.1), and the initial list; a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); oracle values pulled by their own request, never waited for (sections 7, 8); sequencers in a dictionary of 8-byte chain ID prefixes, referenced by 2-byte indexes (section 4).
 
-1. **Size.** A pair costs at most 264 bytes in the output and 257 in the table, plus one 24-byte dictionary entry per sequencer. The list, with each key's `MaxValueLen`, bounds the table. A cap on the size of one declared set, applied in canonical order as part of the rule, is a further option once the list grows.
+1. **Size.** A pair costs at most 264 bytes in the output and 257 in the table, plus one 8-byte dictionary entry per sequencer. The list, with each key's `MaxValueLen`, bounds the table. A cap on the size of one declared set, applied in canonical order as part of the rule, is a further option once the list grows.
 2. **The activation slot.** A later change of the list is a consensus change; without a slot in the list itself, it needs its own activation slot in the release that carries it, or must come with a release that every node runs before anyone declares under the new key. A sequencer declaring a new key early would otherwise split old nodes from new ones.
