@@ -2,8 +2,10 @@ package txbuilder_seq
 
 import (
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/proxima/ledger"
@@ -462,7 +464,8 @@ func (txb *SeqTxBuilder) MaxDelegatorCut() uint16 {
 	return 1000 - txb.origSeqData.InflationProfitMarginPromille()
 }
 
-// FreezeDelegation makes delegated output frozen. Returned valid = false if output is permanently invalid and freezing should not be repeated again
+// FreezeDelegation makes delegated output frozen, until freezeUntilEpoch or the longest span the sequencer
+// can pay the advance for, whichever ends first. Returned valid = false if output is permanently invalid and freezing should not be repeated again
 func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput, freezeUntilEpoch ...uint32) (successorIdx byte, valid bool, err error) {
 	if !delegationIn.IsUnlockableByTargetForFreezing(txb.TxData.Timestamp.Slot) {
 		valid = true
@@ -499,23 +502,60 @@ func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput,
 	if share, err = txb.advanceShare(delegationIn); err != nil {
 		return
 	}
-	advance := delegationIn.AdvanceForShare(txb.TxData.Timestamp, frozenEpochs, share)
 	predIdx := byte(len(txb.ConsumedOutputs))
-	delegationOut, err := delegationIn.MakeDelegationFreezeOutput(
-		txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share)
+	delegationOut, err := delegationIn.MakeDelegationFreezeOutput(txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share)
 	if err != nil {
 		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: %w", err)
 		return
 	}
-
-	// check if sequencer has enough token balance to pay the advance
-	// If not, consider delegation to be permanently invalid (even not true 100%)
-	if txb.chainOutAmounts[ledger.AmountIndexTokenBalance] < int64(advance) {
+	// A sequencer short of the advance for the whole span freezes for the longest span it can pay
+	// rather than not at all: losing the frozen coverage can take it under the branching floor. It can
+	// pay what leaves its chain output the balance the ledger requires of it, or the milestone would
+	// fail instead of the freeze. That is the storage deposit, measured on the predecessor's layout
+	// with this freeze's frozen coverage over the whole span added (the most any span of it can grow
+	// the output by), and, for a chain started from library upgrade 6 on, the minimum own balance of
+	// every sequencer output (a library without that bound fails the evaluation).
+	projected := slices.Clone(txb.chainOutAmounts)
+	for i, c := range delegationOut.Amounts().FrozenCoverageVector(txb.chainMaxFrozenEpochs) {
+		projected[ledger.AmountIndexFrozenCoverage+byte(i)] += c
+	}
+	reserve := txb.Library.MinimumStorageDeposit(txb.chainInput.Output.Clone(func(o *ledger.OutputBuilder) {
+		o.PutAmounts(projected...)
+	}))
+	minOwnSrc := fmt.Sprintf("if(lessThan(uint8Bytes(u64/%d), uint8Bytes(constMinSequencerOriginBalanceSlot)), u64/0, _prox(constMinSequencerOriginBalanceProx))",
+		txb.chainInput.Output.ChainConstraint().OriginSlot)
+	if minOwn, errEval := txb.Library.EvalFromSource(nil, minOwnSrc); errEval == nil {
+		reserve = max(reserve, binary.BigEndian.Uint64(minOwn))
+	}
+	available := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(reserve)
+	affordable := func(epochs uint32) bool {
+		return available >= int64(delegationIn.AdvanceForShare(txb.TxData.Timestamp, epochs, share))
+	}
+	if !affordable(1) {
+		// even the current epoch alone is unaffordable: considered permanently invalid (even if not true 100%)
 		valid = false
-		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: not enough token balance for advance (%s < %s)",
-			util.Th(uint64(txb.chainOutAmounts[ledger.AmountIndexTokenBalance])), util.Th(advance))
+		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: not enough token balance for the advance of one epoch (%s available above the balance the sequencer output must keep)",
+			util.Th(available))
 		return
 	}
+	if !affordable(frozenEpochs) {
+		// the advance grows with the span: bisect for the longest affordable one
+		lo, hi := uint32(1), frozenEpochs
+		for hi-lo > 1 {
+			if mid := (lo + hi) / 2; affordable(mid) {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		frozenEpochs = lo
+		lastEpochToFreeze = txEpoch + lo - 1
+		if delegationOut, err = delegationIn.MakeDelegationFreezeOutput(txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share); err != nil {
+			err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: %w", err)
+			return
+		}
+	}
+	advance := delegationIn.AdvanceForShare(txb.TxData.Timestamp, frozenEpochs, share)
 
 	projectedTokenBalance := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(advance)
 	projectedFrozen0 := txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage] +
