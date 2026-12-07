@@ -54,6 +54,12 @@ func runDelegationStatusCmd(_ *cobra.Command, args []string) {
 			glb.Infof("    balance:          %s", util.Prox(out.Output.TokenBalance()))
 		}
 
+		if seqs, lrbSlot, err := sequencerListing(); err == nil {
+			t, known := seqs[view.Target]
+			if hint := targetHint(t, known, lrbSlot); hint != "" {
+				glb.Infof("target %s%s: the delegation is better moved once it can be (proxi node delegate chain)", view.Target.String(), hint)
+			}
+		}
 		nowslot := glb.GetLedgerTimeNow().Slot
 		if view.IsInFrozenSlot(nowslot, consts) {
 			unfreeze := view.UnfreezeSlot(consts)
@@ -102,8 +108,11 @@ func runDelegationStatusCmd(_ *cobra.Command, args []string) {
 			target:  view.Target,
 		})
 	}
+	seqs, lrbSlot, err := sequencerListing()
+	glb.AssertNoError(err)
 	glb.Infof("found %d delegation outputs controlled by %s:", len(rows), walletAccount.String())
 	for _, r := range rows {
-		glb.Infof("   %s %s -> %s", r.chainID.String(), util.Prox(r.balance), r.target.String())
+		t, known := seqs[r.target]
+		glb.Infof("   %s %s -> %s%s", r.chainID.String(), util.Prox(r.balance), r.target.String(), targetHint(t, known, lrbSlot))
 	}
 }

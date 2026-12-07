@@ -566,6 +566,9 @@ type utxoSeqData struct {
 	MaxFrozen *uint64 `json:"max_frozen,omitempty"`
 	// MaxFrozenDelegations is the per-epoch freeze cap, the default applied
 	MaxFrozenDelegations uint32 `json:"max_frozen_delegations"`
+	// Decommissioning and AltTarget are the decommissioning hints; AltTarget absent when none
+	Decommissioning bool   `json:"decommissioning"`
+	AltTarget       string `json:"alt_target,omitempty"`
 }
 
 // serveUTXO returns the decoded UTXO of a chain at the LRB. It is fetched by
@@ -628,6 +631,10 @@ func serveUTXO(w http.ResponseWriter, r *http.Request, env Env) {
 					EnforceFreezeBounds:  sd.IsFreezeBoundsEnforced(),
 					MaxFrozen:            sd.MaxFrozen,
 					MaxFrozenDelegations: sd.MaxFrozenDelegationsPerEpoch(),
+					Decommissioning:      sd.IsDecommissioning(),
+				}
+				if alt := sd.AlternativeTarget(); alt != nil {
+					resp.SeqData.AltTarget = alt.StringHex()
 				}
 			}
 		}

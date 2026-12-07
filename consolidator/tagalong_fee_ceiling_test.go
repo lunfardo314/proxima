@@ -103,7 +103,7 @@ func TestDelegationDrawLeavesOutFeeAboveCeiling(t *testing.T) {
 
 	k := &Consolidator{cfg: Config{TagAlongMaxFee: testMaxFee}, consts: ledger.L(base.MaxSlot).Constants}
 	for i := 0; i < 200; i++ {
-		c, err := k.chooseDelegationTarget(market, 50*prox)
+		c, err := k.chooseDelegationTarget(market, 50*prox, nil)
 		require.NoError(t, err)
 		require.NotEqual(t, expensive.ID, c.ID)
 	}

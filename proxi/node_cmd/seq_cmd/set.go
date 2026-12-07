@@ -20,7 +20,7 @@ import (
 func initSeqSetCmd() *cobra.Command {
 	setCmd := &cobra.Command{
 		Use:   "set-params",
-		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus), or replace them wholesale with --json`,
+		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus, decommissioning, alt_target), or replace them wholesale with --json`,
 		Args:  cobra.NoArgs,
 		Run:   runSeqSetCmd,
 	}
@@ -38,6 +38,8 @@ func initSeqSetCmd() *cobra.Command {
 	setCmd.Flags().String("max_frozen", "", "most frozen coverage the sequencer takes on, in motes, or 'unlimited'; 0 freezes nothing, the slow way to wind a sequencer down")
 	setCmd.Flags().String("max_frozen_delegations", "", fmt.Sprintf("most delegations the sequencer freezes into any one epoch, or 'default' (%d); 0 freezes nothing", seqdata.DefaultMaxFrozenDelegations))
 	setCmd.Flags().String("bonus", "", fmt.Sprintf("branch bonus asked from library upgrade 7, in motes (1 to %d), or 'default' (%d); the smaller, the better the chance of a tied branch", seqdata.DefaultBranchBonus, seqdata.DefaultBranchBonus))
+	setCmd.Flags().Bool("decommissioning", false, "announce that the sequencer plans to stop: wallets no longer draw it as a delegation target and move delegations off it (kb/seq_decommission.md); the sequencer itself behaves as before")
+	setCmd.Flags().String("alt_target", "", "sequencer chain ID suggested to delegators while this one is decommissioning or down, or 'none'; must be a sequencer chain in the LRB state")
 	setCmd.Flags().String("json", "", "replace the whole sequencer data with this JSON object; cannot be combined with the per-field flags")
 
 	setCmd.InitDefaultHelpCmd()
@@ -75,7 +77,7 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	// recognise. It is the escape hatch for setting fields the per-field flags
 	// do not cover, so combining it with them would be ambiguous.
 	if cmd.Flags().Changed("json") {
-		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus"} {
+		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target"} {
 			glb.Assertf(!cmd.Flags().Changed(f), "--json cannot be combined with --%s", f)
 		}
 		raw, _ := cmd.Flags().GetString("json")
@@ -159,6 +161,28 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 			newSD.SetMaxFrozenDelegationsPerEpoch(uint32(n))
 		}
 		changed = true
+	}
+
+	if cmd.Flags().Changed("decommissioning") {
+		v, _ := cmd.Flags().GetBool("decommissioning")
+		newSD.SetDecommissioning(v)
+		changed = true
+	}
+	altTargetSet := cmd.Flags().Changed("json") && newSD.AlternativeTarget() != nil
+	if cmd.Flags().Changed("alt_target") {
+		v, _ := cmd.Flags().GetString("alt_target")
+		if v == "none" {
+			newSD.SetAlternativeTarget(nil)
+		} else {
+			alt, err := base.ChainIDFromHexString(v)
+			glb.Assertf(err == nil, "--alt_target must be a chain ID or 'none'")
+			newSD.SetAlternativeTarget(&alt)
+			altTargetSet = true
+		}
+		changed = true
+	}
+	if altTargetSet {
+		assertAltTargetKnown(seqID, *newSD.AlternativeTarget())
 	}
 
 	if !changed {
@@ -284,4 +308,14 @@ func changedCutFlag(cmd *cobra.Command) (uint16, bool) {
 		return profitCut, true
 	}
 	return 0, false
+}
+
+// assertAltTargetKnown refuses an alt_target that is the sequencer itself or not a sequencer chain
+// in the LRB state: a chain nobody knows is no target anyone can check.
+func assertAltTargetKnown(seqID, alt base.ChainID) {
+	glb.Assertf(alt != seqID, "alt_target cannot be the sequencer itself")
+	outs, _, err := glb.GetClient().GetAllSequencerOutputs()
+	glb.AssertNoError(err)
+	_, ok := outs[alt]
+	glb.Assertf(ok, "alt_target %s is not a sequencer chain in the LRB state", alt.String())
 }

@@ -150,6 +150,9 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 	seqOut, _, err := clnt.GetChainOutput(d.view.Target)
 	glb.AssertNoError(err)
 	target := api.SequencerCandidate(d.view.Target, &seqOut.OutputWithID, &seqOut.ChainConstraint)
+	if target.Decommissioning {
+		glb.Infof("warning: sequencer %s is decommissioning", target.ID.String())
+	}
 	glb.Assertf(amount >= target.MinimumTopUp, "sequencer %s takes top-ups of at least %s, %s requested",
 		target.ID.StringShort(), util.Prox(target.MinimumTopUp), util.Prox(amount))
 	glb.Assertf(target.HasRoomFor(amount), "sequencer %s does not take %s: its frozen coverage %s leaves no room under its max_frozen bound",

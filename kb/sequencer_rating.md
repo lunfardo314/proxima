@@ -65,7 +65,8 @@ stored transaction (`api.ProducedByBootstrapTx`) and the sequencer list carries
 it as `bootstrap`; `SequencerCandidate.Bootstrap` makes `Active` false.
 
 For a **delegation** target one more gate applies: it leaves delegators
-something (share > 0). There is **no price floor**: the consolidating wallet
+something (share > 0), and it is not decommissioning (`kb/seq_decommission.md`,
+phase C, since 2026-12-07). There is **no price floor**: the consolidating wallet
 is a price taker (`kb/consolidate.md`), the delegation requires exactly what
 the drawn target leaves, and the share is one criterion among five, so a
 dear sequencer is drawn less often, not never. `delegate.minimum_cut` is not

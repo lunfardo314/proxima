@@ -56,6 +56,8 @@ func SequencerCandidate(id base.ChainID, o *ledger.OutputWithID, cc *ledger.Chai
 			c.MaxFrozen = &bound
 		}
 		c.MaxFrozenDelegations = sd.MaxFrozenDelegations
+		c.Decommissioning = sd.IsDecommissioning()
+		c.AltTarget = sd.AlternativeTarget()
 	}
 	return c
 }
