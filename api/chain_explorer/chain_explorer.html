@@ -515,15 +515,17 @@ function render(data, kind, isAuto) {
   const cols = columnsFor(kind, lrbSlot, data.slot_duration_ms, data.branch_inflation_base, data.total_supply);
 
   const frozenPct = data.total_supply > 0 ? (data.frozen_coverage * 100 / data.total_supply).toFixed(2) : "0.00";
-  let m = `LRB ${data.lrb_dashed} &nbsp;|&nbsp; total supply ${th(data.total_supply)}`;
-  m += ` &nbsp;|&nbsp; <span class="frozen">frozen ${th(data.frozen_coverage)} (${frozenPct}% of supply)</span>`;
+  // The delegation view states its totals in PROX; the other views keep motes.
+  const amt = (n) => kind === "delegation" ? prox(n) + " PROX" : th(n);
+  let m = `LRB ${data.lrb_dashed} &nbsp;|&nbsp; total supply ${amt(data.total_supply)}`;
+  m += ` &nbsp;|&nbsp; <span class="frozen">frozen ${amt(data.frozen_coverage)} (${frozenPct}% of supply)</span>`;
   m += ` &nbsp;|&nbsp; showing ${data.returned}`;
   // Total balance of every delegation matching the filters, not only this
   // page; a lower bound ("≥") when the scan was capped.
   if (kind === "delegation") {
     const total = data.total_balance || 0;
     const totalPct = data.total_supply > 0 ? (total * 100 / data.total_supply).toFixed(2) : "0.00";
-    m += ` &nbsp;|&nbsp; total balance ${data.scan_capped ? "≥ " : ""}${th(total)} (${totalPct}% of supply)`;
+    m += ` &nbsp;|&nbsp; total balance ${data.scan_capped ? "≥ " : ""}${amt(total)} (${totalPct}% of supply)`;
   }
   if (data.scan_capped) m += ` <span class="warn">(scan capped — results may be incomplete; refine filters or raise max)</span>`;
   // Second line: remaining stem-projected LRB aggregates.
