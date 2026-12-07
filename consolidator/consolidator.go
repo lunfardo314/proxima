@@ -195,6 +195,10 @@ type Consolidator struct {
 	// askedStop is the slot at which each frozen delegation's target was asked to stop it
 	// (askStopUnderMinimum), so the request is not sent again while it may still be taken
 	askedStop map[base.ChainID]uint32
+	// sequencers is every sequencer of the last listing, active or not, and lrbSlot its LRB slot:
+	// the decommissioning hints of a delegation's target are read here, inactive targets included
+	sequencers map[base.ChainID]txbuildercore.SequencerCandidate
+	lrbSlot    uint32
 }
 
 // New checks the configuration and resolves from the node what the run needs
@@ -765,10 +769,16 @@ func (k *Consolidator) activeSequencers() (map[base.ChainID]txbuildercore.Sequen
 	if err != nil {
 		return nil, err
 	}
-	active, _ := client.SequencerCandidates(l.outs, l.lrbID, k.consts.MinSequencerBalance, k.consts.MinSequencerCoverage)
+	active, inactive := client.SequencerCandidates(l.outs, l.lrbID, k.consts.MinSequencerBalance, k.consts.MinSequencerCoverage)
 	ret := make(map[base.ChainID]txbuildercore.SequencerCandidate, len(active))
+	k.sequencers = make(map[base.ChainID]txbuildercore.SequencerCandidate, len(active)+len(inactive))
+	k.lrbSlot = l.lrbID.Slot()
 	for _, c := range active {
 		ret[c.ID] = c
+		k.sequencers[c.ID] = c
+	}
+	for _, c := range inactive {
+		k.sequencers[c.ID] = c
 	}
 	return ret, nil
 }

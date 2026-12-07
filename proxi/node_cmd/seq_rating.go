@@ -45,14 +45,17 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 
 	criteria := txbuildercore.DelegationCriteria(0)
 	candidates := active
-	var excluded []txbuildercore.SequencerCandidate
+	var excluded, decommissioning []txbuildercore.SequencerCandidate
 	if tagAlong {
 		criteria = txbuildercore.TagAlongCriteria
 		glb.Infof("tag-along rating of the %d sequencers active in the last %d slots", len(active), txbuildercore.ActiveSequencerSlots)
 	} else {
 		candidates = txbuildercore.DelegationCandidates(active, 0, 0)
 		for _, c := range active {
-			if c.ShareLeft == 0 || c.ShareLeft == 1000 {
+			switch {
+			case c.Decommissioning:
+				decommissioning = append(decommissioning, c)
+			case c.ShareLeft == 0 || c.ShareLeft == 1000:
 				excluded = append(excluded, c)
 			}
 		}
@@ -88,6 +91,13 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 			glb.Infof("     %s  %-12s", c.ID.String(), c.Name)
 		}
 	}
+	if len(decommissioning) > 0 {
+		glb.Infof("")
+		glb.Infof("active but decommissioning, no delegation target:")
+		for _, c := range decommissioning {
+			glb.Infof("     %s  %-12s  alt_target %s", c.ID.String(), c.Name, altTargetString(c.AltTarget))
+		}
+	}
 	if len(inactive) > 0 {
 		glb.Infof("")
 		glb.Infof("not active (no settled milestone in the last %d slots, or a bootstrap one):", txbuildercore.ActiveSequencerSlots)
@@ -96,9 +106,20 @@ func runSeqRatingCmd(cmd *cobra.Command, _ []string) {
 			if c.Bootstrap {
 				kind = " (bootstrap)"
 			}
+			if c.Decommissioning {
+				kind += " (decommissioning)"
+			}
 			glb.Infof("     %s  %-12s  last milestone in slot %d%s", c.ID.String(), c.Name, c.Slot, kind)
 		}
 	}
+}
+
+// altTargetString renders an alt_target hint, "none" when there is none.
+func altTargetString(id *base.ChainID) string {
+	if id == nil {
+		return "none"
+	}
+	return id.String()
 }
 
 // prox2 renders motes as PROX with two decimals, truncated.

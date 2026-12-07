@@ -134,6 +134,10 @@ func (m *miner) placeReward(a uint64, slot uint32, active map[base.ChainID]txbui
 	candidates = txbuildercore.FeeAtMost(candidates, m.fee)
 	first, rest := dels, []*ownDelegation(nil)
 	if m.cfg.DelegateTo != nil {
+		pinned, known := active[*m.cfg.DelegateTo]
+		logChange(&m.pinnedDecomm, known && pinned.Decommissioning,
+			fmt.Sprintf("   warning: delegation target %s is decommissioning", m.cfg.DelegateTo.StringShort()),
+			fmt.Sprintf("   delegation target %s is no longer decommissioning", m.cfg.DelegateTo.StringShort()))
 		_, err := consolidator.SelectDelegationTarget(candidates, m.cfg.DelegateTo, a, nil)
 		logChange(&m.pinnedDown, err != nil,
 			fmt.Sprintf("   delegation target %s is unavailable (%v); rewards go to other sequencers until it is back", m.cfg.DelegateTo.StringShort(), err),

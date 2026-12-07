@@ -70,12 +70,24 @@ type SequencerCandidate struct {
 	// a branching network it is the sign of a node that is stuck or mis-clocked, not of one
 	// at work.
 	Bootstrap bool
+	// Decommissioning and AltTarget are the decommissioning hints of the sequencer data
+	// (kb/seq_decommission.md): a decommissioning sequencer is no delegation target, and
+	// AltTarget, nil when none, is the one its controller suggests instead.
+	Decommissioning bool
+	AltTarget       *base.ChainID
 }
 
 // Active reports whether the candidate's last settled milestone lies within
 // ActiveSequencerSlots of the LRB and is not a bootstrap transaction.
 func (c *SequencerCandidate) Active(lrbSlot uint32) bool {
 	return !c.Bootstrap && c.Slot+ActiveSequencerSlots >= lrbSlot
+}
+
+// Down reports whether the candidate has been inactive for more than one delegation epoch:
+// its output in the LRB state is more than epochSlots older than the LRB. A sequencer down
+// that long has its alt_target followed (kb/seq_decommission.md).
+func (c *SequencerCandidate) Down(lrbSlot, epochSlots uint32) bool {
+	return c.Slot+epochSlots < lrbSlot
 }
 
 // HasRoomFor reports whether the sequencer's max_frozen bound leaves room to
@@ -263,12 +275,13 @@ func DrawSequencer(rated []RatedSequencer, draw func(n int) int) *RatedSequencer
 // leaving a delegator something but keeping a cut themselves, since a rating
 // favouring a cut of 0 would favour running at a loss, and at least minimumCut promille when the
 // delegation is built at a fixed cut (a target leaving less would never
-// freeze it), and whose max_frozen bound leaves room for amount. A price
+// freeze it), and whose max_frozen bound leaves room for amount. A decommissioning
+// sequencer is left out. A price
 // taker passes cut 0; a caller not placing a known amount passes amount 0.
 func DelegationCandidates(candidates []SequencerCandidate, minimumCut uint16, amount uint64) []SequencerCandidate {
 	ret := make([]SequencerCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		if c.ShareLeft > 0 && c.ShareLeft < 1000 && c.ShareLeft >= minimumCut && c.CanFreeze() && c.HasRoomFor(amount) {
+		if !c.Decommissioning && c.ShareLeft > 0 && c.ShareLeft < 1000 && c.ShareLeft >= minimumCut && c.CanFreeze() && c.HasRoomFor(amount) {
 			ret = append(ret, c)
 		}
 	}

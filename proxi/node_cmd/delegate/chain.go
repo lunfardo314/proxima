@@ -61,11 +61,17 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 
 	requiredCut := delegatorCut(cmd)
 	if targetChainIDStr == "" {
-		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, delegatedAmount)
+		// a delegation being re-delegated leaves its current target, whose alt_target may apply
+		var from *base.ChainID
+		if v, ok, err := glb.GetTxLibrary().ParseDelegationOutput(oIn.Output.Output, oIn.ID); err == nil && ok {
+			from = &v.Target
+		}
+		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, delegatedAmount, from)
 		glb.AssertNoError(err)
 	} else {
 		targetSeqID, err = base.ChainIDFromHexString(targetChainIDStr)
 		glb.Assertf(err == nil, "failed parsing target chainID: %v", err)
+		warnIfDecommissioning(targetSeqID)
 	}
 
 	tagAlongSeqID := glb.GetTagAlongSequencerID()

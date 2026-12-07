@@ -1,8 +1,8 @@
 # Sequencer decommissioning
 
-> Phase A BUILT on `feat/seq-decommission` 2026-11-06, not yet released; phase B a draft (spec written
-> and revised the same day). Two
-> phases. **Phase A**, this document: an upper bound on the sequencer's frozen coverage, set in its
+> Phase A BUILT 2026-11-06, released in v1.5.2p1; phase B a draft (spec written and revised the same
+> day); **phase C, the decommissioning hints, specified and built 2026-12-07 on `feat/seq-decommission-hints`,
+> for v1.9.1** (section "Phase C" below: node and wallet policy, no ledger change). Phases A and B: **Phase A**, this document: an upper bound on the sequencer's frozen coverage, set in its
 > sequencer data. It is node and wallet policy, needs no ledger change, and is to be implemented and
 > shipped now. **Phase B**, `proxi node seq unfreeze`: the controller stops its own sequencer's
 > freezes early and takes back the unearned advance. It needs a change to the delegate lock, so it
@@ -202,6 +202,67 @@ The first three belong to phase A; the rest are notes.
    decommissioning is the fallback until it is.
 7. **Phase B**, the fast path: `.internal/ledger_upgrade_backlog.md` (gitignored), section "Controller-side unfreeze".
 
+## Phase C: decommissioning hints
+
+Phase A empties a sequencer of frozen coverage, but says nothing about where the delegations go. Each freeze that runs out leaves a delegation its master must move, and today a moved delegation goes to a `random` target. Phase C lets the controller say, in the sequencer data, that the sequencer is going away and which sequencer should take its delegations. Both keys are hints read by wallets; the sequencer's own behaviour does not change, and stopping freezes stays `max_frozen: 0`. Node and wallet policy only: no ledger change, no EasyFL symbol, no interaction with library upgrade 9.
+
+Decided by the user, 2026-12-07: the alternative must pass a `random` target's rules, without the draw; `decommissioning` is only a hint; down is inactive for more than one epoch, and today's rule that moves a delegation off an inactive target stays; one hop; a decommissioning sequencer leaves the delegation draw.
+
+### The keys
+
+```go
+// Decommissioning tells readers the sequencer plans to stop. A hint for wallets
+// placing delegations; the sequencer itself behaves as before.
+Decommissioning bool `json:"decommissioning,omitempty"`
+// AltTarget is the sequencer the controller suggests for delegations to this one
+// while it is decommissioning or down. nil when none.
+AltTarget *base.ChainID `json:"alt_target,omitempty"`
+```
+
+Both added to `knownKeys`, `Clone` copies the chain ID. A build that predates them keeps them through `extra`, as any unknown key. The chain ID adds about 80 bytes to the sequencer data, paid for in the chain output's storage deposit.
+
+Set with `proxi node seq set-params --decommissioning true|false` and `--alt_target <chain ID>|none`, through the same set sequencer data request (code 2) as every other key; `--json` carries them like any key. `set-params` refuses to set an `alt_target` that is the sequencer's own chain ID or is not known to the LRB state as a sequencer chain, through `--alt_target` and `--json` alike: nothing is submitted. `seq info` and the chain explorer's sequencer view show both.
+
+Trust: only the controller can set the sequencer data, so the hints are the controller's word. A wallet checks nothing about them beyond what it checks of any target: the alternative must be an eligible delegation target at the time it is used.
+
+### Down
+
+A sequencer is **down** when it has been inactive (`kb/sequencer_rating.md`: no output in the LRB state within 5 slots of the LRB, or one produced by a bootstrap transaction) for more than one delegation epoch, 600 slots, about 1 h 42 min: its output in the LRB state is more than 600 slots older than the LRB. Read off the output already fetched, no history.
+
+### The rating
+
+A decommissioning sequencer is no delegation target: `DelegationCandidates` drops it, as it drops one with no room under `max_frozen`. That one filter reaches the `random` target of `proxi node delegate`, the consolidator, the miner's reward placement and the API ratings (`proxi node seq_rating`, the explorer, the monitor). The tag-along draw is unchanged: the sequencer keeps running and consuming tag-alongs until it stops.
+
+A pinned target that is decommissioning is still used, since the holder chose it: `proxi node delegate -t` and `delegate topup` print a warning, the consolidator and the miner log one. A decommissioning sequencer with room keeps freezing, so a pinned delegation still earns.
+
+### The consolidator
+
+The tidy step's stale rule gains one case: a consumable delegation whose target is decommissioning is stale, and is re-delegated at the next tick. Since a frozen delegation is not consumable, this takes each delegation as its freeze runs out, inside the safe revocation window where only the master can act, before the target can freeze it again.
+
+Wherever the consolidator moves a consumable delegation away from its target (re-delegation, fold into it, top-up by the master path), the new target is chosen in this order:
+
+1. the configured `autodelegate` sequencer, when there is one, as today;
+2. otherwise, when the current target is **decommissioning or down** and names an `alt_target`, that sequencer, if it is eligible;
+3. otherwise a `random` target, as today.
+
+**Eligible** means what a `random` target must pass, without the draw: active, not decommissioning (so not down either), leaves delegators something, can freeze (minimum sequencer balance or coverage), room for the amount under `max_frozen`, room under `max_frozen_delegations` (`FreezeCountRoom`), a tag-along fee within the ceiling. The lottery range of upgrade 9 (`WithinLotteryRange`) is a preference among drawn candidates, not a gate, and is not applied to the alternative.
+
+**One hop.** Only the current target's `alt_target` is followed. An alternative that is itself decommissioning or down is not eligible, and its own `alt_target` is not read: the delegation goes to `random`. An `alt_target` not known to the LRB state as a sequencer chain (the chain never existed, has ended, or is not a sequencer), or naming the sequencer itself, is a no-op: the wallet logs a warning and delegates nothing to it, and the delegation goes to `random`. `set-params` refuses such a value when it is set, but a chain known then can end later.
+
+**Short outages.** A target inactive for less than an epoch is treated as today: a consumable delegation on it is stale and moved to a `random` target at the next tick, without reading its `alt_target`. The epoch only decides when `alt_target` is followed, so a brief outage does not send delegations to the alternative. Frozen delegations on a down target become consumable when their freezes run out, long after the epoch, and so follow the alternative.
+
+### `proxi node delegate`
+
+`delegate chain <chain ID>` without `-q` re-delegates an existing delegation to a `random` target; it follows the same order as the consolidator, the current target's `alt_target` first when that target is decommissioning or down and the alternative eligible. `delegate status` marks a delegation whose target is decommissioning or down.
+
+### Decommissioning with phase C
+
+1. `proxi node seq set-params --decommissioning true --alt_target <chain ID> --max_frozen 0`, in one request.
+2. Wallets stop drawing the sequencer; each freeze that runs out is moved by its master's consolidator to the alternative, or to `random`.
+3. Then as phase A: wait until nothing is frozen and no request is pending, withdraw, stop, end the chain.
+
+Without `--max_frozen 0` the sequencer keeps freezing delegations that are pinned to it or whose masters run no consolidator; with it, phase A's bound stops that. The two are kept separate on purpose: an operator may announce the move well before it stops freezing.
+
 ## Tests
 
 - `sequencer/seqdata`: absent, 0 and a value round-trip to the same bytes; absent reads as
@@ -214,3 +275,6 @@ The first three belong to phase A; the rest are notes.
 - `tests/`: a multi-sequencer run in which one sequencer is set to 0 and its delegations run out and
   are not refrozen, while it keeps consuming tag-alongs; then the bound is removed and it freezes
   again. Core tests under `-race`.
+- Phase C, `sequencer/seqdata`: both keys round-trip, absent ones leave the bytes unchanged, `Clone` does not share the chain ID.
+- Phase C, `txbuildercore`: `DelegationCandidates` drops a decommissioning candidate; down is more than 600 slots inactive.
+- Phase C, `consolidator`: the target order — pinned first, then an eligible `alt_target` of a decommissioning or down target, else the draw; an alternative that is decommissioning, down, itself, unknown or without room falls through to the draw; a target inactive under an epoch does not lead to its `alt_target`; a consumable delegation on a decommissioning target is stale.
