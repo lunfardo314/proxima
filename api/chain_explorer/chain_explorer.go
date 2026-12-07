@@ -107,8 +107,12 @@ type listResponse struct {
 	// computed — that would require walking every chain, which is what the cap
 	// avoids. The indexed-filter paths (controller/target/index_value) are
 	// naturally bounded, so this only trips there if matches exceed `max`.
-	ScanCapped bool  `json:"scan_capped"`
-	Rows       []row `json:"rows"`
+	ScanCapped bool `json:"scan_capped"`
+	// TotalBalance sums the balances of every chain matching the filters, the
+	// rows dropped because the page is full included. A lower bound when the
+	// scan budget cut the walk short, which also sets ScanCapped.
+	TotalBalance uint64 `json:"total_balance,omitempty"`
+	Rows         []row  `json:"rows"`
 }
 
 type row struct {
@@ -205,7 +209,7 @@ const (
 
 // Orders of the returned page. Balance is the default for every kind; master
 // and target group delegations by master or by target, the ones closest to
-// unfreezing first within a group; rating is the draw order of the sequencer
+// unfreezing first within a group, then balance descending; rating is the draw order of the sequencer
 // view, the unrated after the rated.
 const (
 	sortBalance = "balance"
@@ -374,6 +378,7 @@ func serveList(w http.ResponseWriter, r *http.Request, env Env) {
 		if indexValueFilter != nil && !containsIndexValue(o.Output, indexValueFilter) {
 			return
 		}
+		resp.TotalBalance += rw.Balance
 		if len(resp.Rows) < maxRows {
 			resp.Rows = append(resp.Rows, rw)
 		} else {
