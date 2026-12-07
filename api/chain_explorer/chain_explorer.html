@@ -95,10 +95,10 @@ tr:hover td { background: #1d2540; }
     </div>
     <div class="ctl" id="sortCtl">
       <label>sort:</label>
-      <select id="sort" onchange="load()" title="order of the delegation page: by balance, or grouped by master or by target with the delegations closest to unfreezing first">
+      <select id="sort" onchange="load()" title="order of the delegation page: by balance, or grouped by master or by target with the delegations closest to unfreezing first, then by balance descending (by balance alone among the not frozen)">
         <option value="balance">balance desc</option>
-        <option value="master">master | freeze time left asc</option>
-        <option value="target">target | freeze time left asc</option>
+        <option value="master">master | freeze time left asc | balance desc</option>
+        <option value="target">target | freeze time left asc | balance desc</option>
       </select>
     </div>
     <button onclick="load()">Apply</button>
@@ -518,6 +518,13 @@ function render(data, kind, isAuto) {
   let m = `LRB ${data.lrb_dashed} &nbsp;|&nbsp; total supply ${th(data.total_supply)}`;
   m += ` &nbsp;|&nbsp; <span class="frozen">frozen ${th(data.frozen_coverage)} (${frozenPct}% of supply)</span>`;
   m += ` &nbsp;|&nbsp; showing ${data.returned}`;
+  // Total balance of every delegation matching the filters, not only this
+  // page; a lower bound ("≥") when the scan was capped.
+  if (kind === "delegation") {
+    const total = data.total_balance || 0;
+    const totalPct = data.total_supply > 0 ? (total * 100 / data.total_supply).toFixed(2) : "0.00";
+    m += ` &nbsp;|&nbsp; total balance ${data.scan_capped ? "≥ " : ""}${th(total)} (${totalPct}% of supply)`;
+  }
   if (data.scan_capped) m += ` <span class="warn">(scan capped — results may be incomplete; refine filters or raise max)</span>`;
   // Second line: remaining stem-projected LRB aggregates.
   // Participation is the coverage delta as a percentage of total supply.

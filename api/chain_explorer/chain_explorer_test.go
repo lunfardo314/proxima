@@ -3,9 +3,12 @@ package chain_explorer
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/lunfardo314/proxima/api"
+	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/multistate"
@@ -19,7 +22,7 @@ var genesisPrivateKey ed25519.PrivateKey
 
 func init() {
 	genesisPrivateKey = ledger.InitWithTestingLedgerData(
-		ledger.WithCoverageContributionUpperBound(2*ledger.DefaultInitialSupply),
+		ledger.WithCoverageContributionUpperBound(2 * ledger.DefaultInitialSupply),
 	)
 }
 
@@ -236,6 +239,24 @@ func TestSortRows(t *testing.T) {
 	sortRows(r, sortTarget)
 	require.Equal(t, []string{"f", "e", "c", "a", "d", "b"}, ids(r))
 
+	// the not-frozen view: every row has 0 slots left frozen, so inside a
+	// master or target group the rows come by balance descending
+	notFrozen := func() []row {
+		return []row{
+			mk("n1", 100, "m1", "t2", 0),
+			mk("n2", 300, "m2", "t1", 0),
+			mk("n3", 200, "m1", "t1", 0),
+			mk("n4", 400, "m1", "t2", 0),
+		}
+	}
+	r = notFrozen()
+	sortRows(r, sortMaster)
+	require.Equal(t, []string{"n4", "n3", "n1", "n2"}, ids(r))
+
+	r = notFrozen()
+	sortRows(r, sortTarget)
+	require.Equal(t, []string{"n2", "n3", "n4", "n1"}, ids(r))
+
 	// rating: draw position ascending, the unrated (no sequencer data, or a
 	// sequencer without a rating) after them by balance descending
 	rated := func(id string, balance uint64, position int) row {
@@ -248,4 +269,56 @@ func TestSortRows(t *testing.T) {
 	r = []row{rated("u1", 500, 0), rated("p2", 100, 2), {ChainID: "n", Balance: 300}, rated("p1", 50, 1), rated("u2", 900, 0)}
 	sortRows(r, sortRating)
 	require.Equal(t, []string{"p1", "p2", "u2", "u1", "n"}, ids(r))
+}
+
+// testEnv serves the chain explorer from a utxodb state, with a placeholder
+// LRB branch: the list only reads its header fields from it.
+type testEnv struct{ u *utxodb.UTXODB }
+
+func (e testEnv) LatestReliableState() (multistate.SugaredStateReader, error) {
+	return e.u.SugaredStateReader(), nil
+}
+func (e testEnv) GetLatestReliableBranch() *multistate.BranchData {
+	return &multistate.BranchData{Stem: &ledger.OutputWithID{}}
+}
+func (e testEnv) LatestBranchSlot() uint32                          { return 0 }
+func (e testEnv) BranchDataForSlot(uint32) []*multistate.BranchData { return nil }
+func (e testEnv) TxBytesStore() global.TxBytesStore                 { return nil }
+
+// TestTotalBalance checks that total_balance sums every chain matching the
+// filters, not only the rows on the page: with max=1 one of the controller's
+// two chains is dropped from the page (scan_capped), yet both are counted.
+// The indexed controller scan is complete, so the total is exact here.
+func TestTotalBalance(t *testing.T) {
+	u := utxodb.NewUTXODB(genesisPrivateKey, true)
+	priv, _, addr := u.GenerateAddress(3)
+	require.NoError(t, u.TokensFromFaucet(addr, 1_000_000_000))
+	outs, err := u.StateReader().GetUTXOsForController(addr.ControllerID())
+	require.NoError(t, err)
+	require.NotEmpty(t, outs)
+	ts := outs[0].ID.Timestamp().AddSlots(1)
+
+	_, err = u.MakeNewChain(100_000_000, priv, addr, ts)
+	require.NoError(t, err)
+	_, err = u.MakeNewChain(200_000_000, priv, addr, ts)
+	require.NoError(t, err)
+
+	list := func(query string) listResponse {
+		w := httptest.NewRecorder()
+		serveList(w, httptest.NewRequest("GET", api.PathChainExplorerList+"?"+query, nil), testEnv{u})
+		var resp listResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), w.Body.String())
+		return resp
+	}
+	ctrl := hex.EncodeToString(addr.ControllerID())
+
+	resp := list("controller=" + ctrl)
+	require.Equal(t, 2, resp.Returned)
+	require.False(t, resp.ScanCapped)
+	require.EqualValues(t, 300_000_000, resp.TotalBalance)
+
+	resp = list("max=1&controller=" + ctrl)
+	require.Equal(t, 1, resp.Returned)
+	require.True(t, resp.ScanCapped)
+	require.EqualValues(t, 300_000_000, resp.TotalBalance)
 }
