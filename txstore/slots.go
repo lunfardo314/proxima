@@ -74,27 +74,41 @@ func prefixHasKey(src Iterable, prefix []byte) bool {
 	return found
 }
 
-// DeleteSlot deletes every transaction stored at slot, in batched deletes rather than a prefix
-// drop, which would stop the store's writes while it runs. Returns how many it deleted.
-func (s *SimpleTxBytesStore) DeleteSlot(slot uint32) (int, error) {
+// prefixDropper is a store that deletes every key under some prefixes in one step, as Badger's
+// DropPrefix does.
+type prefixDropper interface {
+	DropPrefix(prefixes ...[]byte) error
+}
+
+// DropSlots deletes every transaction stored at slots from up to, not including, to. On Badger it
+// is one DropPrefix: it rewrites only the tables holding those slots and gives their space back,
+// where deleting key by key leaves tombstones that compaction takes very long to reach. Writes wait
+// for it on the store's lock. Badger skips a prefix with no live key, so slots already deleted key
+// by key are left as they are.
+func (s *SimpleTxBytesStore) DropSlots(from, to uint32) error {
+	if to <= from {
+		return nil
+	}
+	s.dropMu.Lock()
+	defer s.dropMu.Unlock()
+	if d, ok := s.s.(prefixDropper); ok {
+		prefixes := make([][]byte, 0, to-from)
+		for slot := from; slot < to; slot++ {
+			prefixes = append(prefixes, base.Slot2Bytes(slot))
+		}
+		return d.DropPrefix(prefixes...)
+	}
+	// a store without prefix drop, such as the in-memory one of tests: key by key
 	batchable, ok := s.s.(common.BatchedUpdatable)
 	if !ok {
-		return 0, fmt.Errorf("DeleteSlot: the store does not support batched writes")
+		return fmt.Errorf("DropSlots: the store can neither drop prefixes nor write in batches")
 	}
-	const batchSize = 10_000
-	var keys [][]byte
-	s.Iterator(base.Slot2Bytes(slot)).IterateKeys(func(k []byte) bool {
-		keys = append(keys, k)
-		return true
-	})
-	for start := 0; start < len(keys); start += batchSize {
-		w := batchable.BatchedWriter()
-		for _, k := range keys[start:min(start+batchSize, len(keys))] {
+	w := batchable.BatchedWriter()
+	for slot := from; slot < to; slot++ {
+		s.Iterator(base.Slot2Bytes(slot)).IterateKeys(func(k []byte) bool {
 			w.Set(k, nil) // an empty value deletes the key
-		}
-		if err := w.Commit(); err != nil {
-			return start, err
-		}
+			return true
+		})
 	}
-	return len(keys), nil
+	return w.Commit()
 }

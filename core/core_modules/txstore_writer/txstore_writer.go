@@ -10,6 +10,10 @@
 // Pulled transactions are removed from the cache (but not from the write buffer)
 // because once attached to the memDAG, other attachers find them there.
 // Capacity-based eviction removes oldest entries.
+//
+// The store write itself runs outside the writer's mutex, one batch at a time: a store write can
+// wait for seconds, as while the txstore purger drops slots, and the input and attachment paths,
+// which take the mutex, must not wait with it. A batch being written stays readable meanwhile.
 package txstore_writer
 
 import (
@@ -48,6 +52,11 @@ type (
 		stopped bool
 		// FIFO order for capacity eviction
 		evictOrder []base.TransactionID
+		// batches handed to the store and not yet written, readable meanwhile
+		inFlight map[base.TransactionID][]byte
+		// one store write at a time; writing counts those not finished, awaited at shutdown
+		writeMu sync.Mutex
+		writing sync.WaitGroup
 	}
 
 	writeBufEntry struct {
@@ -63,6 +72,7 @@ func New(env environment, store global.TxBytesStore) *TxStoreWriter {
 		cache:       make(map[base.TransactionID]*transaction.Transaction, maxCacheSize),
 		writeBuf:    make([]writeBufEntry, 0, maxBatchSize),
 		evictOrder:  make([]base.TransactionID, 0, maxCacheSize),
+		inFlight:    make(map[base.TransactionID][]byte),
 	}
 
 	env.MarkWorkProcessStarted(Name)
@@ -72,6 +82,7 @@ func New(env environment, store global.TxBytesStore) *TxStoreWriter {
 		ret.flushLocked()
 		ret.stopped = true
 		ret.mu.Unlock()
+		ret.writing.Wait() // the store is closed once the work processes have stopped
 		env.MarkWorkProcessStopped(Name)
 		env.Log().Infof("[%s] STOPPED", Name)
 	}()
@@ -94,6 +105,9 @@ func (w *TxStoreWriter) PersistTxBytesQueued(tx *transaction.Transaction) {
 	}
 	if _, exists := w.cache[txid]; exists {
 		return // already cached
+	}
+	if _, exists := w.inFlight[txid]; exists {
+		return // being written
 	}
 	if w.store.HasTxBytes(&txid) {
 		return // already persisted
@@ -150,15 +164,16 @@ func (w *TxStoreWriter) HasCached(txid *base.TransactionID) bool {
 	return exists
 }
 
-// GetTxBytes returns raw bytes of a cached transaction, or nil if not in cache.
+// GetTxBytes returns raw bytes of a cached transaction or one being written, or nil.
 // Used by pull_tx_server which needs raw bytes to send to peers.
 func (w *TxStoreWriter) GetTxBytes(txid *base.TransactionID) []byte {
 	w.mu.Lock()
 	tx, exists := w.cache[*txid]
+	data := w.inFlight[*txid]
 	w.mu.Unlock()
 
 	if !exists {
-		return nil
+		return data
 	}
 	return tx.Bytes()
 }
@@ -187,7 +202,8 @@ func (w *TxStoreWriter) flush() {
 	w.flushLocked()
 }
 
-// flushLocked writes all pending items to the store as a batch. Caller must hold w.mu.
+// flushLocked hands all pending items to the store as one batch, written outside the mutex.
+// Caller must hold w.mu.
 func (w *TxStoreWriter) flushLocked() {
 	if w.timer != nil {
 		w.timer.Stop()
@@ -200,9 +216,28 @@ func (w *TxStoreWriter) flushLocked() {
 	batch := make(map[base.TransactionID][]byte, len(w.writeBuf))
 	for _, entry := range w.writeBuf {
 		batch[entry.txid] = entry.tx.Bytes()
+		w.inFlight[entry.txid] = batch[entry.txid]
 	}
 	w.writeBuf = w.writeBuf[:0]
+	w.writing.Add(1)
+	go w.write(batch)
+}
 
+// write stores one batch, then takes it out of the in-flight set.
+func (w *TxStoreWriter) write(batch map[base.TransactionID][]byte) {
+	defer w.writing.Done()
+	w.writeMu.Lock()
+	w.persist(batch)
+	w.writeMu.Unlock()
+
+	w.mu.Lock()
+	for txid := range batch {
+		delete(w.inFlight, txid)
+	}
+	w.mu.Unlock()
+}
+
+func (w *TxStoreWriter) persist(batch map[base.TransactionID][]byte) {
 	if err := w.store.PersistTxBytesBatch(batch); err != nil {
 		w.Log().Errorf("[%s] batch write failed (%d items): %v", Name, len(batch), err)
 		for txid, data := range batch {
@@ -264,4 +299,3 @@ func (w *TxStoreWriter) evictIfNeededLocked() {
 		w.evictOrder = w.evictOrder[newStart:]
 	}
 }
-

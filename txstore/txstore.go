@@ -2,6 +2,7 @@ package txstore
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger"
@@ -12,7 +13,10 @@ import (
 )
 
 type SimpleTxBytesStore struct {
-	s                                common.KVStore
+	s common.KVStore
+	// writes take it shared and DropSlots exclusively: Badger refuses writes while a prefix drop
+	// runs, so they wait for the drop to end instead
+	dropMu                           sync.RWMutex
 	metricsEnabled                   bool
 	txCounter                        prometheus.Counter
 	txBytesCounter                   prometheus.Counter
@@ -92,7 +96,9 @@ func (s *SimpleTxBytesStore) PersistTxBytes(txBytes []byte, txidOpt ...base.Tran
 		return txid, nil
 	}
 
+	s.dropMu.RLock()
 	s.s.Set(txid[:], txBytes)
+	s.dropMu.RUnlock()
 	s.countStored(txid, txBytes)
 	return txid, nil
 }
@@ -137,6 +143,8 @@ func (s *SimpleTxBytesStore) PersistTxBytesBatch(batch map[base.TransactionID][]
 	if len(batch) == 0 {
 		return nil
 	}
+	s.dropMu.RLock()
+	defer s.dropMu.RUnlock()
 	if batchable, ok := s.s.(common.BatchedUpdatable); ok {
 		w := batchable.BatchedWriter()
 		for txid, data := range batch {

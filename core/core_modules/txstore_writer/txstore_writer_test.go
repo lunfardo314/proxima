@@ -1,6 +1,7 @@
 package txstore_writer
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,71 @@ func (s *closableStore) PersistTxBytes(_ []byte, txid ...base.TransactionID) (ba
 func (s *closableStore) PersistTxBytesBatch(_ map[base.TransactionID][]byte) error {
 	s.check()
 	return nil
+}
+
+// slowStore holds every batch write until released, as the txstore does while its purger drops
+// slots, and keeps what it was given.
+type slowStore struct {
+	closableStore
+	release chan struct{}
+	stored  sync.Map
+}
+
+func (s *slowStore) PersistTxBytesBatch(batch map[base.TransactionID][]byte) error {
+	<-s.release
+	for txid, data := range batch {
+		s.stored.Store(txid, data)
+	}
+	return nil
+}
+
+// A store write that waits holds up neither queueing nor lookups: a batch being written is still
+// served from the writer, nothing is lost, and shutdown waits for the write before the store is
+// closed.
+func TestSlowStoreWrite(t *testing.T) {
+	privKey := ledger.InitWithTestingLedgerData()
+	t.Cleanup(ledger.ResetForTesting)
+	u := utxodb.NewUTXODB(privKey, true)
+	var txs []*transaction.Transaction
+	for i := 0; i < maxBatchSize+1; i++ {
+		_, _, addr := u.GenerateAddress(i + 1)
+		txBytes, err := u.MakeTransactionFromFaucet(addr)
+		require.NoError(t, err)
+		tx, err := transaction.Parse(txBytes)
+		require.NoError(t, err)
+		txs = append(txs, tx)
+	}
+
+	glb := global.NewDefault()
+	store := &slowStore{release: make(chan struct{})}
+	w := New(glb, store)
+
+	// the first maxBatchSize fill a batch, whose write now waits; the last one must not
+	done := make(chan struct{})
+	go func() {
+		for _, tx := range txs {
+			w.PersistTxBytesQueued(tx)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queueing waited for the store write")
+	}
+	for _, tx := range txs[:maxBatchSize] {
+		id := tx.ID()
+		w.TakeCachedTx(&id) // attached: out of the cache, still being written
+		require.Equal(t, tx.Bytes(), w.GetTxBytes(&id), "a transaction being written is not served")
+	}
+
+	close(store.release)
+	glb.Stop()
+	require.True(t, glb.WaitAllWorkProcessesStop(5*time.Second))
+	for _, tx := range txs {
+		_, ok := store.stored.Load(tx.ID())
+		require.True(t, ok, "a transaction was not stored")
+	}
 }
 
 // TestNoWriteAfterStop covers the shutdown order: the writer flushes once when the node stops,

@@ -103,12 +103,9 @@ func (p *ProximaNode) databaseGC() {
 	start := time.Now()
 	err := p.multiStateDB.RunValueLogGC(0.5)
 	p.Log().Infof("Badger DB GC, took %v, err = '%v'", time.Since(start), err)
-	// the txstore deletes nothing unless its purger runs, so only then is there space to reclaim
-	if p.txStoreDB != nil && p.workflow != nil && p.workflow.TxStoreKeepSlots() > 0 {
-		start = time.Now()
-		err = p.txStoreDB.RunValueLogGC(0.5)
-		p.Log().Infof("Badger txstore GC, took %v, err = '%v'", time.Since(start), err)
-	}
+	// No value-log GC on the txstore: transactions are smaller than Badger's value threshold, so they
+	// live in the LSM tree and the value log holds nothing to reclaim. The purger's prefix drops give
+	// the space back.
 }
 
 // logUpgradesList logs all upgrades with their slots and library hashes.
