@@ -56,7 +56,7 @@ func CloseDatabases() {
 func InitTxStoreDB() {
 	if txstore.UseDayStores(global.TxStoreDaysDirName, false) {
 		Infof("Transaction store: day stores in %s, with %s while it holds slots", global.TxStoreDaysDirName, global.TxStoreDBName)
-		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, nil)
+		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, 0, nil)
 		AssertNoError(err)
 		txBytesStore = days
 		return

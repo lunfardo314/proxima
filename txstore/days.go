@@ -49,8 +49,17 @@ type daypart struct {
 	users sync.WaitGroup
 }
 
+// legacyLastFile, in the day stores' directory, holds the legacy store's last slot, fixed when the
+// node first opens the day stores.
+const legacyLastFile = "legacy_last_slot"
+
 // OpenDayStores opens every day store under dir and, when legacyDir holds a store, that one too.
-func OpenDayStores(dir, legacyDir string, open StoreOpener, metrics global.Metrics) (*DayStores, error) {
+//
+// The legacy store's last slot is fixed at the first open: the latest slot it holds, but not past
+// nowSlot. It is never recomputed, since a single transaction stamped ahead of the clock would
+// otherwise route every new write to the legacy store and keep it from ever expiring. With nowSlot
+// 0 (a tool without a clock) a missing value is computed and not saved.
+func OpenDayStores(dir, legacyDir string, nowSlot uint32, open StoreOpener, metrics global.Metrics) (*DayStores, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -86,16 +95,41 @@ func OpenDayStores(dir, legacyDir string, open StoreOpener, metrics global.Metri
 				ret.Close()
 				return nil, err
 			}
-			if latest, found := LatestSlot(p.store); found {
-				p.first, _ = OldestSlot(p.store)
-				p.last = latest
+			last, err := legacyLast(dir, p.store, nowSlot)
+			if err != nil {
+				_ = p.close()
+				ret.Close()
+				return nil, err
+			}
+			if first, found := OldestSlot(p.store); found && first <= last {
+				p.first, p.last = first, last
 				ret.legacy = p
 			} else {
-				_ = p.close() // empty: nothing to keep
+				_ = p.close() // nothing in its range: nothing to keep
 			}
 		}
 	}
 	return ret, nil
+}
+
+// legacyLast returns the legacy store's last slot: the saved one, or else its latest slot capped at
+// nowSlot, saved when nowSlot is known.
+func legacyLast(dir string, legacy *SimpleTxBytesStore, nowSlot uint32) (uint32, error) {
+	file := filepath.Join(dir, legacyLastFile)
+	if data, err := os.ReadFile(file); err == nil {
+		if len(data) != 4 {
+			return 0, fmt.Errorf("%s: wrong length %d", file, len(data))
+		}
+		return binary.BigEndian.Uint32(data), nil
+	} else if !os.IsNotExist(err) {
+		return 0, err
+	}
+	last, _ := LatestSlot(legacy)
+	if nowSlot == 0 {
+		return last, nil
+	}
+	last = min(last, nowSlot)
+	return last, os.WriteFile(file, binary.BigEndian.AppendUint32(nil, last), 0o644)
 }
 
 func dayDirName(first, last uint32) string {
@@ -402,8 +436,8 @@ func UseDayStores(daysDir string, purge bool) bool {
 // Badger. Caches and memtables are smaller than a single store's, since several are open at once
 // and only the newest takes most writes; transactions stay under the value threshold, so the value
 // log stays small.
-func OpenBadgerDayStores(dir, legacyDir string, metrics global.Metrics) (*DayStores, error) {
-	return OpenDayStores(dir, legacyDir, func(storeDir string) (common.KVStore, func() error, error) {
+func OpenBadgerDayStores(dir, legacyDir string, nowSlot uint32, metrics global.Metrics) (*DayStores, error) {
+	return OpenDayStores(dir, legacyDir, nowSlot, func(storeDir string) (common.KVStore, func() error, error) {
 		if err := RemoveEmptyMemtables(storeDir); err != nil {
 			return nil, nil, err
 		}

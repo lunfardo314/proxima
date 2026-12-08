@@ -74,7 +74,7 @@ func (p *ProximaNode) initMultiStateLedger() {
 func (p *ProximaNode) initTxStore() {
 	var closeStore func()
 	if txstore.UseDayStores(global.TxStoreDaysDirName, viper.GetBool("txstore.purge")) {
-		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, p)
+		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, ledger.TimeNow().Slot, p)
 		if err != nil {
 			p.Log().Fatalf("can't open the transaction store: %v", err)
 		}

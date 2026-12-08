@@ -36,7 +36,7 @@ func TestDayStores(t *testing.T) {
 	}
 	require.NoError(t, legacy.Close())
 
-	d, err := OpenBadgerDayStores(daysDir, legacyDir, nil)
+	d, err := OpenBadgerDayStores(daysDir, legacyDir, 0, nil)
 	require.NoError(t, err)
 	oldest, found := d.OldestSlot()
 	require.True(t, found)
@@ -88,7 +88,7 @@ func TestDayStores(t *testing.T) {
 
 	// a reopen finds the same layout, the legacy range included
 	d.Close()
-	d, err = OpenBadgerDayStores(daysDir, legacyDir, nil)
+	d, err = OpenBadgerDayStores(daysDir, legacyDir, 0, nil)
 	require.NoError(t, err)
 	t.Cleanup(d.Close)
 	check(d)
@@ -117,7 +117,7 @@ func TestDayStores(t *testing.T) {
 // meanwhile the other stores serve reads and writes without waiting.
 func TestDayStoresDropWaitsForUsers(t *testing.T) {
 	root := t.TempDir()
-	d, err := OpenBadgerDayStores(filepath.Join(root, "txstores"), "", nil)
+	d, err := OpenBadgerDayStores(filepath.Join(root, "txstores"), "", 0, nil)
 	require.NoError(t, err)
 	t.Cleanup(d.Close)
 	old := base.RandomTransactionID(false, 1, base.T(100, 1))
@@ -181,7 +181,7 @@ func TestDayStoresEmptyMemtable(t *testing.T) {
 	require.ErrorContains(t, err, "Create a new file", "Badger opens a store with an empty memtable")
 	require.NoError(t, os.Truncate(empty, 0)) // the failed open sized the file; empty it again
 
-	d, err := OpenBadgerDayStores(daysDir, legacyDir, nil)
+	d, err := OpenBadgerDayStores(daysDir, legacyDir, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, d.GetTxBytes(&id))
 
@@ -189,4 +189,43 @@ func TestDayStoresEmptyMemtable(t *testing.T) {
 	require.Nil(t, d.GetTxBytes(&id))
 	_, err = d.PersistTxBytes([]byte{2}, base.RandomTransactionID(false, 2, base.T(20000, 1)))
 	require.Error(t, err)
+}
+
+// A legacy store holding one transaction stamped far ahead must not take the node's new writes: its
+// last slot is fixed at the first open, capped at the clock, and saved, so later writes go to day
+// stores, a reopen with a later clock keeps it, and the legacy store expires on schedule.
+func TestDayStoresLegacyAhead(t *testing.T) {
+	root := t.TempDir()
+	legacyDir, daysDir := filepath.Join(root, "txstore"), filepath.Join(root, "txstores")
+	legacy := badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(legacyDir))
+	single := NewSimpleTxBytesStore(legacy)
+	old := base.RandomTransactionID(false, 1, base.T(100, 1))
+	ahead := base.RandomTransactionID(false, 1, base.T(900000, 1))
+	for _, id := range []base.TransactionID{old, ahead} {
+		_, err := single.PersistTxBytes([]byte{1}, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, legacy.Close())
+
+	d, err := OpenBadgerDayStores(daysDir, legacyDir, 200, nil)
+	require.NoError(t, err)
+	fresh := base.RandomTransactionID(false, 2, base.T(300, 1))
+	_, err = d.PersistTxBytes([]byte{2}, fresh)
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(daysDir, "0000000000-0000008739"))
+	require.NoError(t, err, "the write past the legacy range did not get a day store")
+	d.Close()
+
+	// a later clock does not move the legacy range
+	d, err = OpenBadgerDayStores(daysDir, legacyDir, 50000, nil)
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+	require.NotNil(t, d.GetTxBytes(&old))
+	require.NotNil(t, d.GetTxBytes(&fresh))
+	gone, err := d.DropBelow(201)
+	require.NoError(t, err)
+	require.Equal(t, [][2]uint32{{100, 200}}, gone)
+	_, err = os.Stat(legacyDir)
+	require.True(t, os.IsNotExist(err), "the legacy store was not deleted")
+	require.NotNil(t, d.GetTxBytes(&fresh))
 }

@@ -15,7 +15,7 @@ import (
 // purger deletes the day stores lying wholly below it, keeping the one the floor falls in.
 func TestTxStorePurger(t *testing.T) {
 	env := newWorkflowDummyEnvironment()
-	days, err := txstore.OpenBadgerDayStores(filepath.Join(t.TempDir(), "txstores"), "", nil)
+	days, err := txstore.OpenBadgerDayStores(filepath.Join(t.TempDir(), "txstores"), "", 0, nil)
 	require.NoError(t, err)
 	t.Cleanup(days.Close)
 	ids := map[uint32]base.TransactionID{}
