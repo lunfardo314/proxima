@@ -126,15 +126,16 @@ The oracle values are defined only when every transaction of `S(B)` is available
 
 ## 4. Serialization and commitment
 
-Non-empty oracle values serialize as nested tuples in the encoding of EasyFL's `tuples` package (`TupleEditable.Bytes`, the element-length width the smallest that fits the longest element):
+Non-empty oracle values serialize as one version byte followed by nested tuples in the encoding of EasyFL's `tuples` package (`TupleEditable.Bytes`, the element-length width the smallest that fits the longest element):
 
 ```
-oracleValues = tuple( D, K_1, K_2, ..., K_n )                 n >= 1, at most C bytes in all
+oracleValues = version (1 byte) || tuple( D, K_1, ..., K_n )  n >= 1, at most C bytes in all, version byte included
 D            = tuple( prefix_1, prefix_2, ..., prefix_m )        the dictionary: 8-byte prefixes of the sequencer IDs, m >= 1
 K_i          = tuple( key_i, E_i1, E_i2, ..., E_ik )             keys in rank order (section 3.3), k >= 1
 E_ij         = index_ij (2 bytes) || value_ij (1..255 bytes)     indexes ascending
 ```
 
+- **The version byte** is the first byte of the serialized form, outside the tuple, so a reader learns the format from it without parsing anything else, and dispatches on it. This spec defines version 1. A reader that meets a version it does not know stops there and treats the oracle values as unreadable, which is not the same as a commitment mismatch. The version byte is part of what is hashed, stored, pushed and pulled. A new version is a consensus change and ships with its own activation slot; from that slot, every branch's oracle values are serialized in the new version.
 - **The dictionary** `D` lists, once each, the sequencers that appear in the table, that is those with a value under at least one key kept by the cut, each by the first 8 bytes of its 24-byte chain ID (`base.ChainIDLength`), in ascending order of the full ID.
 - **An entry** `E_ij` names its sequencer by its position in `D`, a 2-byte big-endian index from 0, followed by the value. The index has a fixed width, so the entry splits without a separator. `D` is in the order of the full IDs, so entries ordered by index are ordered by sequencer ID, as section 3.2 requires.
 - **Limits.** The bound `C` keeps every tuple far below the 16,383 elements a tuple can hold and `D` within the 2-byte index.
@@ -159,11 +160,7 @@ The computation is part of the one pass over `B`'s delta that already yields the
 
 ### 5.1 Addition to `kb/dag_semantics.md`
 
-Approved by the user and applied 2026-12-06, after the shared part in §1.7:
-
-> **Oracle values of a branch** (from the activation slot of the node release that introduces them, `kb/oracle_values.md`): the map key → (sequencer ID → value) derived from the declarations in the sequencer outputs of the non-branch sequencer transactions of `B`'s delta, each sequencer's declaration being the declared set of its latest transaction in the delta that declares anything. It is a function of `B`'s delta and of the list of accepted keys only (D1, D9). A branch commits to it on its stem and is invalid if the commitment differs. It enters no other value: not coverage, the score, eligibility, health or the latest reliable branch.
-
-**Amendment proposed 2026-12-08, not applied, pending the user's approval**, since the list of accepted keys is gone. The text would read:
+Approved by the user and applied in §1.7, after the shared part: first on 2026-12-06, then amended on 2026-12-08 when the list of accepted keys was dropped. As it reads now:
 
 > **Oracle values of a branch** (from the activation slot of the node release that introduces them, `kb/oracle_values.md`): the map key → (sequencer ID → value) derived from the declarations in the sequencer outputs of the non-branch sequencer transactions of `B`'s delta, each sequencer's declaration being the declared set of its latest transaction in the delta that declares anything; its keys are ranked by the capital of the sequencers declaring them, read off their sequencer outputs, and the ranked list is cut to a fixed size bound. It is a function of `B`'s delta only (D1, D9). A branch commits to it on its stem and is invalid if the commitment differs. It enters no other value: not coverage, the score, eligibility, health or the latest reliable branch.
 
@@ -230,7 +227,7 @@ A node release, like the shared part of the score (`kb/shared_coverage.md`): the
 
 Old nodes accept a branch carrying element 5, since they ignore it. A sequencer without the release builds branches with no element 5, which new nodes refuse from `S_OV` as soon as anyone in the delta declares a value. Every sequencer must therefore run the release before `S_OV`, and no sequencer should declare a value before `S_OV`. Wallets are unaffected.
 
-Tests: the canonical rule on hostile inputs (unsorted, repeated keys, 0x00 inside values, a key with no separator, a 9-byte key, a key with a space or a non-ASCII byte, a 256-byte value, a malformed tuple); the latest declaring transaction of a chain line taken as a whole, later empty milestones skipped and earlier keys not carried; a branch's element 4 ignored; two declaring sequencers sharing an 8-byte prefix, only the one with the greater full ID kept; the ranking by capital, own capital and key bytes, ties included; the cut at exactly `C` bytes and one byte over, and a delta of many sequencers declaring many keys cut to `C`; the builder declaring once per slot and again after its line changed; the serialization against fixed vectors, so other implementations (the dagstore, a Rust reader) can be checked; a branch with a wrong, missing or extra commitment refused after `S_OV` and accepted before; competing branches with different oracle values; the txstore entry purged with its slot and skipped by every prefix reader; core tests under `-race`.
+Tests: the canonical rule on hostile inputs (unsorted, repeated keys, 0x00 inside values, a key with no separator, a 9-byte key, a key with a space or a non-ASCII byte, a 256-byte value, a malformed tuple); the latest declaring transaction of a chain line taken as a whole, later empty milestones skipped and earlier keys not carried; a branch's element 4 ignored; two declaring sequencers sharing an 8-byte prefix, only the one with the greater full ID kept; the ranking by capital, own capital and key bytes, ties included; the cut at exactly `C` bytes and one byte over, and a delta of many sequencers declaring many keys cut to `C`; the builder declaring once per slot and again after its line changed; the serialization against fixed vectors, version byte included, so other implementations (the dagstore, a Rust reader) can be checked; a branch with a wrong, missing or extra commitment refused after `S_OV` and accepted before; competing branches with different oracle values; the txstore entry purged with its slot and skipped by every prefix reader; core tests under `-race`.
 
 ## 10. Implementation notes
 
@@ -265,9 +262,8 @@ This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x
 
 ## 11. Open questions
 
-Decided 2026-12-06: keys up to 8 bytes; the 256-element parse limit (section 2.2); a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); sequencers in a dictionary of 8-byte chain ID prefixes, referenced by 2-byte indexes (section 4); oracle values written beside transactions in the txstore, pulled only by the dagstore, never waited for (sections 7, 8); static values from the sequencer data only in this version (section 6); the release after v1.9.0, activation tentatively slot 489900 (section 9). Decided 2026-12-08: no list of allowed keys; values up to 255 bytes; keys ranked by declaring capital, own capital and key bytes, and the ranked list cut to `C` bytes (sections 2.1, 3.3).
+Decided 2026-12-06: keys up to 8 bytes; the 256-element parse limit (section 2.2); a sequencer's declaration is its latest declaring transaction's set as a whole, declared once per slot (sections 3.1, 6); sequencers in a dictionary of 8-byte chain ID prefixes, referenced by 2-byte indexes (section 4); oracle values written beside transactions in the txstore, pulled only by the dagstore, never waited for (sections 7, 8); static values from the sequencer data only in this version (section 6); the release after v1.9.0, activation tentatively slot 489900 (section 9). Decided 2026-12-08: no list of allowed keys; values up to 255 bytes; keys ranked by declaring capital, own capital and key bytes, and the ranked list cut to `C` bytes (sections 2.1, 3.3); the `kb/dag_semantics.md` amendment approved and applied (section 5.1); a leading version byte, version 1 (section 4).
 
 1. **The bound `C`:** 32 KiB or 64 KiB. At one branch per slot of about 10 s, a table always at the bound is about 270 MB per day of txstore at 32 KiB and 540 MB at 64 KiB; the dagstore keeps the canonical lineage's. The spec uses 32 KiB.
-2. **The amendment of `kb/dag_semantics.md`** in section 5.1.
-3. **A top key larger than `C`.** The cut keeps a leading part of the ranking, so a key too large to fit by itself empties the table (section 3.3). It needs well over a hundred sequencers declaring long values under one key. If that is a concern, the alternatives are to skip a key that does not fit and go on with the next, or to cut the values of one key by the same capital ranking.
-4. **Indexing in the dagstore** (section 8).
+2. **A top key larger than `C`.** The cut keeps a leading part of the ranking, so a key too large to fit by itself empties the table (section 3.3). It needs well over a hundred sequencers declaring long values under one key. If that is a concern, the alternatives are to skip a key that does not fit and go on with the next, or to cut the values of one key by the same capital ranking.
+3. **Indexing in the dagstore** (section 8).
