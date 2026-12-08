@@ -24,16 +24,29 @@ const (
 	// of forward sync, which other nodes serve from their txstore.
 	defaultTxStoreKeepSlots = 17480 // about two days
 	minTxStoreKeepSlots     = 8740  // about one day
-	purgeRoundPeriod        = 10 * time.Second
-	purgeSlotsPerRound      = 20
+
+	// The purger drops the slots below the floor once a period's worth of them has gathered, not
+	// slot by slot: each drop blocks the txstore's writes for a few seconds whatever its size.
+	defaultReclaimPeriodSlots = 2160 // about six hours
+	minReclaimPeriodSlots     = 360  // about one hour
+	// A node catching up drops at most this many slots at once, a few minutes apart.
+	maxDropSlots     = 20000
+	minDropInterval  = 5 * time.Minute
+	purgeRoundPeriod = time.Minute
 )
 
 // txStorePurger deletes the node's txstore from the oldest slot up to the floor: the newest sealed
 // branch a trusted dagstore announced, on this node's own lineage, minus keepSlots. The floor only
 // rises; without a heartbeat nothing is deleted.
 type txStorePurger struct {
-	keepSlots   uint32
-	floor       atomic.Uint32
+	keepSlots    uint32
+	reclaimSlots uint32
+	floor        atomic.Uint32
+	// next is the first slot not yet dropped, found once from the store; a transaction stored
+	// below it later, which only an old pull does, stays until the next restart finds it
+	next        atomic.Uint32
+	started     bool
+	lastDrop    time.Time
 	floorGauge  prometheus.Gauge
 	slotsPurged prometheus.Counter
 }
@@ -59,11 +72,11 @@ func (w *Workflow) answerPullLRB(from peer.ID) {
 		return
 	}
 	r := peering.LRBReply{LRB: lrb.Stem.ID.TransactionID()}
-	if src, ok := w.TxBytesStore().(txstore.Iterable); ok {
-		r.OldestSlot, _ = txstore.OldestSlot(src)
-	}
+	// a purging node knows its oldest slot; searching for it would walk the purged range
 	if w.purger != nil {
-		r.PurgeFloor = w.purger.floor.Load()
+		r.OldestSlot, r.PurgeFloor = w.purger.next.Load(), w.purger.floor.Load()
+	} else if src, ok := w.TxBytesStore().(txstore.Iterable); ok {
+		r.OldestSlot, _ = txstore.OldestSlot(src)
 	}
 	w.peers.SendLRBReply(from, r)
 }
@@ -105,8 +118,17 @@ func (w *Workflow) startTxStorePurger() {
 		w.Log().Warnf("[txstore purger] txstore.keep_slots %d is below the minimum, %d is used", keep, minTxStoreKeepSlots)
 		keep = minTxStoreKeepSlots
 	}
+	reclaim := viper.GetInt("txstore.reclaim_period_slots")
+	if reclaim == 0 {
+		reclaim = defaultReclaimPeriodSlots
+	}
+	if reclaim < minReclaimPeriodSlots {
+		w.Log().Warnf("[txstore purger] txstore.reclaim_period_slots %d is below the minimum, %d is used", reclaim, minReclaimPeriodSlots)
+		reclaim = minReclaimPeriodSlots
+	}
 	p := &txStorePurger{
-		keepSlots: uint32(keep),
+		keepSlots:    uint32(keep),
+		reclaimSlots: uint32(reclaim),
 		floorGauge: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "proxima_txstore_purge_floor",
 			Help: "slot below which the txstore is deleted: the trusted dagstores' sealed branch minus txstore.keep_slots",
@@ -128,7 +150,7 @@ func (w *Workflow) startTxStorePurger() {
 		w.purgeRound(store)
 		return true
 	})
-	w.Log().Infof("[txstore purger] on: keeping %d slots behind the trusted dagstores' sealed branch", p.keepSlots)
+	w.Log().Infof("[txstore purger] on: keeping %d slots behind the trusted dagstores' sealed branch, dropping every %d slots", p.keepSlots, p.reclaimSlots)
 }
 
 // raisePurgeFloor takes a sealed branch announced by a trusted dagstore. It counts only if this
@@ -154,22 +176,36 @@ func (w *Workflow) raisePurgeFloor(sealed base.TransactionID) {
 	}
 }
 
-// purgeRound deletes up to purgeSlotsPerRound slots below the floor, oldest first.
+// purgeRound drops the slots below the floor once at least a period's worth has gathered, at most
+// maxDropSlots at a time and not twice within minDropInterval.
 func (w *Workflow) purgeRound(store *txstore.SimpleTxBytesStore) {
-	floor := w.purger.floor.Load()
-	for i := 0; i < purgeSlotsPerRound; i++ {
+	p := w.purger
+	floor := p.floor.Load()
+	if !p.started {
 		oldest, found := txstore.OldestSlot(store)
-		if !found || oldest >= floor {
-			return
+		if !found {
+			if floor == 0 {
+				return // empty store and no floor yet: nothing to start from
+			}
+			oldest = floor
 		}
-		n, err := store.DeleteSlot(oldest)
-		if err != nil {
-			w.Log().Errorf("[txstore purger] slot %d: %v", oldest, err)
-			return
-		}
-		w.purger.slotsPurged.Inc()
-		w.Tracef("txstore_purger", "deleted slot %d: %d transactions", oldest, n)
+		p.next.Store(oldest)
+		p.started = true
 	}
+	next := p.next.Load()
+	if floor < next+p.reclaimSlots || time.Since(p.lastDrop) < minDropInterval {
+		return
+	}
+	to := min(floor, next+maxDropSlots)
+	start := time.Now()
+	if err := store.DropSlots(next, to); err != nil {
+		w.Log().Errorf("[txstore purger] slots %d-%d: %v", next, to-1, err)
+		return
+	}
+	p.next.Store(to)
+	p.lastDrop = time.Now()
+	p.slotsPurged.Add(float64(to - next))
+	w.Log().Infof("[txstore purger] dropped slots %d-%d in %v, writes waited meanwhile", next, to-1, time.Since(start).Round(time.Millisecond))
 }
 
 // TxStoreKeepSlots is how many slots of history the txstore keeps while the purger runs, 0 when
