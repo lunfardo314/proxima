@@ -9,7 +9,9 @@ import (
 const (
 	MultiStateDBName = "proximadb"
 	TxStoreDBName    = "proximadb.txstore"
-	TxLogDBName      = "proximadb.txlog"
+	// TxStoreDaysDirName holds the day stores of a node that purges its txstore (txstore.DayStores)
+	TxStoreDaysDirName = "proximadb.txstores"
+	TxLogDBName        = "proximadb.txlog"
 
 	// MaxSyncPortionSlots max number of slots in the sync portion
 	MaxSyncPortionSlots = 100

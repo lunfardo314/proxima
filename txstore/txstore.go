@@ -2,7 +2,6 @@ package txstore
 
 import (
 	"errors"
-	"sync"
 
 	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger"
@@ -13,11 +12,11 @@ import (
 )
 
 type SimpleTxBytesStore struct {
-	s common.KVStore
-	// writes take it shared and DropSlots exclusively: Badger refuses writes while a prefix drop
-	// runs, so they wait for the drop to end instead
-	dropMu                           sync.RWMutex
-	metricsEnabled                   bool
+	s             common.KVStore
+	*storeMetrics // nil without metrics; shared by the stores of one DayStores
+}
+
+type storeMetrics struct {
 	txCounter                        prometheus.Counter
 	txBytesCounter                   prometheus.Counter
 	txBytesSizeHistogram             prometheus.Histogram
@@ -32,13 +31,17 @@ type DummyTxBytesStore struct {
 func NewSimpleTxBytesStore(store common.KVStore, metricsRegistry ...global.Metrics) *SimpleTxBytesStore {
 	ret := &SimpleTxBytesStore{s: store}
 	if len(metricsRegistry) > 0 && metricsRegistry[0] != nil {
-		ret.registerMetrics(metricsRegistry[0].MetricsRegistry())
+		ret.storeMetrics = newStoreMetrics(metricsRegistry[0].MetricsRegistry())
 	}
 	return ret
 }
 
-func (s *SimpleTxBytesStore) registerMetrics(reg *prometheus.Registry) {
-	s.metricsEnabled = true
+func newSharedMetricsStore(store common.KVStore, m *storeMetrics) *SimpleTxBytesStore {
+	return &SimpleTxBytesStore{s: store, storeMetrics: m}
+}
+
+func newStoreMetrics(reg *prometheus.Registry) *storeMetrics {
+	s := &storeMetrics{}
 	s.txCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "proxima_txStore_txCounter",
 		Help: "new transaction counter in SimpleTxBytesStore",
@@ -68,6 +71,7 @@ func (s *SimpleTxBytesStore) registerMetrics(reg *prometheus.Registry) {
 		Buckets: _makeBuckets(lastSizeBucket),
 	})
 	reg.MustRegister(s.txCounter, s.txBytesCounter, s.txBytesSizeHistogram, s.txBytesSeqNonBranchSizeHistogram, s.txStoreHit)
+	return s
 }
 
 func _makeBuckets(lastSize int) []float64 {
@@ -96,16 +100,14 @@ func (s *SimpleTxBytesStore) PersistTxBytes(txBytes []byte, txidOpt ...base.Tran
 		return txid, nil
 	}
 
-	s.dropMu.RLock()
 	s.s.Set(txid[:], txBytes)
-	s.dropMu.RUnlock()
 	s.countStored(txid, txBytes)
 	return txid, nil
 }
 
 // countStored updates the store metrics for one newly written transaction.
 func (s *SimpleTxBytesStore) countStored(txid base.TransactionID, txBytes []byte) {
-	if !s.metricsEnabled {
+	if s.storeMetrics == nil {
 		return
 	}
 	size := float64(len(txBytes))
@@ -119,7 +121,7 @@ func (s *SimpleTxBytesStore) countStored(txid base.TransactionID, txBytes []byte
 
 func (s *SimpleTxBytesStore) GetTxBytes(txid *base.TransactionID) []byte {
 	ret := s.s.Get(txid[:])
-	if s.metricsEnabled && ret != nil {
+	if s.storeMetrics != nil && ret != nil {
 		s.txStoreHit.Inc()
 	}
 	return ret
@@ -143,8 +145,6 @@ func (s *SimpleTxBytesStore) PersistTxBytesBatch(batch map[base.TransactionID][]
 	if len(batch) == 0 {
 		return nil
 	}
-	s.dropMu.RLock()
-	defer s.dropMu.RUnlock()
 	if batchable, ok := s.s.(common.BatchedUpdatable); ok {
 		w := batchable.BatchedWriter()
 		for txid, data := range batch {

@@ -2,7 +2,6 @@ package txstore
 
 import (
 	"encoding/binary"
-	"fmt"
 
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/unitrie/common"
@@ -72,43 +71,4 @@ func prefixHasKey(src Iterable, prefix []byte) bool {
 		return false
 	})
 	return found
-}
-
-// prefixDropper is a store that deletes every key under some prefixes in one step, as Badger's
-// DropPrefix does.
-type prefixDropper interface {
-	DropPrefix(prefixes ...[]byte) error
-}
-
-// DropSlots deletes every transaction stored at slots from up to, not including, to. On Badger it
-// is one DropPrefix: it rewrites only the tables holding those slots and gives their space back,
-// where deleting key by key leaves tombstones that compaction takes very long to reach. Writes wait
-// for it on the store's lock. Badger skips a prefix with no live key, so slots already deleted key
-// by key are left as they are.
-func (s *SimpleTxBytesStore) DropSlots(from, to uint32) error {
-	if to <= from {
-		return nil
-	}
-	s.dropMu.Lock()
-	defer s.dropMu.Unlock()
-	if d, ok := s.s.(prefixDropper); ok {
-		prefixes := make([][]byte, 0, to-from)
-		for slot := from; slot < to; slot++ {
-			prefixes = append(prefixes, base.Slot2Bytes(slot))
-		}
-		return d.DropPrefix(prefixes...)
-	}
-	// a store without prefix drop, such as the in-memory one of tests: key by key
-	batchable, ok := s.s.(common.BatchedUpdatable)
-	if !ok {
-		return fmt.Errorf("DropSlots: the store can neither drop prefixes nor write in batches")
-	}
-	w := batchable.BatchedWriter()
-	for slot := from; slot < to; slot++ {
-		s.Iterator(base.Slot2Bytes(slot)).IterateKeys(func(k []byte) bool {
-			w.Set(k, nil) // an empty value deletes the key
-			return true
-		})
-	}
-	return w.Commit()
 }

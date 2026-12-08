@@ -72,19 +72,29 @@ func (p *ProximaNode) initMultiStateLedger() {
 }
 
 func (p *ProximaNode) initTxStore() {
-	dbname := global.TxStoreDBName
-	p.Log().Infof("transaction store database dbname is '%s'", dbname)
+	var closeStore func()
+	if txstore.UseDayStores(global.TxStoreDaysDirName, viper.GetBool("txstore.purge")) {
+		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, p)
+		if err != nil {
+			p.Log().Fatalf("can't open the transaction store: %v", err)
+		}
+		p.txBytesStore, closeStore = days, days.Close
+		oldest, _ := days.OldestSlot()
+		p.Log().Infof("opened the transaction store as day stores in '%s', with '%s' while it holds slots; oldest slot %d",
+			global.TxStoreDaysDirName, global.TxStoreDBName, oldest)
+	} else {
+		dbname := global.TxStoreDBName
+		// Set cache limits to prevent unbounded memory growth. Otherwise, it leaks memory. Claude Code fix
+		opts := badger.DefaultOptions(dbname)
+		opts.BlockCacheSize = 64 << 20 // 64MB block cache limit
+		opts.IndexCacheSize = 32 << 20 // 32MB index cache limit
+		opts.NumCompactors = 2         // reduce from default 4 to lower I/O contention
 
-	// Set cache limits to prevent unbounded memory growth. Otherwise, it leaks memory. Claude Code fix
-	opts := badger.DefaultOptions(dbname)
-	opts.BlockCacheSize = 64 << 20 // 64MB block cache limit
-	opts.IndexCacheSize = 32 << 20 // 32MB index cache limit
-	opts.NumCompactors = 2         // reduce from default 4 to lower I/O contention
-
-	p.txStoreDB = badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(dbname, opts))
+		db := badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(dbname, opts))
+		p.txBytesStore, closeStore = txstore.NewSimpleTxBytesStore(db, p), func() { _ = db.Close() }
+		p.Log().Infof("opened DB '%s' as transaction store", dbname)
+	}
 	p.dbClosedWG.Add(1)
-	p.txBytesStore = txstore.NewSimpleTxBytesStore(p.txStoreDB, p)
-	p.Log().Infof("opened DB '%s' as transaction store", dbname)
 
 	go func() {
 		<-p.workProcessesStopStepChan
@@ -93,7 +103,7 @@ func (p *ProximaNode) initTxStore() {
 		case <-time.After(10 * time.Second):
 			p.Log().Warnf("forced close of transaction store DB")
 		}
-		_ = p.txStoreDB.Close()
+		closeStore()
 		p.Log().Infof("transaction store database has been closed")
 		p.dbClosedWG.Done()
 	}()
@@ -104,8 +114,8 @@ func (p *ProximaNode) databaseGC() {
 	err := p.multiStateDB.RunValueLogGC(0.5)
 	p.Log().Infof("Badger DB GC, took %v, err = '%v'", time.Since(start), err)
 	// No value-log GC on the txstore: transactions are smaller than Badger's value threshold, so they
-	// live in the LSM tree and the value log holds nothing to reclaim. The purger's prefix drops give
-	// the space back.
+	// live in the LSM tree and the value log holds nothing to reclaim. A purging node gets the space
+	// back by deleting whole day stores.
 }
 
 // logUpgradesList logs all upgrades with their slots and library hashes.

@@ -12,7 +12,7 @@
 // Capacity-based eviction removes oldest entries.
 //
 // The store write itself runs outside the writer's mutex, one batch at a time: a store write can
-// wait for seconds, as while the txstore purger drops slots, and the input and attachment paths,
+// wait for seconds, as under heavy disk load, and the input and attachment paths,
 // which take the mutex, must not wait with it. A batch being written stays readable meanwhile.
 package txstore_writer
 

@@ -35,7 +35,6 @@ type (
 	ProximaNode struct {
 		*global.Global
 		multiStateDB              *badger_adaptor.DB
-		txStoreDB                 *badger_adaptor.DB
 		txBytesStore              global.TxBytesStore
 		txLogger                  *txlogger.TxLoggerModule
 		txLogOnOffAPI             bool
