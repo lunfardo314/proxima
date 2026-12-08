@@ -35,6 +35,7 @@ func (*forgedCopyTestEnvironment) DecCounter(string)                            
 func (*forgedCopyTestEnvironment) EvidenceValidTxFromPeer(peer.ID)                 {}
 func (*forgedCopyTestEnvironment) EvidenceNumberOfTxDependencies(int)              {}
 func (*forgedCopyTestEnvironment) GetLatestReliableBranch() *multistate.BranchData { return nil }
+func (*forgedCopyTestEnvironment) LRBStateReader() multistate.IndexedStateReader { return nil }
 
 // Unsolicited copies stop at the attach gate by load shedding, pulled ones are not
 // attached: the test is about what happens before attachment.

@@ -40,6 +40,8 @@ type (
 		global.NodeGlobal
 		SelfPeerID() peer.ID
 		GetLatestReliableBranch() (ret *multistate.BranchData)
+		// LRBStateReader returns the state reader of the latest reliable branch, nil when there is none
+		LRBStateReader() multistate.IndexedStateReader
 		Branches() *branches.Branches
 		GossipTxBytesToPeers(txBytes []byte, txid base.TransactionID, except ...peer.ID)
 		PushTxBytesToDAGStores(txBytes []byte, txid base.TransactionID, except peer.ID)
@@ -125,6 +127,12 @@ type (
 		mineBestMutex sync.Mutex
 		mineBest      map[base.OutputID][]byte
 		mineBestSlot  uint32
+		// unsolicited branches admitted, by chain and slot: one per chain and slot passes
+		branchesMutex sync.Mutex
+		branchesSeen  map[chainSlot]struct{}
+		branchesSlot  uint32
+		// the clock slot in which an unverified branch was last admitted while this node lags
+		unverifiedBranchSlot uint32
 		// metrics
 		metrics
 	}
@@ -137,6 +145,11 @@ type (
 		txBytesSizeReceived   prometheus.Gauge
 		gossipedCounter       prometheus.Counter
 		parseFailedCounter    prometheus.Counter
+	}
+
+	chainSlot struct {
+		chainID base.ChainID
+		slot    uint32
 	}
 
 	// parseFailures accumulates the transactions refused at parsing between two warnings
@@ -205,6 +218,7 @@ func New(env environment) *TxInputQueue {
 		mineSolutions: make(map[string]uint32),
 		mineOutputs:   make(map[base.OutputID][]byte),
 		mineBest:      make(map[base.OutputID][]byte),
+		branchesSeen:  make(map[chainSlot]struct{}),
 	}
 	ret.checkSeq, ret.checkNonSeq = env.CheckTxSenderConfig()
 	ret.CoreModule = core_modules.New[Input](env, Name, ret.consume)
@@ -490,12 +504,38 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 		q.WarnTopicf("rate_control", 1, "tx %s: %s", txid.StringShort(), msg)
 		return
 	}
+	// --- unsolicited branch: its signer controls the chain it claims ---
+	// Partial validation reads no input, so a branch on a fabricated chain from a throwaway key costs
+	// its sender nothing. A branch counts as its chain's only once its signer is known to control the
+	// chain; then one per chain and slot is admitted, since the key holder can sign any number of
+	// distinct branches of a slot. An unverified branch goes no further, except one per slot while this
+	// node lags: its view may be too old to know the controller, and that branch may be what it needs
+	// to catch up. Such a branch is kept and attached, but not relayed, credited or taken as the
+	// peers' branch slot. A pulled branch passes: some past cone needs it. The ID stays seen, so
+	// repeated copies cost nothing and a later pull still passes.
+	unverifiedBranch, priorityBranch := false, false
+	if !wanted && tx.IsBranchTransaction() && meta.SourceTypeNonPersistent != txmetadata.SourceTypeSequencer {
+		verified, priority := q.admitBranch(tx)
+		if !verified {
+			if !q.admitUnverifiedBranch() {
+				q.IncCounter("branch_unverified_drop")
+				q.LogTx(time.Now(), fmt.Sprintf("branch of a chain its signer is not known to control (from peer '%s') -> IGNORED", fromPeer), txid)
+				return
+			}
+			unverifiedBranch = true
+		} else if !q.firstBranchOfChainInSlot(tx) {
+			q.IncCounter("branch_copy_drop")
+			q.LogTx(time.Now(), fmt.Sprintf("another branch of the chain in the slot (from peer '%s') -> IGNORED", fromPeer), txid)
+			return
+		}
+		priorityBranch = priority
+	}
 	q.inGate.Accept(txid)
 
 	// Count only transactions that parsed and passed the signature check as churn
 	// activity. Raw gossip frames include ones refused at parsing, so a peer on an
 	// incompatible version could otherwise look active while sending only junk.
-	if fromOtherPeer {
+	if fromOtherPeer && !unverifiedBranch {
 		q.EvidenceValidTxFromPeer(fromPeer)
 	}
 
@@ -568,8 +608,9 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 	// count: not API submissions (fromPeer == "") and not our own gossiped txs
 	// (fromPeer == self), so a lone sequencer never self-triggers forward-sync.
 	// Nor a branch past this node's clock, whose inputs are not checked yet: the mark is
-	// what peers have, and a genuine branch is recorded once the clock reaches its slot.
-	if tx.IsBranchTransaction() && fromPeer != "" && fromPeer != q.SelfPeerID() && tx.Timestamp().Slot <= ledger.TimeNow().Slot {
+	// what peers have, and a genuine branch is recorded once the clock reaches its slot. Nor an
+	// unverified branch: one forged branch would hold back every starting sequencer.
+	if tx.IsBranchTransaction() && !unverifiedBranch && fromPeer != "" && fromPeer != q.SelfPeerID() && tx.Timestamp().Slot <= ledger.TimeNow().Slot {
 		q.RecordBranchSlotFromPeers(tx.Timestamp().Slot)
 	}
 
@@ -582,11 +623,13 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 	// --- persist to txstore ---
 	q.MustPersistTxBytes(tx)
 	// everything the node keeps goes to its trusted dagstores, pulled transactions included, except
-	// back to the peer it came from
-	q.PushTxBytesToDAGStores(tx.Bytes(), txid, fromPeer)
+	// back to the peer it came from, and an unverified branch
+	if !unverifiedBranch {
+		q.PushTxBytesToDAGStores(tx.Bytes(), txid, fromPeer)
+	}
 
 	// --- gossip (non-pulled only) ---
-	if !wanted && relay {
+	if !wanted && relay && !unverifiedBranch {
 		q.GossipTxBytesToPeers(tx.Bytes(), txid, fromPeer)
 		q.gossipedCounter.Inc()
 	}
@@ -614,7 +657,7 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 		// milestones. `wanted` stays false, so the milestone is still gossiped to peers.
 		meta.SourceTypeNonPersistent == txmetadata.SourceTypeSequencer
 
-	if !q.shouldAttach(tx, pulled) {
+	if !q.shouldAttach(tx, pulled, priorityBranch) {
 		return
 	}
 
@@ -636,7 +679,7 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 			if !q.ClockCatchUpWithLedgerTime(txid.Timestamp()) {
 				return
 			}
-			q.doAttachDelayed(tx, pulled, attachOpts)
+			q.doAttachDelayed(tx, pulled, priorityBranch, attachOpts)
 		}()
 	}
 }
@@ -653,12 +696,12 @@ func (q *TxInputQueue) doAttach(tx *transaction.Transaction, opts []attacher.Att
 // a burst of future-dated branches could otherwise pass on the same count and attach
 // together. Holding attachGateMutex across the check and AttachFun makes the count
 // advance before the next waiter checks, so the branch headroom stays a real bound.
-func (q *TxInputQueue) doAttachDelayed(tx *transaction.Transaction, pulled bool, opts []attacher.AttachTxOption) {
+func (q *TxInputQueue) doAttachDelayed(tx *transaction.Transaction, pulled, priority bool, opts []attacher.AttachTxOption) {
 	txid := tx.ID()
 	if !pulled && txid.IsSequencerTransaction() {
 		q.attachGateMutex.Lock()
 		defer q.attachGateMutex.Unlock()
-		if !q.shouldAttachSequencer(tx) {
+		if !q.shouldAttachSequencer(tx, priority) {
 			return
 		}
 	}
@@ -674,7 +717,7 @@ func (q *TxInputQueue) doAttachDelayed(tx *transaction.Transaction, pulled bool,
 // are pulled on demand if a branch's past cone requires them. Branches anchor lineage
 // and advance committed state, so they keep attaching (subject to the attacher cap).
 // See kb/sync_semantics.md §3-§4.
-func (q *TxInputQueue) shouldAttach(tx *transaction.Transaction, pulled bool) bool {
+func (q *TxInputQueue) shouldAttach(tx *transaction.Transaction, pulled, priority bool) bool {
 	if pulled {
 		return true
 	}
@@ -694,7 +737,7 @@ func (q *TxInputQueue) shouldAttach(tx *transaction.Transaction, pulled bool) bo
 			q.IncCounter("sync_drop")
 			return false
 		}
-		return q.shouldAttachSequencer(tx)
+		return q.shouldAttachSequencer(tx, priority)
 	}
 	// non-sequencer
 	if syncing {
@@ -709,8 +752,9 @@ func (q *TxInputQueue) shouldAttach(tx *transaction.Transaction, pulled bool) bo
 // are the only traffic that can re-pull a predecessor a stale attacher abandoned, and
 // their past-cone recursion is what reaches the depth cap and registers the forward-sync
 // target. The headroom is bounded, so branch gossip from throwaway keys cannot spawn
-// attachers without limit.
-func (q *TxInputQueue) shouldAttachSequencer(tx *transaction.Transaction) bool {
+// attachers without limit. A priority branch, of a chain holding the branching minimum, passes the
+// cap: there is one per such chain and slot, so their number is bounded by capital.
+func (q *TxInputQueue) shouldAttachSequencer(tx *transaction.Transaction, priority bool) bool {
 	txid := tx.ID()
 	if q.dropStaleBootstrapTx(tx) {
 		return false
@@ -729,7 +773,7 @@ func (q *TxInputQueue) shouldAttachSequencer(tx *transaction.Transaction) bool {
 	if isBranch {
 		attacherLimit += branchAttacherHeadroom
 	}
-	if nAtt >= attacherLimit {
+	if nAtt >= attacherLimit && !priority {
 		if isBranch || txTicks >= q.latestAttachedTimestamp.Load() {
 			q.Tracef("sync", "tx_drop seq %s (branch=%v): att=%d >= limit=%d, txTicks=%d >= latest=%d",
 				txid.StringShort, isBranch, nAtt, attacherLimit, txTicks, q.latestAttachedTimestamp.Load())
@@ -851,10 +895,8 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 			// becomes known; the mineLock structure gates the tx. The other options
 			// are for miners the ledger knows, so a miner that keeps changing its key
 			// is held to the opening, the dearest option (kb/mine_payout_options.md).
-			// Branch transactions: the check is made against THIS node's LRB, so refusing a
-			// branch because a stale view does not recognize its sequencer would block the
-			// catch-up that would fix the staleness. Dropping a non-branch tx is cheap by
-			// comparison — it can be pulled back later.
+			// Branch transactions: the branch gate in processValidated has decided them; one
+			// reaching here unverified is the lagging node's catch-up exception.
 			if !tx.IsBranchTransaction() && !mineOpeningTx(tx) {
 				txLogMsg := fmt.Sprintf("tx sender %s is not known in LRB -> IGNORED", ledger.SigLock(holderID).String())
 				q.LogTx(time.Now(), txLogMsg, tx.ID())
@@ -910,14 +952,12 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 // isHolderKnownInLRB tells whether the holder owns an output in the LRB state. The inputs of the
 // transaction the holder signed are checked first: a sender spends what it owns, so the answer does
 // not depend on how many entries others have added under the holder's account.
-func (q *TxInputQueue) isHolderKnownInLRB(acc base.HolderID, inputs []base.OutputID) (ret bool) {
-	if lrb := q.GetLatestReliableBranch(); lrb != nil {
-		rdr := q.Branches().GetStateReaderForTheBranch(lrb.TxID())
-		ret = rdr.IsKnownController(ledger.SigLock(acc).ControllerID(), inputs...)
-	} else {
-		ret = true
+func (q *TxInputQueue) isHolderKnownInLRB(acc base.HolderID, inputs []base.OutputID) bool {
+	rdr := q.LRBStateReader()
+	if rdr == nil {
+		return true
 	}
-	return
+	return rdr.IsKnownController(ledger.SigLock(acc).ControllerID(), inputs...)
 }
 
 // signersChain returns the chain of a sequencer transaction when its signer controls it: the chain
@@ -953,13 +993,83 @@ func signersChain(tx *transaction.Transaction, holderID base.HolderID, output fu
 	if pcc.IsOrigin() {
 		predChainID = base.MakeOriginChainID(predID)
 	}
-	if predChainID != sd.SequencerID || pred.Lock().Name() != ledger.SigLockName {
-		return base.ChainID{}, false
-	}
-	if !bytes.Equal(pred.Lock().IndexValues()[0], ledger.SigLock(holderID).ControllerID()) {
+	if predChainID != sd.SequencerID || !lockedToHolder(pred, holderID) {
 		return base.ChainID{}, false
 	}
 	return sd.SequencerID, true
+}
+
+// lockedToHolder reports whether the output is under the holder's sigLock
+func lockedToHolder(o *ledger.Output, holderID base.HolderID) bool {
+	lock := o.Lock()
+	return lock.Name() == ledger.SigLockName && bytes.Equal(lock.IndexValues()[0], ledger.SigLock(holderID).ControllerID())
+}
+
+// admitBranch reports whether the branch's signer controls the chain it claims: by its predecessor,
+// as signersChain finds it, or by the chain's output in the LRB state. The second covers a branch
+// arriving before its predecessor milestone, which the LRB never holds. A verified branch has
+// priority at the attacher cap when it is of the current or the previous slot and its chain holds
+// the branching minimum in the LRB state.
+func (q *TxInputQueue) admitBranch(tx *transaction.Transaction) (verified, priority bool) {
+	holderID, err := tx.HolderID()
+	if err != nil {
+		return false, false
+	}
+	_, verified = signersChain(tx, holderID, q.knownOutput)
+	var lrbOut *ledger.Output
+	if rdr := q.LRBStateReader(); rdr != nil {
+		if od, err := rdr.GetUTXOForChainID(tx.SequencerTransactionData().SequencerID); err == nil {
+			lrbOut, _ = ledger.OutputFromBytes(od.Data)
+		}
+	}
+	if lrbOut == nil {
+		return verified, false
+	}
+	verified = verified || lockedToHolder(lrbOut, holderID)
+	priority = verified && tx.Slot()+1 >= ledger.TimeNow().Slot && lrbOut.TokenBalance() >= ledger.L(tx.Slot()).MinSequencerBalance
+	return
+}
+
+// firstBranchOfChainInSlot records the slot of a verified unsolicited branch under its chain and
+// reports whether it is the first of that chain in that slot. Records older than the memDAG ledger TTL
+// are pruned: an unsolicited sequencer transaction that old is dropped on arrival anyway.
+func (q *TxInputQueue) firstBranchOfChainInSlot(tx *transaction.Transaction) bool {
+	key := chainSlot{chainID: tx.SequencerTransactionData().SequencerID, slot: tx.Slot()}
+
+	q.branchesMutex.Lock()
+	defer q.branchesMutex.Unlock()
+
+	if _, seen := q.branchesSeen[key]; seen {
+		return false
+	}
+	q.branchesSeen[key] = struct{}{}
+	if key.slot > q.branchesSlot {
+		q.branchesSlot = key.slot
+		for k := range q.branchesSeen {
+			if k.slot+memdag.VertexLedgerTTLSlots() < key.slot {
+				delete(q.branchesSeen, k)
+			}
+		}
+	}
+	return true
+}
+
+// admitUnverifiedBranch reports whether an unverified branch may go on: only while this node lags,
+// its LRB at least global.BootstrapLRBLagSlots behind the clock or absent, the same test by which it
+// sees the network as stuck, and then one per clock slot.
+func (q *TxInputQueue) admitUnverifiedBranch() bool {
+	nowSlot := ledger.TimeNow().Slot
+	if lrb := q.GetLatestReliableBranch(); lrb != nil && !global.NetworkStuckAt(lrb.Stem.ID.Slot(), nowSlot) {
+		return false
+	}
+	q.branchesMutex.Lock()
+	defer q.branchesMutex.Unlock()
+
+	if q.unverifiedBranchSlot == nowSlot {
+		return false
+	}
+	q.unverifiedBranchSlot = nowSlot
+	return true
 }
 
 // knownOutput finds an output of chainID's predecessor that can be trusted before full validation: in
@@ -977,11 +1087,7 @@ func (q *TxInputQueue) knownOutput(oid base.OutputID, chainID base.ChainID) *led
 			}
 		}
 	}
-	lrb := q.GetLatestReliableBranch()
-	if lrb == nil {
-		return nil
-	}
-	rdr := q.Branches().GetStateReaderForTheBranch(lrb.TxID())
+	rdr := q.LRBStateReader()
 	if rdr == nil {
 		return nil
 	}

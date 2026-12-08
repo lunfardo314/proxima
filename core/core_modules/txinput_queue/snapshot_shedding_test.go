@@ -38,10 +38,10 @@ func TestSnapshotShedsOnlyNonSequencer(t *testing.T) {
 
 	nonSeq := makeNonSequencerTx(t, base.T(79300, 10))
 	require.False(t, nonSeq.IsSequencerTransaction())
-	require.False(t, q.shouldAttach(nonSeq, false), "an unsolicited non-sequencer transaction is shed during a snapshot")
-	require.True(t, q.shouldAttach(nonSeq, true), "a pulled one is not")
+	require.False(t, q.shouldAttach(nonSeq, false, false), "an unsolicited non-sequencer transaction is shed during a snapshot")
+	require.True(t, q.shouldAttach(nonSeq, true, false), "a pulled one is not")
 
 	branch := makeSequencerTxForCapTest(t, 79300, 0)
 	require.True(t, branch.IsBranchTransaction())
-	require.True(t, q.shouldAttach(branch, false), "a branch attaches during a snapshot")
+	require.True(t, q.shouldAttach(branch, false, false), "a branch attaches during a snapshot")
 }
