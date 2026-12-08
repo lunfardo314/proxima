@@ -33,6 +33,7 @@ type DayStores struct {
 	mu     sync.RWMutex
 	legacy *daypart // nil once deleted or when there was none
 	parts  []*daypart
+	closed bool // no store is opened once closed: a late write fails instead
 }
 
 // StoreOpener opens, creating if needed, the key-value store in dir.
@@ -139,6 +140,9 @@ func (d *DayStores) partForWrite(slot uint32) (*daypart, error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		return nil, fmt.Errorf("txstore is closed")
+	}
 	if p := d.findLocked(slot); p != nil {
 		p.users.Add(1)
 		return p, nil
@@ -349,18 +353,38 @@ func (d *DayStores) OldestSlot() (uint32, bool) {
 	return d.parts[0].first, true
 }
 
-// Close closes every store.
+// Close closes every store, each once its current readers and writers are done. Later reads find
+// nothing and later writes fail.
 func (d *DayStores) Close() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	all := d.parts
 	if d.legacy != nil {
-		_ = d.legacy.close()
-		d.legacy = nil
+		all = append([]*daypart{d.legacy}, all...)
 	}
-	for _, p := range d.parts {
+	d.legacy, d.parts, d.closed = nil, nil, true
+	d.mu.Unlock()
+	for _, p := range all {
+		p.users.Wait()
 		_ = p.close()
 	}
-	d.parts = nil
+}
+
+// RemoveEmptyMemtables deletes the empty memtable files of the Badger store in dir. A process that
+// exits without closing the store can leave one behind, and Badger then refuses to open the store
+// once ("while opening memtables ... Create a new file"). An empty file holds no data.
+func RemoveEmptyMemtables(dir string) error {
+	files, err := filepath.Glob(filepath.Join(dir, "*.mem"))
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.Size() == 0 {
+			if err := os.Remove(f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // UseDayStores tells whether the txstore under daysDir is split into day stores: when the node purges
@@ -380,6 +404,9 @@ func UseDayStores(daysDir string, purge bool) bool {
 // log stays small.
 func OpenBadgerDayStores(dir, legacyDir string, metrics global.Metrics) (*DayStores, error) {
 	return OpenDayStores(dir, legacyDir, func(storeDir string) (common.KVStore, func() error, error) {
+		if err := RemoveEmptyMemtables(storeDir); err != nil {
+			return nil, nil, err
+		}
 		opts := badger.DefaultOptions(storeDir).WithLogger(nil)
 		opts.BlockCacheSize = 32 << 20
 		opts.IndexCacheSize = 16 << 20

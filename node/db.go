@@ -90,6 +90,9 @@ func (p *ProximaNode) initTxStore() {
 		opts.IndexCacheSize = 32 << 20 // 32MB index cache limit
 		opts.NumCompactors = 2         // reduce from default 4 to lower I/O contention
 
+		if err := txstore.RemoveEmptyMemtables(dbname); err != nil {
+			p.Log().Fatalf("can't open the transaction store: %v", err)
+		}
 		db := badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(dbname, opts))
 		p.txBytesStore, closeStore = txstore.NewSimpleTxBytesStore(db, p), func() { _ = db.Close() }
 		p.Log().Infof("opened DB '%s' as transaction store", dbname)

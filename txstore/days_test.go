@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgraph-io/badger/v4"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/unitrie/adaptors/badger_adaptor"
 	"github.com/stretchr/testify/require"
@@ -159,4 +160,33 @@ func TestDayStoresDropWaitsForUsers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the drop did not finish after the iteration ended")
 	}
+}
+
+// A process that exits without closing a Badger store can leave an empty memtable file, and Badger
+// then refuses to open the store ("Create a new file"), which stopped a node's start. The day stores
+// remove such files before opening, the legacy store included; a closed DayStores refuses writes.
+func TestDayStoresEmptyMemtable(t *testing.T) {
+	root := t.TempDir()
+	legacyDir, daysDir := filepath.Join(root, "txstore"), filepath.Join(root, "txstores")
+	id := base.RandomTransactionID(false, 1, base.T(100, 1))
+	legacy := badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(legacyDir))
+	_, err := NewSimpleTxBytesStore(legacy).PersistTxBytes([]byte{1}, id)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Close())
+
+	// what the crashed process left behind
+	empty := filepath.Join(legacyDir, "00002.mem")
+	require.NoError(t, os.WriteFile(empty, nil, 0o644))
+	_, err = badger.Open(badger.DefaultOptions(legacyDir).WithLogger(nil))
+	require.ErrorContains(t, err, "Create a new file", "Badger opens a store with an empty memtable")
+	require.NoError(t, os.Truncate(empty, 0)) // the failed open sized the file; empty it again
+
+	d, err := OpenBadgerDayStores(daysDir, legacyDir, nil)
+	require.NoError(t, err)
+	require.NotNil(t, d.GetTxBytes(&id))
+
+	d.Close()
+	require.Nil(t, d.GetTxBytes(&id))
+	_, err = d.PersistTxBytes([]byte{2}, base.RandomTransactionID(false, 2, base.T(20000, 1)))
+	require.Error(t, err)
 }
