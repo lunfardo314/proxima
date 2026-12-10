@@ -96,6 +96,15 @@ func (w *Workflow) NotifyBranchCommitted(branchSlot uint32) {
 	w.syncModule.NotifyBranchCommitted(branchSlot)
 }
 
+// LRBStateReader returns the state reader of the latest reliable branch, nil when there is none.
+func (w *Workflow) LRBStateReader() multistate.IndexedStateReader {
+	lrb := w.GetLatestReliableBranch()
+	if lrb == nil {
+		return nil
+	}
+	return w.Branches().GetStateReaderForTheBranch(lrb.TxID())
+}
+
 // RecordBranchSlotFromPeers bumps the high-water mark of branch slots heard from
 // peers (monotonic max). Called by txInputQueue for validated peer branch txs.
 func (w *Workflow) RecordBranchSlotFromPeers(slot uint32) {
