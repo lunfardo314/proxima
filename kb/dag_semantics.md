@@ -352,16 +352,18 @@ Definitions, all read from transactions:
   sequencer's late-arrival policy (node policy, `kb/shared_coverage.md`) passes over a
   branch built on a milestone that arrived late. With `D` 0 nothing is shared. The
   score of a non-branch `T` is unchanged.
-- **Oracle values of a branch** (from the node release that introduces them, with no
-  activation slot, `kb/oracle_values.md`; added 2026-12-06 and amended twice on
-  2026-12-08 with the user's approval): the map key → (sequencer ID → value) derived from the
-  declarations in the sequencer outputs of the non-branch sequencer transactions of
+- **Oracle data of a branch** (from the node release that introduces it, with no
+  activation slot, `kb/oracle_data.md`; added 2026-12-06, amended twice on
+  2026-12-08 and renamed from "oracle values" on 2026-12-10 with the user's
+  approval; not the stem's tuple once called oracle data, now `DAGDeltaData`):
+  the map key → (sequencer ID → value) derived from the declarations in the
+  sequencer outputs of the non-branch sequencer transactions of
   `B`'s delta, each sequencer's declaration being the declared set of its latest
   transaction in the delta that declares anything; its keys are ranked by the
   capital of the sequencers declaring them, read off their sequencer outputs, and
   the ranked list is cut to a fixed size bound. It is a function of `B`'s delta
   only (D1, D9). A branch may commit to it on its stem; if it does, it is
-  invalid when the commitment differs, and if it does not, its oracle values are
+  invalid when the commitment differs, and if it does not, its oracle data is
   uncommitted. It enters no other value: not coverage, the score,
   eligibility, health or the latest reliable branch.
 
