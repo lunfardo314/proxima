@@ -18,6 +18,7 @@ import (
 	"github.com/lunfardo314/proxima/api/dag_explorer"
 	"github.com/lunfardo314/proxima/api/dagviz"
 	"github.com/lunfardo314/proxima/api/holders"
+	"github.com/lunfardo314/proxima/api/oracledata"
 	"github.com/lunfardo314/proxima/api/monitor"
 	"github.com/lunfardo314/proxima/core/core_modules/tippool"
 	"github.com/lunfardo314/proxima/core/workflow"
@@ -172,6 +173,7 @@ func (srv *server) registerHandlers() {
 	// Holders browser (capital per holder in the LRB): HTML page + JSON
 	// endpoint, both off unless enabled by node configuration
 	holders.Register(srv.addHandler, srv)
+	oracledata.Register(srv.addHandler)
 	// GET branch's back-chain for forward sync /get_branch_list?to_branch=<hex>&from_slot=<slot>
 	srv.addHandler(api.PathGetBranchList, srv.getBranchList)
 	// GET snapshot info /get_snapshot_info (slot, size, name)

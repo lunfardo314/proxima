@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxima oracle data</title>
+<link rel="icon" href="%FAVICON%">
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --panel: #ffffff;
+    --ink: #24262b;
+    --ink-dim: #6b6f76;
+    --ink-faint: #9aa0a6;
+    --line: #e2e2df;
+    --accent: #3f6b8a;
+    --good: #4a7c59;
+    --warn: #a8742a;
+    --bad: #a04a44;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 20px 60px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 4px; }
+  header .masthead { display: flex; flex-direction: column; gap: 3px; flex: 1 1 220px; min-width: 0; }
+  h1 { font-size: 34px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+  /* The logo is inlined, so these rules override its own size and color
+     attributes — the rule must sit on the svg itself, since a presentation
+     attribute on it beats a color inherited from the wrapper. */
+  header .logo { display: flex; flex: none; }
+  header .logo svg { display: block; width: 300px; height: auto; color: var(--ink); }
+  .sub { color: var(--ink-faint); font-size: 12px; }
+
+  /* ledger identity block: rides in the header, pushed to the far side */
+  .ident {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+    padding: 10px 13px; font-size: 12px; color: var(--ink-dim);
+    margin-left: auto; flex: none;
+  }
+  .ident div { padding: 1px 0; }
+  .ident b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  /* controls: the sort choice and reload */
+  .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 22px 0 10px; font-size: 12px; color: var(--ink-dim); }
+  .controls label { cursor: pointer; }
+  .controls input { vertical-align: -1px; margin-right: 4px; }
+  .controls button {
+    font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 10px; cursor: pointer;
+  }
+  .controls button:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* tables */
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); font-weight: 600; }
+  th.holder, td.holder { text-align: left; }
+  tr:last-child td { border-bottom: none; }
+  td.left, th.left { text-align: left; }
+  /* keys: one folded row each, unfolded into its table of declarations */
+  .key { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; margin-bottom: 8px; }
+  .key summary { cursor: pointer; padding: 9px 13px; display: flex; gap: 18px; align-items: baseline; list-style: none; }
+  .key summary::-webkit-details-marker { display: none; }
+  .key summary::before { content: '\25B8'; color: var(--ink-faint); width: 10px; }
+  .key[open] summary::before { content: '\25BE'; }
+  .key summary .name { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-width: 90px; }
+  .key summary .meta { color: var(--ink-dim); font-size: 12px; }
+  .key .body { padding: 0 13px 12px; }
+  .key .body table { border-radius: 0; }
+  .modes { font-size: 12px; color: var(--ink-dim); margin: 4px 0 8px; }
+  .modes label { cursor: pointer; margin-right: 10px; }
+  .modes input { vertical-align: -1px; margin-right: 3px; }
+  .msg { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px; color: var(--ink-dim); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .scroll { overflow-x: auto; }
+  /* click-to-copy cells hold the value in data-copy; the ID is shown in full */
+  td.copy { cursor: pointer; }
+  td.copy:hover { color: var(--accent); }
+  td.copy.copied::after { content: ' copied'; color: var(--good); font-size: 11px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .dim { color: var(--ink-faint); }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+  .note { color: var(--ink-faint); font-size: 11px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="logo"><!--LOGO--></span>
+    <div class="masthead">
+      <h1>Oracle data</h1>
+      <div class="sub">Values declared by sequencers, as committed by a branch: one row per key, ranked by the capital declaring it. Open a key for its declarations.</div>
+      <div class="sub" id="head-sub">loading…</div>
+    </div>
+    <div class="ident" id="ident"></div>
+  </header>
+
+  <div class="controls">
+    <span>branch</span>
+    <label><input type="radio" name="which" value="lrb" checked onchange="load()">latest reliable branch</label>
+    <label><input type="radio" name="which" value="back" onchange="load()">the branch before it</label>
+    <label><input type="checkbox" id="auto" checked onchange="schedule()">refresh every 10 s</label>
+    <button onclick="load()">reload</button>
+  </div>
+  <div id="keys"></div>
+</div>
+
+<script>
+let data = null;
+const openKeys = new Set();   // keys unfolded, kept across refreshes
+const modes = {};             // key -> 'none' | 'int' | 'float'
+let timer = null;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function prox(motes) {
+  const m = BigInt(motes || 0);
+  return (m / 1000000n).toLocaleString() + '.' + String(m % 1000000n).padStart(6, '0');
+}
+function bytesOf(hex) {
+  const h = hex.startsWith('0x') ? hex.slice(2) : hex;
+  const b = new Uint8Array(h.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(2 * i, 2), 16);
+  return b;
+}
+// ascii shows printable characters and a dot for any other byte
+function ascii(b) {
+  let s = '';
+  for (const c of b) s += (c >= 0x20 && c < 0x7f) ? String.fromCharCode(c) : '.';
+  return s;
+}
+// number reads the value big-endian: an unsigned integer of up to 8 bytes, or a float of 4 or 8 bytes
+function number(b, mode) {
+  if (mode === 'int') {
+    if (b.length > 8) return '-';
+    let v = 0n;
+    for (const c of b) v = (v << 8n) | BigInt(c);
+    return v.toLocaleString();
+  }
+  if (mode === 'float') {
+    const dv = new DataView(b.buffer);
+    if (b.length === 8) return String(dv.getFloat64(0, false));
+    if (b.length === 4) return String(dv.getFloat32(0, false));
+    return '-';
+  }
+  return '';
+}
+
+function capitalOf(id) { return BigInt((data.sequencers[id] || {}).capital || 0); }
+
+function render() {
+  const el = document.getElementById('keys');
+  if (!data.committed) {
+    el.innerHTML = '<div class="msg">This branch does not commit to oracle data: it was built by a sequencer on a release without it.</div>';
+    return;
+  }
+  const keys = Object.keys(data.values || {});
+  if (keys.length === 0) {
+    el.innerHTML = '<div class="msg">No oracle data: no sequencer of this branch declared a value.</div>';
+    return;
+  }
+  const rows = keys.map(k => {
+    const decl = Object.entries(data.values[k]).map(([id, v]) => ({id, v, cap: capitalOf(id)}));
+    decl.sort((a, b) => a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : (a.id < b.id ? -1 : 1));
+    return {k, decl, total: decl.reduce((s, d) => s + d.cap, 0n)};
+  });
+  rows.sort((a, b) => a.total !== b.total ? (a.total > b.total ? -1 : 1) : (a.k < b.k ? -1 : 1));
+  let h = '';
+  for (const r of rows) {
+    const mode = modes[r.k] || 'none';
+    h += '<details class="key"' + (openKeys.has(r.k) ? ' open' : '') + ' data-key="' + esc(r.k) + '" ontoggle="toggled(this)">' +
+         '<summary><span class="name">' + esc(r.k) + '</span><span class="meta">' + r.decl.length + ' sequencer' + (r.decl.length === 1 ? '' : 's') +
+         ', capital ' + prox(r.total) + ' PROX</span></summary><div class="body">' +
+         '<div class="modes">number: ' + ['none', 'int', 'float'].map(m =>
+           '<label><input type="radio" name="mode-' + esc(r.k) + '" value="' + m + '"' + (m === mode ? ' checked' : '') +
+           ' onchange="setMode(this)">' +
+           ({none: 'off', int: 'integer', float: 'float'})[m] + '</label>').join('') + '</div>' +
+         '<div class="scroll"><table><tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th>' +
+         '<th class="left">ASCII</th><th class="left">hex</th>' + (mode !== 'none' ? '<th>' + ({int: 'integer', float: 'float'})[mode] + '</th>' : '') + '</tr>';
+    for (const d of r.decl) {
+      const b = bytesOf(d.v);
+      h += '<tr><td class="left">' + esc((data.sequencers[d.id] || {}).name || '') + '</td>' +
+           '<td class="left mono" title="' + esc(d.id) + '">' + esc(d.id.slice(0, 8)) + '…</td>' +
+           '<td>' + prox(d.cap) + '</td><td class="left mono">' + esc(ascii(b)) + '</td>' +
+           '<td class="left mono">' + esc(d.v.slice(2)) + '</td>' +
+           (mode !== 'none' ? '<td class="mono">' + esc(number(b, mode)) + '</td>' : '') + '</tr>';
+    }
+    h += '</table></div></div></details>';
+  }
+  el.innerHTML = h;
+}
+function toggled(d) { d.open ? openKeys.add(d.dataset.key) : openKeys.delete(d.dataset.key); }
+function setMode(input) { modes[input.closest('details').dataset.key] = input.value; render(); }
+
+async function load() {
+  const headSub = document.getElementById('head-sub');
+  const back = document.querySelector('input[name=which]:checked').value === 'back';
+  try {
+    const r = await fetch('/api/v1/get_oracle_data' + (back ? '?back=1' : ''));
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    data = d;
+  } catch (e) {
+    data = null;
+    headSub.innerHTML = '';
+    document.getElementById('ident').innerHTML = '';
+    document.getElementById('keys').innerHTML = '<div class="msg bad">Oracle data unavailable: ' + esc(e.message) + '</div>';
+    schedule();
+    return;
+  }
+  document.getElementById('ident').innerHTML =
+    '<div>' + (back ? 'branch before the LRB' : 'latest reliable branch') + '</div>' +
+    '<div>slot <b>' + Number(data.slot).toLocaleString() + '</b></div>' +
+    '<div>keys <b>' + Object.keys(data.values || {}).length + '</b>, sequencers <b>' + Object.keys(data.sequencers || {}).length + '</b></div>';
+  headSub.innerHTML = '<span class="mono">' + esc(data.branch_id.slice(0, 16)) + '…</span> as of ' + new Date().toLocaleTimeString();
+  render();
+  schedule();
+}
+function schedule() {
+  clearTimeout(timer);
+  if (document.getElementById('auto').checked) timer = setTimeout(load, 10000);
+}
+
+load();
+</script>
+</body>
+</html>

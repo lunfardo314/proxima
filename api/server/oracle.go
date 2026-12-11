@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/lunfardo314/proxima/api"
+	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/multistate"
 	"github.com/lunfardo314/proxima/ledger/oracle"
@@ -81,25 +83,34 @@ func (c *prefixCache) resolve(prefix oracle.Prefix, rdr multistate.SugaredStateR
 
 var oraclePrefixes prefixCache
 
+// GET request format: '/api/v1/get_oracle_data?[branch=<hex txid>][&back=1]': the oracle data of the
+// branch, or of the latest reliable branch without it; back=1 takes the previous branch on its lineage.
 func (srv *server) getOracleData(w http.ResponseWriter, r *http.Request) {
 	api.SetHeader(w)
 
-	var branchID base.TransactionID
+	var bd *multistate.BranchData
 	if lst, ok := r.URL.Query()["branch"]; ok && len(lst) == 1 {
-		var err error
-		if branchID, err = base.TransactionIDFromHexString(lst[0]); err != nil {
+		branchID, err := base.TransactionIDFromHexString(lst[0])
+		if err != nil {
 			api.WriteErr(w, err.Error())
 			return
 		}
-	} else {
-		lrb := srv.GetLatestReliableBranch()
-		if lrb == nil {
-			api.WriteErr(w, "latest reliable branch (LRB) has not been found")
+		if bd = srv.findBranch(branchID); bd == nil {
+			api.WriteErr(w, fmt.Sprintf("branch %s not found", branchID.StringShort()))
 			return
 		}
-		branchID = lrb.Stem.ID.TransactionID()
+	} else if bd = srv.GetLatestReliableBranch(); bd == nil {
+		api.WriteErr(w, "latest reliable branch (LRB) has not been found")
+		return
 	}
-	resp, err := srv.oracleDataOf(branchID)
+	if r.URL.Query().Get("back") == "1" {
+		pred := bd.Stem.Output.MustStemLock().PredecessorOutputID.TransactionID()
+		if bd = srv.findBranch(pred); bd == nil {
+			api.WriteErr(w, fmt.Sprintf("previous branch %s not found", pred.StringShort()))
+			return
+		}
+	}
+	resp, err := srv.oracleDataOf(bd)
 	if err != nil {
 		api.WriteErr(w, err.Error())
 		return
@@ -112,38 +123,37 @@ func (srv *server) getOracleData(w http.ResponseWriter, r *http.Request) {
 	srv.writeResponse(w, respBin)
 }
 
-// oracleDataOf reads a branch's commitment off its stem and the oracle data from the txstore, checks
-// one against the other and names each sequencer by its full chain ID.
-func (srv *server) oracleDataOf(branchID base.TransactionID) (*api.OracleData, error) {
+func (srv *server) findBranch(branchID base.TransactionID) *multistate.BranchData {
 	if !branchID.IsBranchTransaction() {
-		return nil, fmt.Errorf("%s is not a branch", branchID.StringShort())
+		return nil
 	}
-	var stemFound bool
-	ret := &api.OracleData{BranchID: branchID.StringHex()}
-	var commitment []byte
 	for _, bd := range srv.BranchDataForSlot(branchID.Slot()) {
-		if bd.Stem.ID.TransactionID() != branchID {
-			continue
+		if bd.Stem.ID.TransactionID() == branchID {
+			return bd
 		}
-		dd, ok := bd.Stem.Output.DAGDeltaData()
-		if !ok {
-			return nil, fmt.Errorf("branch %s: stem carries no DAG delta data", branchID.StringShort())
-		}
-		ret.Committed, commitment, stemFound = dd.HasOracleCommitment, dd.OracleCommitment, true
-		break
 	}
-	if !stemFound {
-		return nil, fmt.Errorf("branch %s not found", branchID.StringShort())
+	return nil
+}
+
+// oracleDataOf reads a branch's commitment off its stem and the oracle data from the txstore, checks
+// one against the other and names each sequencer by its full chain ID, with its name and capital in
+// the branch's state.
+func (srv *server) oracleDataOf(bd *multistate.BranchData) (*api.OracleData, error) {
+	branchID := bd.Stem.ID.TransactionID()
+	dd, ok := bd.Stem.Output.DAGDeltaData()
+	if !ok {
+		return nil, fmt.Errorf("branch %s: stem carries no DAG delta data", branchID.StringShort())
 	}
-	if !ret.Committed || len(commitment) == 0 {
+	ret := &api.OracleData{BranchID: branchID.StringHex(), Slot: branchID.Slot(), Committed: dd.HasOracleCommitment}
+	if !ret.Committed || len(dd.OracleCommitment) == 0 {
 		return ret, nil // uncommitted, or committed to empty oracle data
 	}
-	ret.Commitment = hex.EncodeToString(commitment)
+	ret.Commitment = hex.EncodeToString(dd.OracleCommitment)
 	data := srv.GetOracleData(branchID)
 	if data == nil {
 		return nil, fmt.Errorf("oracle data of branch %s is not available on this node", branchID.StringShort())
 	}
-	if !bytes.Equal(oracle.Commitment(data), commitment) {
+	if !bytes.Equal(oracle.Commitment(data), dd.OracleCommitment) {
 		srv.Log().Errorf("[oracle] stored oracle data of branch %s does not match its commitment", branchID.StringShort())
 		return nil, fmt.Errorf("oracle data of branch %s is not available on this node", branchID.StringShort())
 	}
@@ -151,11 +161,13 @@ func (srv *server) oracleDataOf(branchID base.TransactionID) (*api.OracleData, e
 	if err != nil {
 		return nil, fmt.Errorf("oracle data of branch %s: %w", branchID.StringShort(), err)
 	}
-	rdr, err := srv.LatestReliableState()
+	readable, err := multistate.NewReadable(srv.StateStore(), bd.Root)
 	if err != nil {
 		return nil, err
 	}
+	rdr := multistate.MakeSugared(readable)
 	ids := make([]string, len(od.Dictionary))
+	ret.Sequencers = make(map[string]api.OracleSequencer, len(od.Dictionary))
 	for i, p := range od.Dictionary {
 		chainID, err := oraclePrefixes.resolve(p, rdr)
 		if err != nil {
@@ -163,6 +175,14 @@ func (srv *server) oracleDataOf(branchID base.TransactionID) (*api.OracleData, e
 			return nil, fmt.Errorf("oracle data of branch %s is not available: %w", branchID.StringShort(), err)
 		}
 		ids[i] = chainID.StringHex()
+		var info api.OracleSequencer
+		if o, err := rdr.GetChainOutputWithID(chainID); err == nil {
+			if sd, err := ledger.ParseSequencerData(o.Output); err == nil {
+				info.Name = sd.Name()
+			}
+			info.Capital = strconv.FormatUint(ledger.Coverage(o.Output, o.ID, o.ID.Timestamp()), 10)
+		}
+		ret.Sequencers[ids[i]] = info
 	}
 	ret.Values = make(map[string]map[string]string, len(od.Keys))
 	for _, k := range od.Keys {
