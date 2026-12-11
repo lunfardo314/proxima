@@ -31,7 +31,9 @@ const TraceTagZoneProposer = "propose-zone"
 // on left-out milestones of the previous slot, and every candidate of the other side conflicts with it.
 // So when the candidate leading on score is on another side and ahead, and conflicts with the own latest, the milestone
 // extends the own first milestone of the slot instead, which sits on the baseline state, if that one
-// takes the leader: the re-anchor of the sequencers leading on score.
+// takes the leader: the re-anchor of the sequencers leading on score. Not when a peer already holds
+// the own latest: the re-anchor would then fork the own chain, and the side that loses the next branch
+// race loses the slot for every sequencer on it.
 func (t *taskData) tryZoneProposal() *finalProposal {
 	lib := ledger.L(t.targetTs.Slot)
 	if !lib.IsPreBranchConsolidationTimestamp(t.targetTs) {
@@ -76,7 +78,11 @@ func (t *taskData) tryZoneProposal() *finalProposal {
 		}
 	}
 	if leader != nil && !full() && t.otherSideLeads(leader, extend.VID) && !folded(a, extend.VID, []*vertex.WrappedTx{leader}) && !insert(leader) {
-		if first := t.ownFirstMilestoneOfSlot(); first.VID != nil && first.VID != extend.VID && t.zoneExtendable(first) {
+		if t.heldByPeer(extend.VID) {
+			// the re-anchor would fork the own chain against a milestone peers already hold: whichever
+			// side loses, it takes the slot of every sequencer on it, so the own line stays where it is
+			t.slotData.Count("zoneReanchorHeld")
+		} else if first := t.ownFirstMilestoneOfSlot(); first.VID != nil && first.VID != extend.VID && t.zoneExtendable(first) {
 			if re := t.newZoneAttacher(first); re != nil {
 				if t.zoneInsert(re, leader) {
 					t.slotData.Count("zoneReanchor")
@@ -198,6 +204,21 @@ func (t *taskData) otherSideLeads(peer, own *vertex.WrappedTx) bool {
 	}
 	pc, oc := peer.GetLedgerCoverage(), own.GetLedgerCoverage()
 	return oc > *os && oc-*os > pc-min(pc, *ps)+oc/1000
+}
+
+// heldByPeer tells whether the latest milestone of another sequencer, in the slot of the own one,
+// has the own milestone in its past cone.
+func (t *taskData) heldByPeer(own *vertex.WrappedTx) bool {
+	ownID := t.SequencerID()
+	peers := t.LatestMilestonesDescending(func(seqID base.ChainID, vid *vertex.WrappedTx) bool {
+		return seqID != ownID && vid.Slot() == own.Slot()
+	})
+	for _, m := range peers {
+		if m.PastConeReferences(own) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownFirstMilestoneOfSlot is the earliest own non-branch milestone of the target slot in the memDAG.

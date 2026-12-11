@@ -22,7 +22,10 @@ const (
 )
 
 type extendEndorsePair struct {
-	extend  vertex.WrappedOutput
+	extend vertex.WrappedOutput
+	// older extensions, tried in order when the attacher refuses the one before: a pair abandons
+	// only the own milestones that conflict with the endorsed lineage
+	older   []vertex.WrappedOutput
 	endorse *vertex.WrappedTx
 	// the pair's baseline when it is a branch of the slot, nil otherwise
 	branch *vertex.WrappedTx
@@ -66,13 +69,23 @@ func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 			if p.endorse != nil {
 				endorse = append(endorse, p.endorse)
 			}
-			a, err := attacher.NewIncrementalAttacher("factory-first", f, syntheticTs, p.extend, endorse...)
-			if err != nil {
+			var a *attacher.IncrementalAttacher
+			for i, ext := range append([]vertex.WrappedOutput{p.extend}, p.older...) {
+				var err error
+				if a, err = attacher.NewIncrementalAttacher("factory-first", f, syntheticTs, ext, endorse...); err == nil {
+					if i < len(p.older) {
+						f.counters.Inc("firstKeptOwn")
+					}
+					p.extend = ext
+					break
+				}
 				// conflict or no baseline: rejected for the whole slot
 				mutex.Lock()
-				f.checkedCombinations.markChecked(p.extend, nil, p.endorse)
+				f.checkedCombinations.markChecked(ext, nil, p.endorse)
 				mutex.Unlock()
 				f.counters.Inc("firstPairErr")
+			}
+			if a == nil {
 				return
 			}
 			defer a.Close()
@@ -86,6 +99,10 @@ func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			f.checkedCombinations.markChecked(p.extend, nil, p.endorse)
+			if len(p.older) > 0 {
+				// the chain is planned under its last extension: resolved, it is not planned again
+				f.checkedCombinations.markChecked(p.older[len(p.older)-1], nil, p.endorse)
+			}
 			posted := f.tryPostSkeleton(roundCtx, slot, a, value, p.branch, true)
 			endorsed := "none"
 			if p.endorse != nil {
@@ -103,7 +120,7 @@ func (f *Factory) searchFirstMove(roundCtx context.Context, slot uint32) {
 // candidates in their coverage-descending order within it. For each candidate, the extensions are
 // the own outputs the own past cone offers as the chain predecessor: the chain head, the newest own
 // milestone the candidate's past cone references, and the own chain output committed in the
-// candidate's baseline branch.
+// candidate's baseline branch, tried after the own milestones of the previous slot that follow it.
 // Staying on the own branch of the slot, extending it with no endorsement, is one more option of
 // the same space. The incremental attacher decides which of them are valid.
 func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []extendEndorsePair {
@@ -128,9 +145,14 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 
 	ret := make([]extendEndorsePair, 0)
 	planned := make(map[combinationKey]struct{})
-	add := func(extend vertex.WrappedOutput, endorse *vertex.WrappedTx) {
-		key := combinationHash(extend, nil, endorse)
-		if _, already := planned[key]; already || f.checkedCombinations.isChecked(extend, nil, endorse) {
+	// a pair is planned under its last extension: for a chain of extensions, the committed own output
+	add := func(extend vertex.WrappedOutput, endorse *vertex.WrappedTx, older ...vertex.WrappedOutput) {
+		last := extend
+		if len(older) > 0 {
+			last = older[len(older)-1]
+		}
+		key := combinationHash(last, nil, endorse)
+		if _, already := planned[key]; already || f.checkedCombinations.isChecked(last, nil, endorse) {
 			return
 		}
 		planned[key] = struct{}{}
@@ -138,7 +160,7 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 		if endorse != nil {
 			br = branchOf(endorse)
 		}
-		ret = append(ret, extendEndorsePair{extend: extend, endorse: endorse, branch: br})
+		ret = append(ret, extendEndorsePair{extend: extend, older: older, endorse: endorse, branch: br})
 	}
 
 	if head != nil && head.VID.IsBranchTransaction() && head.Timestamp().Slot == slot {
@@ -174,10 +196,17 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 		if head != nil {
 			add(*head, endorse)
 		}
-		if extend, ok := newestOwnInPastCone(own, endorse); ok {
-			add(extend, endorse)
+		if committed, ok := f.committedOwnOutput(endorse); ok {
+			// Falling back to the committed output abandons every later own milestone, and peers may
+			// already hold one: the own chain then forks against it and every line holding it conflicts
+			// with the own one. So the own milestones of the previous slot after the committed output
+			// are tried first, newest first, and the committed output only when all are refused.
+			chain := extensionChain(own, head, committed, slot, func(o vertex.WrappedOutput) bool {
+				return f.checkedCombinations.isChecked(o, nil, endorse)
+			})
+			add(chain[0], endorse, chain[1:]...)
 		}
-		if extend, ok := f.committedOwnOutput(endorse); ok {
+		if extend, ok := newestOwnInPastCone(own, endorse); ok {
 			add(extend, endorse)
 		}
 	}
@@ -186,6 +215,22 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 		ret = ret[:MaxFirstMovePairs]
 	}
 	return ret
+}
+
+// extensionChain lists the extensions a first move of slot tries in order with one endorsement: the
+// own non-branch milestones of the previous slot after the committed own output, newest first, the
+// head and those already refused left out, then the committed output.
+func extensionChain(ownAscending []vertex.WrappedOutput, head *vertex.WrappedOutput, committed vertex.WrappedOutput,
+	slot uint32, refused func(vertex.WrappedOutput) bool) []vertex.WrappedOutput {
+	var ret []vertex.WrappedOutput
+	for i := len(ownAscending) - 1; i >= 0; i-- {
+		o := ownAscending[i]
+		if o.Slot()+1 == slot && !o.VID.IsBranchTransaction() && o.Timestamp().After(committed.Timestamp()) &&
+			(head == nil || o.VID != head.VID) && !refused(o) {
+			ret = append(ret, o)
+		}
+	}
+	return append(ret, committed)
 }
 
 // branchOrder ranks the branches of the slot the candidates and the extra milestones are on

@@ -37,6 +37,7 @@ func (*highWaterTestEnvironment) MaxConcurrentAttachers() int                   
 func (*highWaterTestEnvironment) GetLatestReliableBranch() *multistate.BranchData {
 	return nil
 }
+func (*highWaterTestEnvironment) LRBStateReader() multistate.IndexedStateReader { return nil }
 func (*highWaterTestEnvironment) GetVertex(base.TransactionID) *vertex.WrappedTx  { return nil }
 func (*highWaterTestEnvironment) ClockCatchUpWithLedgerTime(base.LedgerTime) bool { return false }
 func (*highWaterTestEnvironment) AttachFun() func(*transaction.Transaction, ...attacher.AttachTxOption) {
@@ -50,7 +51,9 @@ func (e *highWaterTestEnvironment) RecordBranchSlotFromPeers(slot uint32) {
 
 // TestFutureBranchDoesNotRaisePeerMark checks that a peer branch stamped ahead of the node's clock
 // does not move the slot mark of branches heard from peers, which forward sync and the sequencer's
-// start read, and that a branch of a slot the clock has reached does.
+// start read. Nor does a branch of a slot the clock has reached when its signer is not known to
+// control its chain: the key here has a chain only in a private ledger copy. That a verified branch
+// moves the mark is checked by TestForgedBranchNotStoredRelayedOrMarked.
 func TestFutureBranchDoesNotRaisePeerMark(t *testing.T) {
 	privKey := ledger.InitWithTestingLedgerData(func(p *ledger.InitParameters) {
 		p.GenesisTimeUnix -= 120
@@ -100,8 +103,7 @@ func TestFutureBranchDoesNotRaisePeerMark(t *testing.T) {
 
 	require.Zero(t, env.recordedBranchSlot, "a branch past the node's clock does not move the peers' mark")
 
-	// a branch of a slot the clock has reached is recorded: a genuine peer branch still anchors
-	// forward sync
+	// a branch of a slot the clock has reached, from a key controlling no chain this node knows
 	nextTs := base.T(origin.ID.Slot()+1, 0)
 	tx, txBytes = branch(nextTs)
 	deadline := time.Now().Add(3 * ledger.SlotDuration())
@@ -110,5 +112,5 @@ func TestFutureBranchDoesNotRaisePeerMark(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	q.fromPeer(&Input{Cmd: CmdFromPeer, PrefixTxID: tx.ID(), TxBytes: txBytes, FromPeer: source, TxMetaData: &txmetadata.TransactionMetadata{}})
-	require.Equal(t, nextTs.Slot, env.recordedBranchSlot)
+	require.Zero(t, env.recordedBranchSlot, "an unverified branch does not move the peers' mark")
 }

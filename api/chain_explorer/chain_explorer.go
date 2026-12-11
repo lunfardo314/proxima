@@ -107,8 +107,12 @@ type listResponse struct {
 	// computed — that would require walking every chain, which is what the cap
 	// avoids. The indexed-filter paths (controller/target/index_value) are
 	// naturally bounded, so this only trips there if matches exceed `max`.
-	ScanCapped bool  `json:"scan_capped"`
-	Rows       []row `json:"rows"`
+	ScanCapped bool `json:"scan_capped"`
+	// TotalBalance sums the balances of every chain matching the filters, the
+	// rows dropped because the page is full included. A lower bound when the
+	// scan budget cut the walk short, which also sets ScanCapped.
+	TotalBalance uint64 `json:"total_balance,omitempty"`
+	Rows         []row  `json:"rows"`
 }
 
 type row struct {
@@ -148,8 +152,8 @@ type sequencerInfo struct {
 	BranchInflationBonus *uint64 `json:"branch_inflation_bonus,omitempty"`
 	// Rating is the sequencer's place in the delegation rating over every
 	// sequencer in the LRB state, the one a wallet draws a random delegation
-	// target by; nil when the sequencer is not rated (inactive or leaving
-	// delegators nothing). Sequencer view only.
+	// target by; nil when a wallet would not draw it (api.DelegationRatings).
+	// Sequencer view only.
 	Rating *api.SequencerRating `json:"rating,omitempty"`
 	// Bootstrap: the output was produced by a bootstrap transaction (explicit
 	// baseline), so the sequencer does not count as active, however recent the
@@ -205,7 +209,7 @@ const (
 
 // Orders of the returned page. Balance is the default for every kind; master
 // and target group delegations by master or by target, the ones closest to
-// unfreezing first within a group; rating is the draw order of the sequencer
+// unfreezing first within a group, then balance descending; rating is the draw order of the sequencer
 // view, the unrated after the rated.
 const (
 	sortBalance = "balance"
@@ -374,6 +378,7 @@ func serveList(w http.ResponseWriter, r *http.Request, env Env) {
 		if indexValueFilter != nil && !containsIndexValue(o.Output, indexValueFilter) {
 			return
 		}
+		resp.TotalBalance += rw.Balance
 		if len(resp.Rows) < maxRows {
 			resp.Rows = append(resp.Rows, rw)
 		} else {
@@ -445,7 +450,7 @@ func serveList(w http.ResponseWriter, r *http.Request, env Env) {
 	}
 
 	if kind == kindSequencer {
-		ratings := api.DelegationRatings(candidates, lrbSlot)
+		ratings := api.DelegationRatings(candidates, lrbSlot, br.Supply, ledger.L(lrbSlot).Constants)
 		for i := range resp.Rows {
 			id, _ := base.ChainIDFromHexString(resp.Rows[i].ChainID)
 			if r, ok := ratings[id]; ok {
@@ -561,6 +566,9 @@ type utxoSeqData struct {
 	MaxFrozen *uint64 `json:"max_frozen,omitempty"`
 	// MaxFrozenDelegations is the per-epoch freeze cap, the default applied
 	MaxFrozenDelegations uint32 `json:"max_frozen_delegations"`
+	// Decommissioning and AltTarget are the decommissioning hints; AltTarget absent when none
+	Decommissioning bool   `json:"decommissioning"`
+	AltTarget       string `json:"alt_target,omitempty"`
 }
 
 // serveUTXO returns the decoded UTXO of a chain at the LRB. It is fetched by
@@ -623,6 +631,10 @@ func serveUTXO(w http.ResponseWriter, r *http.Request, env Env) {
 					EnforceFreezeBounds:  sd.IsFreezeBoundsEnforced(),
 					MaxFrozen:            sd.MaxFrozen,
 					MaxFrozenDelegations: sd.MaxFrozenDelegationsPerEpoch(),
+					Decommissioning:      sd.IsDecommissioning(),
+				}
+				if alt := sd.AlternativeTarget(); alt != nil {
+					resp.SeqData.AltTarget = alt.StringHex()
 				}
 			}
 		}

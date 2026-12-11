@@ -3,6 +3,7 @@ package consolidator
 import (
 	"testing"
 
+	"github.com/lunfardo314/proxima/api"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
@@ -129,29 +130,28 @@ func target(idByte byte, share uint16, balance uint64) txbuildercore.SequencerCa
 }
 
 // A pinned target is used when it is active and leaves anything. A random
-// draw goes by the delegation rating over the candidates leaving anything:
-// here the shares tie and the range fit decides nothing (no C1), so the uptime
-// decides the order and the best is drawn 3 times out of 6, the worst once. A sequencer leaving nothing is
+// draw goes by the delegation weight over the candidates leaving anything:
+// without C1 the capital factor is 1, so the cut alone orders them and each
+// holds tickets in proportion to 2^(-cut/20). A sequencer leaving nothing is
 // never drawn. The delegation requires exactly what the drawn target leaves:
 // the wallet is a price taker.
 func TestSelectDelegationTarget(t *testing.T) {
-	withUptime := func(c txbuildercore.SequencerCandidate, uptime uint32) txbuildercore.SequencerCandidate {
-		c.Uptime = uptime
-		return c
-	}
 	active := []txbuildercore.SequencerCandidate{
-		withUptime(target(1, 600, 10), 300), target(2, 0, 1000), withUptime(target(3, 600, 100), 360), withUptime(target(4, 600, 1), 100),
+		target(1, 990, 10), target(2, 0, 1000), target(3, 980, 100), target(4, 999, 1),
 	}
+	weight := func(i int) int64 { return txbuildercore.DelegationWeight(&active[i]) }
+	w4, w1, w3 := weight(3), weight(0), weight(2)
+	require.Equal(t, w3, txbuildercore.DelegationWeight(&txbuildercore.SequencerCandidate{ShareLeft: 1000})/2, "cut 20 is one half-life")
 
-	// eligible are 1, 3, 4 (rating by uptime: 3, 1, 4), tickets 3, 2, 1
-	for r, want := range map[int]byte{0: 3, 2: 3, 3: 1, 4: 1, 5: 4} {
-		got, err := SelectDelegationTarget(active, nil, 0, func(n int) int {
-			require.Equal(t, 6, n)
+	// eligible are 1, 3, 4, drawn in the order 4, 1, 3 (cut 1, 10, 20)
+	for r, want := range map[int64]byte{0: 4, w4 - 1: 4, w4: 1, w4 + w1 - 1: 1, w4 + w1: 3, w4 + w1 + w3 - 1: 3} {
+		got, err := SelectDelegationTarget(active, nil, 0, func(n int64) int64 {
+			require.Equal(t, w4+w1+w3, n)
 			return r
 		})
 		require.NoError(t, err)
 		require.Equal(t, want, got.ID[len(got.ID)-1], "draw %d", r)
-		require.Equal(t, uint16(600), got.ShareLeft, "the cut is what the target leaves")
+		require.Equal(t, 1000-uint16(got.Cut()), got.ShareLeft, "the cut is what the target leaves")
 	}
 
 	_, err := SelectDelegationTarget([]txbuildercore.SequencerCandidate{target(2, 0, 1)}, nil, 0, nil)
@@ -182,21 +182,23 @@ func TestSelectDelegationTargetMaxFrozen(t *testing.T) {
 	small.MaxFrozen, small.FrozenCoverage = bound(500), 400
 	open := target(3, 600, 10)
 	active := []txbuildercore.SequencerCandidate{winding, small, open}
+	// all three keep the same cut and have no C1: one weight each
+	w := txbuildercore.DelegationWeight(&open)
 
-	// amount 200 fits only the unlimited one, the single ticket
-	got, err := SelectDelegationTarget(active, nil, 200, func(n int) int {
-		require.Equal(t, 1, n)
+	// amount 200 fits only the unlimited one, the only weight drawn from
+	got, err := SelectDelegationTarget(active, nil, 200, func(n int64) int64 {
+		require.Equal(t, w, n)
 		return 0
 	})
 	require.NoError(t, err)
 	require.Equal(t, open.ID, got.ID)
-	// amount 100 also fits the one with room left: two eligible, three tickets
-	got, err = SelectDelegationTarget(active, nil, 100, func(n int) int {
-		require.Equal(t, 3, n)
+	// amount 100 also fits the one with room left: two eligible, two weights
+	got, err = SelectDelegationTarget(active, nil, 100, func(n int64) int64 {
+		require.Equal(t, 2*w, n)
 		return 0
 	})
 	require.NoError(t, err)
-	require.Equal(t, small.ID, got.ID, "the larger balance rates first")
+	require.Equal(t, small.ID, got.ID, "equal weights: the smaller chain ID comes first")
 
 	_, err = SelectDelegationTarget(active, &winding.ID, 1, nil)
 	require.ErrorContains(t, err, "no room")
@@ -217,8 +219,8 @@ func TestDrawDelegationTargetCountCap(t *testing.T) {
 		checked = append(checked, c.ID)
 		return c.ID != full.ID, nil
 	}
-	// the first draw picks the larger balance, which is full; the redraw has one ticket left
-	got, err := DrawDelegationTarget(active, nil, 0, func(n int) int { return 0 }, room)
+	// equal weights: the first draw picks the smaller chain ID, which is full; the redraw has one candidate left
+	got, err := DrawDelegationTarget(active, nil, 0, func(n int64) int64 { return 0 }, room)
 	require.NoError(t, err)
 	require.Equal(t, open.ID, got.ID)
 	require.Equal(t, []base.ChainID{full.ID, open.ID}, checked)
@@ -227,6 +229,13 @@ func TestDrawDelegationTargetCountCap(t *testing.T) {
 	_, err = DrawDelegationTarget(active, &full.ID, 0, nil, room)
 	require.ErrorContains(t, err, "max_frozen_delegations")
 
-	_, err = DrawDelegationTarget([]txbuildercore.SequencerCandidate{full}, nil, 0, func(n int) int { return 0 }, room)
+	_, err = DrawDelegationTarget([]txbuildercore.SequencerCandidate{full}, nil, 0, func(n int64) int64 { return 0 }, room)
 	require.Error(t, err, "nothing left to draw")
+}
+
+// The node's monitor and chain explorer rate delegation targets for the delegation
+// size a consolidator grows its delegations to by default, so that the C2 filter
+// leaves out the same sequencers the wallet does.
+func TestRatingDelegationAmountIsDefaultTargetSize(t *testing.T) {
+	require.EqualValues(t, DefaultTargetSizePROX, api.RatingDelegationPROX)
 }

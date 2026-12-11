@@ -319,6 +319,8 @@ func (k *Consolidator) classify(dels []*ownDelegation, market map[base.ChainID]t
 		switch {
 		case !active:
 			d.stale = fmt.Sprintf("sequencer %s is not active", d.view.Target.StringShort())
+		case t.Decommissioning && (k.cfg.DelegateTo == nil || d.view.Target != *k.cfg.DelegateTo):
+			d.stale = fmt.Sprintf("sequencer %s is decommissioning", d.view.Target.StringShort())
 		case t.ShareLeft < d.view.RequiredInflationCut:
 			d.stale = fmt.Sprintf("sequencer %s leaves %d promille, the delegation requires %d",
 				d.view.Target.StringShort(), t.ShareLeft, d.view.RequiredInflationCut)
@@ -391,21 +393,65 @@ func (k *Consolidator) listOwnDelegations(holderID base.HolderID) ([]*ownDelegat
 // configured one, or one drawn by the delegation rating among those asking a
 // tag-along fee within the ceiling, since a stop request pays the target's
 // fee. The delegation then requires exactly what it leaves. amount is what the
-// delegation will hold.
-func (k *Consolidator) chooseDelegationTarget(market map[base.ChainID]txbuildercore.SequencerCandidate, amount uint64) (txbuildercore.SequencerCandidate, error) {
-	active := candidateList(market)
-	if k.cfg.DelegateTo == nil {
-		active = txbuildercore.FeeAtMost(active, k.cfg.TagAlongMaxFee)
+// delegation will hold. from is the target the delegation is moved away from, nil
+// for a new one: when it is decommissioning or down, its alt_target is taken if
+// eligible, before the draw (kb/seq_decommission.md).
+func (k *Consolidator) chooseDelegationTarget(market map[base.ChainID]txbuildercore.SequencerCandidate, amount uint64, from *base.ChainID) (txbuildercore.SequencerCandidate, error) {
+	countRoom := FreezeCountRoom(k.c, k.lib, k.consts, k.nowSlot())
+	if k.cfg.DelegateTo != nil {
+		if t, ok := market[*k.cfg.DelegateTo]; ok && t.Decommissioning {
+			k.logf("warning: the configured sequencer %s is decommissioning", t.ID.StringShort())
+		}
+		return DrawDelegationTarget(candidateList(market), k.cfg.DelegateTo, amount, rand.Int63n, countRoom)
 	}
-	return DrawDelegationTarget(active, k.cfg.DelegateTo, amount, rand.Intn,
-		FreezeCountRoom(k.c, k.lib, k.consts, k.nowSlot()))
+	if from != nil {
+		if cur, ok := k.sequencers[*from]; ok {
+			alt, why := AlternativeTarget(cur, k.sequencers, k.lrbSlot, k.consts.DelegationEpochSlots, amount, k.cfg.TagAlongMaxFee)
+			if alt != nil {
+				if ok, err := countRoom(*alt); err == nil && ok {
+					k.logf("sequencer %s is decommissioning or down: its alt_target %s is taken", from.StringShort(), alt.ID.StringShort())
+					return *alt, nil
+				}
+				why = fmt.Sprintf("alt_target %s has every epoch it can freeze into at its max_frozen_delegations cap", alt.ID.StringShort())
+			}
+			if why != "" {
+				k.logf("warning: sequencer %s: %s; drawing a random target", from.StringShort(), why)
+			}
+		}
+	}
+	return DrawDelegationTarget(txbuildercore.FeeAtMost(candidateList(market), k.cfg.TagAlongMaxFee), nil, amount, rand.Int63n, countRoom)
+}
+
+// AlternativeTarget returns the alt_target of the sequencer cur when cur is decommissioning or
+// down and the alternative passes what a random target must, without the draw: active, not
+// decommissioning, leaving something, able to freeze, room for amount under max_frozen, a
+// tag-along fee within maxFee. One hop: the alternative's own alt_target is never read. The
+// per-epoch count cap needs a query and is the caller's. why is empty when the hint does not
+// apply, and otherwise says why the alternative is not taken; all is every sequencer listed.
+func AlternativeTarget(cur txbuildercore.SequencerCandidate, all map[base.ChainID]txbuildercore.SequencerCandidate,
+	lrbSlot, epochSlots uint32, amount, maxFee uint64) (alt *txbuildercore.SequencerCandidate, why string) {
+	if cur.AltTarget == nil || !(cur.Decommissioning || cur.Down(lrbSlot, epochSlots)) {
+		return nil, ""
+	}
+	a, ok := all[*cur.AltTarget]
+	switch {
+	case !ok || a.ID == cur.ID:
+		return nil, fmt.Sprintf("alt_target %s is not a sequencer chain in the LRB state", cur.AltTarget.StringShort())
+	case !a.Active(lrbSlot):
+		return nil, fmt.Sprintf("alt_target %s is not active", a.ID.StringShort())
+	case len(txbuildercore.DelegationCandidates([]txbuildercore.SequencerCandidate{a}, 0, amount)) == 0:
+		return nil, fmt.Sprintf("alt_target %s is decommissioning, leaves delegators nothing, cannot freeze or has no room for %s", a.ID.StringShort(), util.Prox(amount))
+	case a.MinimumFee > maxFee:
+		return nil, fmt.Sprintf("alt_target %s asks a tag-along fee above the ceiling", a.ID.StringShort())
+	}
+	return &a, ""
 }
 
 // DrawDelegationTarget is SelectDelegationTarget followed by the per-epoch count
 // cap check of the chosen target, which needs a query and so is made for that
 // one only: a drawn target without room is dropped and the draw repeated, a
 // pinned one is refused.
-func DrawDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int,
+func DrawDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64,
 	hasCountRoom func(c txbuildercore.SequencerCandidate) (bool, error)) (txbuildercore.SequencerCandidate, error) {
 	for {
 		t, err := SelectDelegationTarget(active, pinned, amount, draw)
@@ -457,11 +503,12 @@ func FreezeCountRoom(clnt *client.APIClient, lib *txbuildercore.Library[any], co
 
 // SelectDelegationTarget applies the rule of chooseDelegationTarget to the
 // active candidates: a pinned target must leave something and have room for
-// amount under its max_frozen bound; otherwise the candidates that do are
-// rated and one is drawn, draw(n) returning a number in [0, n). Split out from
+// amount under its max_frozen bound; otherwise one of the candidates that do,
+// and that the amount does not lift above C2, is drawn by its delegation
+// weight, draw(n) returning a number in [0, n). Split out from
 // the fetch so the rule can be exercised directly, and shared with the miner,
 // which places its reward by the same rule.
-func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int) (txbuildercore.SequencerCandidate, error) {
+func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64) (txbuildercore.SequencerCandidate, error) {
 	if pinned != nil {
 		for _, c := range active {
 			if c.ID != *pinned {
@@ -488,8 +535,7 @@ func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *b
 		return txbuildercore.SequencerCandidate{}, fmt.Errorf("none of the %d active sequencers leaves delegators anything and has room for %s", len(active), util.Prox(amount))
 	}
 	eligible = txbuildercore.WithinLotteryRange(eligible, amount)
-	rated := txbuildercore.RateSequencers(eligible, txbuildercore.DelegationCriteria(amount))
-	return txbuildercore.DrawSequencer(rated, draw).SequencerCandidate, nil
+	return txbuildercore.DrawWeighted(txbuildercore.WeighDelegationTargets(eligible), draw).SequencerCandidate, nil
 }
 
 // topUpDelegation adds the amount to an existing delegation and re-delegates
@@ -498,7 +544,7 @@ func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *b
 // retarget, and re-rolling keeps delegations spread over sequencers and routes
 // around any that is at its per-epoch cap.
 func (k *Consolidator) topUpDelegation(d *ownDelegation, p *plan, amount uint64, market map[base.ChainID]txbuildercore.SequencerCandidate) []base.OutputID {
-	target, err := k.chooseDelegationTarget(market, d.balance+amount)
+	target, err := k.chooseDelegationTarget(market, d.balance+amount, &d.view.Target)
 	if err != nil {
 		k.logf("top-up deferred: %v", err)
 		return nil
@@ -545,7 +591,7 @@ func (k *Consolidator) topUpDelegation(d *ownDelegation, p *plan, amount uint64,
 // returned to the wallet when there is none: left alone it would sit idle for
 // good.
 func (k *Consolidator) retargetDelegation(d *ownDelegation, dels []*ownDelegation, market map[base.ChainID]txbuildercore.SequencerCandidate) []base.OutputID {
-	target, err := k.chooseDelegationTarget(market, d.balance)
+	target, err := k.chooseDelegationTarget(market, d.balance, &d.view.Target)
 	if err != nil {
 		k.logf("re-delegation of %s deferred: %v", d.view.ChainID.StringShort(), err)
 		return nil
@@ -651,7 +697,7 @@ func (k *Consolidator) releaseDelegation(d *ownDelegation) []base.OutputID {
 // its balance joins the larger one, which is re-delegated; the tag-along fee
 // comes out of the combined balance.
 func (k *Consolidator) mergeDelegations(into, kill *ownDelegation, market map[base.ChainID]txbuildercore.SequencerCandidate) []base.OutputID {
-	target, err := k.chooseDelegationTarget(market, into.balance+kill.balance)
+	target, err := k.chooseDelegationTarget(market, into.balance+kill.balance, &into.view.Target)
 	if err != nil {
 		k.logf("merge of %s into %s deferred: %v", kill.view.ChainID.StringShort(), into.view.ChainID.StringShort(), err)
 		return nil
@@ -752,7 +798,7 @@ func (k *Consolidator) composeDelegationSuccessor(d *ownDelegation, target txbui
 
 // createDelegation puts the amount into a fresh delegation chain.
 func (k *Consolidator) createDelegation(p *plan, amount uint64, market map[base.ChainID]txbuildercore.SequencerCandidate) []base.OutputID {
-	target, err := k.chooseDelegationTarget(market, amount)
+	target, err := k.chooseDelegationTarget(market, amount, nil)
 	if err != nil {
 		k.logf("delegation deferred: %v", err)
 		return nil

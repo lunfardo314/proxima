@@ -559,7 +559,7 @@ func TestPickDelegationTarget(t *testing.T) {
 	a := txbuildercore.SequencerCandidate{ID: base.ChainID{1}, ShareLeft: 900}
 	b := txbuildercore.SequencerCandidate{ID: base.ChainID{2}, ShareLeft: 950}
 	active := []txbuildercore.SequencerCandidate{a, b}
-	first := func(int) int { return 0 }
+	first := func(int64) int64 { return 0 }
 
 	got, fellBack, err := pickDelegationTarget(active, &a.ID, 0, first, anyRoom)
 	require.NoError(t, err)

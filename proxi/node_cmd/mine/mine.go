@@ -422,6 +422,7 @@ type miner struct {
 	cfg           consolidator.Config // the consolidator's settings decide where the reward goes
 	known         bool                // the ledger knows this wallet's holder (set once true)
 	pinnedDown    bool                // the configured delegation target is unavailable and the draw stands in; logged once each way
+	pinnedDecomm  bool                // the configured delegation target is decommissioning; logged once each way
 	ownDown       bool                // the own sequencer is not active and rewards go into delegations; logged once each way
 	noTarget      bool                // no active sequencer can take the reward and the loop waits; logged once each way
 	prover        *vrf.Prover         // the wallet key, expanded once for the hot loop

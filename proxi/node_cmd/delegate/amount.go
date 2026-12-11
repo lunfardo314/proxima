@@ -55,11 +55,12 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 
 	requiredCut := delegatorCut(cmd)
 	if targetChainIDStr == "" {
-		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, amount)
+		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, amount, nil)
 		glb.AssertNoError(err)
 	} else {
 		targetSeqID, err = base.ChainIDFromHexString(targetChainIDStr)
 		glb.Assertf(err == nil, "failed parsing target chainID: %v", err)
+		warnIfDecommissioning(targetSeqID)
 	}
 
 	consts := glb.GetLedgerConstants()
@@ -201,11 +202,42 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 // chooseRandomSequencerForDelegation draws the target by the delegation
 // rating (kb/sequencer_rating.md) among the sequencers active in the LRB
 // state that leave a delegator at least requiredCut and have room for amount
-// under their max_frozen bound.
-func chooseRandomSequencerForDelegation(requiredCut uint16, amount uint64) (base.ChainID, error) {
-	active, _, err := glb.FetchSequencerCandidates()
+// under their max_frozen bound. from is the target the delegation leaves, nil
+// for a new one: when it is decommissioning or down, its eligible alt_target
+// is taken instead of the draw (kb/seq_decommission.md).
+func chooseRandomSequencerForDelegation(requiredCut uint16, amount uint64, from *base.ChainID) (base.ChainID, error) {
+	all, lrbSlot, err := sequencerListing()
 	if err != nil {
 		return base.ChainID{}, err
+	}
+	active := make([]txbuildercore.SequencerCandidate, 0, len(all))
+	for _, c := range all {
+		if c.Active(lrbSlot) {
+			active = append(active, c)
+		}
+	}
+	if from != nil {
+		if cur, ok := all[*from]; ok {
+			alt, why := consolidator.AlternativeTarget(cur, all, lrbSlot, glb.GetLedgerConstants().DelegationEpochSlots, amount, glb.GetTagAlongMaxFee())
+			if alt != nil && alt.ShareLeft < requiredCut {
+				why = fmt.Sprintf("alt_target %s leaves %d promille, under the required %d", alt.ID.StringShort(), alt.ShareLeft, requiredCut)
+				alt = nil
+			}
+			if alt != nil {
+				ok, err := countRoomNow()(*alt)
+				if err != nil {
+					return base.ChainID{}, err
+				}
+				if ok {
+					glb.Infof("sequencer %s is decommissioning or down: its alt_target %s is taken", from.StringShort(), alt.ID.StringShort())
+					return alt.ID, nil
+				}
+				why = fmt.Sprintf("alt_target %s has every epoch it can freeze into at its max_frozen_delegations cap", alt.ID.StringShort())
+			}
+			if why != "" {
+				glb.Infof("warning: sequencer %s: %s; drawing a random target", from.StringShort(), why)
+			}
+		}
 	}
 	// a stop request pays the target's tag-along fee: targets asking more than the ceiling are left out
 	eligible := txbuildercore.DelegationCandidates(txbuildercore.FeeAtMost(active, glb.GetTagAlongMaxFee()), requiredCut, amount)
@@ -213,13 +245,59 @@ func chooseRandomSequencerForDelegation(requiredCut uint16, amount uint64) (base
 		return base.ChainID{}, fmt.Errorf("none of the %d sequencers active in the last %d slots leaves delegators at least %d promille and has room for %s under its max_frozen bound",
 			len(active), txbuildercore.ActiveSequencerSlots, max(requiredCut, 1), util.Prox(amount))
 	}
-	drawn, err := consolidator.DrawDelegationTarget(eligible, nil, amount, rand.Intn, countRoomNow())
+	drawn, err := consolidator.DrawDelegationTarget(eligible, nil, amount, rand.Int63n, countRoomNow())
 	if err != nil {
 		return base.ChainID{}, err
 	}
-	glb.Infof("target sequencer drawn by rating among %d candidates: %s (leaves %d promille)",
+	glb.Infof("target sequencer drawn by price and capital fit among %d candidates: %s (leaves %d promille)",
 		len(eligible), drawn.ID.StringShort(), drawn.ShareLeft)
 	return drawn.ID, nil
+}
+
+// sequencerListing is every sequencer in the LRB state, active or not, by chain ID, and the LRB slot.
+func sequencerListing() (map[base.ChainID]txbuildercore.SequencerCandidate, uint32, error) {
+	outs, lrbID, err := glb.GetClient().GetAllSequencerOutputs()
+	if err != nil {
+		return nil, 0, err
+	}
+	consts := glb.GetLedgerConstants()
+	active, inactive := apiclient.SequencerCandidates(outs, lrbID, consts.MinSequencerBalance, consts.MinSequencerCoverage)
+	ret := make(map[base.ChainID]txbuildercore.SequencerCandidate, len(active)+len(inactive))
+	for _, c := range append(active, inactive...) {
+		ret[c.ID] = c
+	}
+	return ret, lrbID.Slot(), nil
+}
+
+// warnIfDecommissioning warns when a target chosen by the holder carries the decommissioning
+// hint: it is still used, and still freezes while it has room.
+func warnIfDecommissioning(seqID base.ChainID) {
+	o, _, err := glb.GetClient().GetChainOutput(seqID)
+	if err != nil {
+		return
+	}
+	if sd, err := ledger.ParseSequencerData(o.Output); err == nil && sd.IsDecommissioning() {
+		alt := "none"
+		if a := sd.AlternativeTarget(); a != nil {
+			alt = a.String()
+		}
+		glb.Infof("warning: sequencer %s is decommissioning (alt_target %s)", seqID.String(), alt)
+	}
+}
+
+// targetHint is " (decommissioning)", " (down)" or both for a delegation target, empty otherwise.
+func targetHint(c txbuildercore.SequencerCandidate, known bool, lrbSlot uint32) string {
+	ret := ""
+	if !known {
+		return " (not a sequencer in the LRB state)"
+	}
+	if c.Decommissioning {
+		ret += " (decommissioning)"
+	}
+	if c.Down(lrbSlot, glb.GetLedgerConstants().DelegationEpochSlots) {
+		ret += " (down)"
+	}
+	return ret
 }
 
 // countRoomNow is the per-epoch count cap check of a target at the current slot.

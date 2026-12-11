@@ -181,6 +181,12 @@ func printSequencerData(seqUTXO *ledger.OutputWithChainID) {
 		glb.Infof("    max_frozen     frozen coverage bound:     unlimited (frozen now %s)", util.ProxSigned(frozen))
 	}
 	glb.Infof("    max_frozen_delegations  freezes per epoch:  %d", sd.MaxFrozenDelegationsPerEpoch())
+	glb.Infof("    decommissioning  plans to stop:           %v (a hint for delegating wallets)", sd.IsDecommissioning())
+	if alt := sd.AlternativeTarget(); alt != nil {
+		glb.Infof("    alt_target     suggested to delegators:   %s", alt.String())
+	} else {
+		glb.Infof("    alt_target     suggested to delegators:   none")
+	}
 
 	unknown := sd.UnknownKeys()
 	if len(unknown) == 0 {

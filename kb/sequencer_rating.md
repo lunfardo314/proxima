@@ -1,17 +1,6 @@
 # Sequencer rating — choosing a delegation or tag-along target
 
-> **LIVE** — approved and **built 2026-09-20**, verified against the testnet
-> with `proxi node seq_rating`. Replaces the four wallet-side random target
-> pickers (§6) with one rank-based rating computed from the sequencer list the
-> wallet already fetches. Wallet-side only; a node endpoint is deferred (§8).
-> **Liveness criteria added 2026-10-17**: the transit count and the transit
-> rate capped at the candidates' median (§4.3), the price reweighted to as
-> much as the rest together. **Transit count capped at the median too,
-> 2026-10-19**: sequencers running the minimum pace led it without being any
-> more alive (`kb/research/branch-bias.md`). **Balance halved against
-> liveness, 2026-10-19**: each liveness criterion now weighs 2, balance and
-> DE 1, the price as much as the rest (6 and 5); a sequencer mining into
-> itself led the rating on its own rewards.
+> **LIVE** — built 2026-09-20, verified against the testnet with `proxi node seq_rating`. One rating per kind of target, computed wallet-side from the sequencer list the wallet already fetches; the node shows the same numbers on the monitor and the chain explorer (§8). **Tag-along**: a rank sum (§4), unchanged since 2026-10-19. **Delegation, since 2026-12-11** (`fix/delegation-rating`, release v1.9.3): no rank sum any more; each candidate is drawn in proportion to `2^(-cut/20) x capital factor`, the capital factor being the slope of the lottery curve of library upgrade 9 floored at 1 (§5). It replaces the rank sum over cut (x2), uptime and range fit of upgrade 9, which itself had replaced share x6, balance, DE ratio and the two liveness criteria.
 
 ## 1. Problem
 
@@ -26,6 +15,8 @@ slots) on top.
 
 One rating, built from several criteria, softens the price signal instead of
 removing it, and gives every picker the same notion of a good target.
+
+For a delegation the user's view of 2026-12-11 sharpened this: the price is what matters to a delegator, softened only by where the capital is needed (§5), and every picker still shares one rule.
 
 ## 2. Data
 
@@ -42,6 +33,8 @@ transaction ID. Everything the rating needs is on that output:
 | last settled milestone | the slot of the output ID |
 | transit count T | chain constraint, transition counter: +1 per transit, enforced by `chain()` |
 | chain origin slot | chain constraint, origin slot: preserved by `chain()` |
+| C1 | `LotteryC1` of the LRB supply, served beside the list |
+| minimum sequencer balance and coverage | the ledger constants (`MinSequencerBalance`, `MinSequencerCoverage`) |
 
 Nothing else is fetched. In particular the tippool's "last known sequencer
 data" (`/last_known_milestones`) is no longer consulted by the pickers: it
@@ -64,22 +57,27 @@ the LRB state is recent without being activity. The node reads the flag off the
 stored transaction (`api.ProducedByBootstrapTx`) and the sequencer list carries
 it as `bootstrap`; `SequencerCandidate.Bootstrap` makes `Active` false.
 
-For a **delegation** target one more gate applies: it leaves delegators
-something (share > 0). There is **no price floor**: the consolidating wallet
-is a price taker (`kb/consolidate.md`), the delegation requires exactly what
-the drawn target leaves, and the share is one criterion among five, so a
-dear sequencer is drawn less often, not never. `delegate.minimum_cut` is not
-read by any picker.
+For a **delegation** target more gates apply, all of them filters (`DelegationCandidates`, `WithinLotteryRange` in `ledger/txbuildercore/seq_rating.go`):
+
+- it keeps a cut and leaves delegators something (0 < cut < 1000 promille): a target keeping no cut would be favoured for running at a loss;
+- it is not decommissioning (`kb/seq_decommission.md`, phase C, since 2026-12-07);
+- it can freeze: own balance at least the ledger's minimum sequencer balance, or own balance plus frozen coverage at least the minimum coverage of library upgrade 7 (`CanFreeze`);
+- its `max_frozen` bound leaves room for the amount (`HasRoomFor`); a per-epoch count cap is checked for the drawn target only, which is dropped and the draw repeated when it is full;
+- the delegation does not lift its capital (own balance plus frozen coverage) above C2 = 2·C1, the upper end of the lottery's efficient range, where half of what exceeds C2 is lost to the lottery. When no candidate stays within C2 all are kept, so a delegation is never left without a target.
+
+There is **no price floor**: the consolidating wallet is a price taker (`kb/consolidate.md`), the delegation requires exactly what the drawn target leaves, and a dear sequencer is drawn less often, not never. `delegate.minimum_cut` is not read by any picker.
+
+**Uptime is not a gate and not a criterion** (since 2026-12-11). A sequencer must be alive to freeze a delegation, and the activity gate above sees that; missed slots are the sequencer's own loss, since it earns no inflation while down. A target that goes down before freezing is re-delegated by the consolidator's tidy rules (`kb/consolidate.md`).
 
 The one exception is `proxi node delegate`, whose `--cut` flag (default
 `delegate.minimum_cut`, 900) fixes the cut the delegation is built with: a
 target leaving less would never freeze it, so its picker drops those first.
 That is a construction constraint of that command, not a policy.
 
-A pinned target (a configured sequencer ID) bypasses the rating but not the
-gates, exactly as today.
+A pinned target (a configured sequencer ID) bypasses the draw but not the
+gates, except the C2 filter.
 
-## 4. Rating
+## 4. Tag-along rating
 
 Given N candidates and M criteria, each criterion sorts the candidates and the
 **rank** C(i, j) of candidate i by criterion j is its 1-based position in that
@@ -90,8 +88,10 @@ sum
     R(i) = Σ_j W_j · C(i, j)
 
 with the **price criterion weighing as much as all the others together**
-(6 in the delegation rating, 5 in the tag-along one), each liveness criterion
-at 2 and balance and DE at 1.
+(5), each liveness criterion at 2 and balance at 1. Until 2026-12-11 the
+delegation target was rated the same way (§5 says why it no longer is); the
+history below is from that time.
+
 Weights are constants in the code, not a config key. Equal weights were the
 first cut; on the testnet, nine sequencers of which five hold genesis-sized
 balances, the balance and the frozen-to-balance ratio agreed on every
@@ -117,37 +117,20 @@ Rank sums are scale free, so a balance in the billions and a share in
 promille mix without units, and one absurd value moves its owner by one rank,
 not by orders of magnitude.
 
-### 4.1 Delegation criteria
-
-| j | Criterion | Order | W | Why |
-|---|-----------|-------|---|-----|
-| 1 | share left to delegators | descending | 6 | the price |
-| 2 | balance | descending | 1 | skin in the game; the only stake-weighted component, and the only thing that costs a sequencer splitting into several identities |
-| 3 | DE ratio = frozen coverage / balance | **ascending** | 1 | spreading: a high ratio means the sequencer is already crowded, carries more delegation transitions per slot, and has less of its own capital behind each delegated token. A delegator earns the same per token anywhere at the same cut, so the crowded one is not worth more |
-
-The ratio is compared as a fraction, `frozen_i · balance_j` against
-`frozen_j · balance_i` in 128-bit arithmetic, so no float and no division. A
-zero balance ranks last under criteria 2 and 3.
-
-Descending balance with ascending DE also keeps the two from being one
-criterion counted twice.
-
-Criteria 4 and 5 are the liveness criteria of §4.3, at weight 2 each.
-
-### 4.2 Tag-along criteria
+### 4.1 Tag-along criteria
 
 | j | Criterion | Order | W | Why |
 |---|-----------|-------|---|-----|
 | 1 | minimum fee | ascending | 5 | the price the wallet pays on every transaction |
-| 2 | balance | descending | 1 | as above |
-| 3 | transit count, capped | descending | 2 | §4.3 |
-| 4 | transit rate, capped | descending | 2 | §4.3 |
+| 2 | balance | descending | 1 | skin in the game; the only thing that costs a sequencer splitting into several identities |
+| 3 | transit count, capped | descending | 2 | §4.2 |
+| 4 | transit rate, capped | descending | 2 | §4.2 |
 
-No share, no DE: neither means anything for a fee output. Liveness matters at
+No share and no frozen coverage: neither means anything for a fee output. Liveness matters at
 least as much here as for a delegation: a tag-along is delivered only by a
 sequencer that keeps running.
 
-### 4.3 Liveness criteria
+### 4.2 Liveness criteria
 
 Among the active sequencers, prefer those with the most experience of staying
 alive. Both read off the chain constraint, which the ledger enforces, so a
@@ -184,7 +167,33 @@ The cost: a new sequencer ranks last on T for a long time. The linear draw
 never leaves it out, and T/L lets one with full uptime rank first on the
 other liveness criterion, but entry is slower than on price alone.
 
-## 5. The draw
+## 5. Delegation weight
+
+Every eligible candidate (§3) gets a weight and is drawn in proportion to it:
+
+    weight = 2^(-cut / 20) · capitalFactor(x)
+
+**The price.** The cut is in promille (1000 − share left). Every 20 promille (`DelegationCutHalfLife`) halve the odds: cuts of 1, 10, 30, 40 and 50 promille weigh about 0.97, 0.71, 0.35, 0.25 and 0.18. The cut is the only thing that really matters to a delegator: a delegator earns the same per token at any target of the same cut, provided the target is alive to freeze the delegation, which §3 already demands. A half-life of 10 promille was considered and rejected as too steep: on the network of 2026-12-11 it gave the cheapest sequencer 27% of the draws and every 50-promille one under 1%.
+
+**The capital factor.** x is the candidate's own balance plus frozen coverage, C1 = supply / 110 (`LotteryC1`), C2 = 2·C1. The factor is the slope of the lottery curve g (`kb/library_upgrade9.md`, Annex A) floored at 1:
+
+| x | capitalFactor |
+|---|---------------|
+| up to C1/2 | 1 |
+| C1/2 to C1 | 1/2 + x/C1, rising linearly to 1.5 |
+| C1 to C2 | 1 |
+| above C2 | left out by §3 |
+| C1 unknown (0) | 1 |
+
+The network wants capital redistributed into the lottery's efficient range, and new sequencers to grow by new delegations. Where g is steepest, just below C1, a delegation adds most to the target's weight in the lottery, so those sequencers weigh most. The floor at 1 keeps a newcomer with little capital, where g's slope is 1/2, from being punished for it. The factor is read at the capital before the delegation, so it does not depend on the amount; only the C2 filter does.
+
+**Arithmetic.** Integer only, so every wallet and the node compute the same weights: the cut part is a table of 2^(32 − r/20) for r in 0..19, shifted right by cut / 20; the factor is fixed point with `CapitalFactorOne` = 2^16, its slope computed in 128 bits. The product is at most 1.5·2^48 and floored at 1, so no eligible candidate is ever left out and the total over any realistic list fits in an int64.
+
+**Draw order.** Weight descending, ties by chain ID, so the list is the same on every wallet; the draw takes a `func(n int64) int64` (`rand.Int63n`) returning a ticket in [0, total).
+
+**Shape**, computed on 2026-12-11 for a 10,000 PROX delegation, 20 of 42 active sequencers qualifying: the 1-promille sequencer 14%, a 5-promille one 12%, two others 10% each, cut-30 sequencers 5%, cut-40 4%, cut-50 3% each. Under the rank sum it replaced, the 1-promille sequencer drew 6% and a 40-promille one 9%, and a 5-promille one 2% for having missed 11 slots. The test `TestWeighDelegationTargets` keeps the shape, not the numbers: price first, a 10-promille sequencer just below C1 above a 1-promille newcomer, 50 promille under a fifth of the cheapest.
+
+## 6. Tag-along draw
 
 Candidates are sorted by R ascending, ties broken by chain ID so the order is
 the same on every wallet. The candidate in position p (1-based) is drawn with
@@ -202,72 +211,41 @@ two defects: with few sequencers a quartile is one sequencer taking half the
 flow, and a flat bottom share pays every cheap extra identity the same
 regardless of where it lands.
 
-The draw is re-made on every action, as today: nothing is cached across
-ticks, and a top-up re-rolls its target (`kb/consolidate.md`, tidying).
+Both draws are re-made on every action: nothing is cached across ticks, and a
+top-up re-rolls its target (`kb/consolidate.md`, tidying).
 
-## 6. Call sites
+## 7. Call sites
 
-| Picker today | Rule today | After |
-|--------------|-----------|-------|
-| `consolidator/delegate.go`, `selectDelegationTarget` | tippool activity within 3 slots, weight = share left | delegation rating |
-| `consolidator/consolidator.go`, tag-along `random` | tippool activity within 3 slots, uniform | tag-along rating |
-| `proxi/node_cmd/delegate/amount.go`, `chooseRandomSequencerForDelegation` (also used by `delegate/chain.go`) | LRB output within 6 slots, weight = max coverage − coverage | delegation rating |
-| `proxi/glb/profile.go`, `randomActiveSequencerID` (tag-along `random` of every other command) | tippool activity within 1 slot, uniform | tag-along rating |
+| Picker | Draw |
+|--------|------|
+| `consolidator/delegate.go`, `SelectDelegationTarget` / `DrawDelegationTarget` (consolidator `random` delegation target) | delegation |
+| `proxi/node_cmd/delegate/amount.go`, `chooseRandomSequencerForDelegation` (also used by `delegate/chain.go`), after the `--cut` and tag-along fee ceiling filters | delegation, through `DrawDelegationTarget` |
+| `proxi/node_cmd/mine/mine_payout.go`, `pickDelegationTarget` (the miner's new delegation) | delegation, through `DrawDelegationTarget` |
+| `consolidator/consolidator.go`, tag-along `random` | tag-along |
+| `proxi/glb/profile.go`, `randomActiveSequencerID` (tag-along `random` of every other command) | tag-along |
+| `proxi/node_cmd/mine/mine_payout.go`, the reward's tag-along target | tag-along |
 
-`proxi node mine` had its own picker (`chooseRandomAliveSequencer`, 2 slots,
-uniform among those tolerating the miner's cut); it went with the treasury
-loop when `proxi node consolidate` took over (`kb/consolidate.md` §5, on
-`develop-take1`).
+The consolidator's stale-delegation check ("its target is not active") uses
+the eligibility of §3, so a delegation is re-targeted under the same rule
+that chose the target.
 
-`consolidate`'s `activeSequencers()` and the `activeSequencerSlots`
-constants in `glb` and `consolidate` collapse into the one in §3, kept
-in the shared code (§7). The consolidator's stale-delegation check ("its
-target is not active") uses the same eligibility, so a delegation is
-re-targeted under the same rule that chose the target.
+## 8. Where the code lives
 
-## 7. Where the code lives
+The rating and the draws are pure functions in `ledger/txbuildercore/seq_rating.go` (`DelegationWeight`, `WeighDelegationTargets`, `DrawWeighted`; `RateSequencers`, `DrawSequencer` for tag-alongs) and the curve in `lottery_curve.go`: no client, no singleton, no I/O, unit tested directly. `proxi/glb` turns `/get_sequencers` into the candidate slice (`FetchSequencerCandidates`, `client.SequencerCandidates`), with C1 from the LRB supply and the minimum sequencer balance and coverage from the ledger constants.
 
-The rating and the draw are pure functions in `ledger/txbuildercore`, beside
-the other wallet helpers: the input is a slice of candidates (chain ID,
-output slot, origin slot, transit count, balance, frozen coverage, share left,
-minimum fee), the outputs
-are the rated list in draw order with each candidate's ranks and R, and the
-drawn one given a `func(n int) int`. No client, no singleton, no I/O, so the
-ranking, the tie rules, the zero-balance case and the draw shape are unit
-tested directly.
+`proxi node seq_rating` prints the delegation draw for a delegation of `--amount` PROX (default 10,000): the candidates in draw order with draw probability, cut, capital, capital factor, weight and, for information only, uptime and transit count, followed by the active sequencers not drawn and why, and the inactive ones. With `--tag_along` it prints the tag-along table, ranks, R and draw probability.
 
-`proxi/glb` gets the one fetch that turns `/get_sequencers` into that
-candidate slice, filtered by §3, so the four call sites are each a fetch plus
-a call. `consolidate` keeps its `retry` around the fetch.
+**On the node.** The chain explorer's sequencer view (`rating` column, `P% xF`, the capital factor shown when above 1; `sort=rating` is the draw order) and the monitor's sequencer list (`P%` column, weight and factor on hover) both come from `api.DelegationRatings`, which applies exactly the wallet's filters of §3 for a delegation of `api.RatingDelegationPROX` = 10,000 PROX, the consolidator's default delegation size (`consolidator.DefaultTargetSizePROX`, pinned equal by a test). The tag-along fee ceiling is the wallet's own and is not applied. The JSON object `rating` carries `position`, `probability`, `weight` (relative to a zero-cut sequencer with factor 1) and `capital_factor`; the rank sum it carried as `rating.rating` until 2026-12-11 is gone. The wallet computes its own, so nobody has to trust the node's policy.
 
-A read-only `proxi node seq_rating` prints the delegation table, or with
-`--tag_along` the tag-along one: the candidates in draw order, best on top,
-with their ranks, R and draw probability, followed by the active sequencers
-leaving nothing and the inactive ones. It is the display half of the same
-function and lets the rating be checked on the testnet without delegating
-anything.
+The node still counts uptime (`api.UptimeCounter`) and serves it as `uptime` on `/get_sequencers`, shown by `proxi node seq_rating`; nothing rates by it. The monitor, which counted it only for the rating, no longer does.
 
-## 8. Not in this step
+## 9. Not done
 
-- **A node endpoint.** Not a wallet path, but the node shows the rating
-  since 2026-09-21: the chain explorer's sequencer view carries a `rating`
-  column (`N (P%)`, the rank sum and the draw probability, with a "sort by
-  rating" checkbox) and the monitor's sequencer list a `P%` column (the list
-  ordered by sequencing capital since v1.8.2p2), both from `api.DelegationRatings` over every sequencer in the LRB
-  state, the same `RateSequencers` the wallet runs. The wallet keeps
-  computing its own, so nobody has to trust the node's policy.
-- **Uptime from history.** An exact "average uptime" criterion needs history
-  the LRB state does not carry. The capped transit rate (§4.3) is its proxy
-  from what the chain constraint does carry; a node keeping a per-sequencer
-  activity series could replace it.
-- **Configurable weights.** See §4: constants in the code.
+- **Configurable weights.** The half-life and the curve are constants in the code, not config keys.
+- **Uptime from history.** The tag-along rating's capped transit rate (§4.2) is the proxy for an average uptime the LRB state does not carry.
 
-## 9. Documentation
+## 10. Documentation
 
-- `kb/consolidate.md` §2.4b: the "price taker" paragraph becomes a pointer
-  here (the draw is no longer proportional to the share left, and
-  `delegate.minimum_cut` is read again).
-- Docs site `participate/delegate` and the consolidate page: one paragraph
-  each on how a `random` target is chosen, in plain words (the site is a
-  separate repo and a separate pass).
-- `CLAUDE.md` kb index: one row.
+- `kb/consolidate.md`: the "price taker" paragraph points here.
+- Docs site `participate/delegate` and the consolidate page: one paragraph each on how a `random` target is chosen, in plain words (the site is a separate repo and a separate pass).
+- `CLAUDE.md` kb index: one row, maintained by the coordinator.

@@ -89,6 +89,7 @@ func (e *claimTestEnvironment) GetVertex(txid base.TransactionID) *vertex.Wrappe
 	return e.vids[txid]
 }
 func (e *claimTestEnvironment) GetLatestReliableBranch() *multistate.BranchData { return nil }
+func (e *claimTestEnvironment) LRBStateReader() multistate.IndexedStateReader { return nil }
 
 // TestSignersChainTrustsOnlyValidatedOrAdmitted checks which memDAG outputs the input gate takes as a
 // chain predecessor. A vertex enters the memDAG before it is validated, so an unvalidated one holds
