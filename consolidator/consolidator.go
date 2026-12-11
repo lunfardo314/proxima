@@ -389,7 +389,7 @@ func (k *Consolidator) banner() {
 	case k.cfg.sendEnabled():
 		k.linef(" above minimum    : sent to sequencer %s", k.cfg.SendTo.String())
 	case k.cfg.DelegateRandom:
-		k.linef(" above minimum    : delegated to an active sequencer drawn by rating (share left, balance, frozen-to-balance ratio), at the cut it leaves")
+		k.linef(" above minimum    : delegated to an active sequencer drawn by price and lottery capital fit, at the cut it leaves")
 		k.linef(" delegations      : grown to %s each, up to %d of them; more than that are folded together, stale ones re-delegated",
 			util.Prox(k.cfg.TargetSize), k.cfg.TargetDelegations)
 	case k.cfg.DelegateTo != nil:

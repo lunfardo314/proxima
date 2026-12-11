@@ -245,11 +245,11 @@ func chooseRandomSequencerForDelegation(requiredCut uint16, amount uint64, from 
 		return base.ChainID{}, fmt.Errorf("none of the %d sequencers active in the last %d slots leaves delegators at least %d promille and has room for %s under its max_frozen bound",
 			len(active), txbuildercore.ActiveSequencerSlots, max(requiredCut, 1), util.Prox(amount))
 	}
-	drawn, err := consolidator.DrawDelegationTarget(eligible, nil, amount, rand.Intn, countRoomNow())
+	drawn, err := consolidator.DrawDelegationTarget(eligible, nil, amount, rand.Int63n, countRoomNow())
 	if err != nil {
 		return base.ChainID{}, err
 	}
-	glb.Infof("target sequencer drawn by rating among %d candidates: %s (leaves %d promille)",
+	glb.Infof("target sequencer drawn by price and capital fit among %d candidates: %s (leaves %d promille)",
 		len(eligible), drawn.ID.StringShort(), drawn.ShareLeft)
 	return drawn.ID, nil
 }

@@ -169,7 +169,7 @@ func (m *miner) placeReward(a uint64, slot uint32, active map[base.ChainID]txbui
 		return ok && t.MinimumTopUp <= a && (!d.frozen || d.view.AdvanceShare <= t.ShareLeft) && t.CanFreeze() && t.HasRoomFor(added)
 	}
 	newDelegation := func() (minePayout, bool) {
-		t, _, err := pickDelegationTarget(candidates, m.cfg.DelegateTo, m.consts.MineDelegationAmountProx*m.consts.SmallestAmountsPerBaseToken, rand.Intn, hasCountRoom)
+		t, _, err := pickDelegationTarget(candidates, m.cfg.DelegateTo, m.consts.MineDelegationAmountProx*m.consts.SmallestAmountsPerBaseToken, rand.Int63n, hasCountRoom)
 		if err != nil {
 			glb.Verbosef("   no target for a new delegation: %v", err)
 			return minePayout{}, false
@@ -353,7 +353,7 @@ func (m *miner) activeSequencers(slot uint32) (map[base.ChainID]txbuildercore.Se
 // the draw by rating among the active sequencers stands in for it, and
 // fellBack says so. The consolidator can wait for a pinned target; a miner
 // cannot without losing its hashrate.
-func pickDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int,
+func pickDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64,
 	hasCountRoom func(c txbuildercore.SequencerCandidate) (bool, error)) (t txbuildercore.SequencerCandidate, fellBack bool, err error) {
 	t, err = consolidator.DrawDelegationTarget(active, pinned, amount, draw, hasCountRoom)
 	if err != nil && pinned != nil {

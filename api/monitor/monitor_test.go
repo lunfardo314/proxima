@@ -234,7 +234,8 @@ func TestLiveSection(t *testing.T) {
 		lc.TicksPerSlot, lc.TickDurationMs, lc.SlotDurationMs, lc.LibraryHash[:12], lc.LibraryUpgradeSlot)
 
 	// the sequencer list is in the draw order of the delegation rating, the
-	// rated rows (positions 1..n, probabilities summing to 100) before the
+	// rated rows (positions 1..n, probabilities summing to 100, a positive
+	// weight and a capital factor between 1 and 1.5) before the
 	// unrated; the genesis state has the bootstrap sequencer, active at slot 0
 	require.NotEmpty(t, live.Network.Sequencers)
 	rated, total := 0, 0.0
@@ -245,6 +246,9 @@ func TestLiveSection(t *testing.T) {
 		require.Equal(t, rated, i, "rated rows must precede the unrated")
 		rated++
 		require.Equal(t, rated, s.Rating.Position)
+		require.Positive(t, s.Rating.Weight)
+		require.GreaterOrEqual(t, s.Rating.CapitalFactor, 1.0)
+		require.LessOrEqual(t, s.Rating.CapitalFactor, 1.5)
 		total += s.Rating.Probability
 	}
 	if rated > 0 {

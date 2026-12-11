@@ -130,8 +130,6 @@ type Monitor struct {
 	// observed is the contest window: mine-chain transits seen on the wire,
 	// newest last. Written by the stream subscription, read per request.
 	observed []mineObservation
-	// uptime keeps the per-branch lookups of the sequencers' uptime
-	uptime *api.UptimeCounter
 }
 
 // mineObservation is one transit seen on the mining stream. Transits that lost
@@ -149,7 +147,7 @@ type mineObservation struct {
 // Register wires the monitor page and its JSON endpoint, and starts the
 // background collector.
 func Register(addHandler func(string, func(http.ResponseWriter, *http.Request)), env Env) *Monitor {
-	m := &Monitor{env: env, uptime: api.NewUptimeCounter()}
+	m := &Monitor{env: env}
 	addHandler(api.PathMonitor, servePage)
 	addHandler(api.PathMonitorData, m.serveData)
 	env.SubscribeMiningTx(m.observeMiningTx)
@@ -705,16 +703,7 @@ func (m *Monitor) walkChains(rdr multistate.SugaredStateReader, lib *ledger.Libr
 	}
 
 	lrbSlot := br.Slot()
-	seqIDs := make([]base.ChainID, 0, len(seqRows))
-	for id := range seqRows {
-		seqIDs = append(seqIDs, id)
-	}
-	uptime := m.uptime.Count(m.env.StateStore(), br, seqIDs)
-	for i := range candidates {
-		candidates[i].Uptime = uptime[candidates[i].ID]
-		candidates[i].C1 = txbuildercore.LotteryC1(br.Supply)
-	}
-	ratings := api.DelegationRatings(candidates, lrbSlot)
+	ratings := api.DelegationRatings(candidates, lrbSlot, br.Supply, ledger.L(lrbSlot).Constants)
 	m.mutex.RLock()
 	participation := m.participation
 	m.mutex.RUnlock()

@@ -152,8 +152,8 @@ type sequencerInfo struct {
 	BranchInflationBonus *uint64 `json:"branch_inflation_bonus,omitempty"`
 	// Rating is the sequencer's place in the delegation rating over every
 	// sequencer in the LRB state, the one a wallet draws a random delegation
-	// target by; nil when the sequencer is not rated (inactive or leaving
-	// delegators nothing). Sequencer view only.
+	// target by; nil when a wallet would not draw it (api.DelegationRatings).
+	// Sequencer view only.
 	Rating *api.SequencerRating `json:"rating,omitempty"`
 	// Bootstrap: the output was produced by a bootstrap transaction (explicit
 	// baseline), so the sequencer does not count as active, however recent the
@@ -450,7 +450,7 @@ func serveList(w http.ResponseWriter, r *http.Request, env Env) {
 	}
 
 	if kind == kindSequencer {
-		ratings := api.DelegationRatings(candidates, lrbSlot)
+		ratings := api.DelegationRatings(candidates, lrbSlot, br.Supply, ledger.L(lrbSlot).Constants)
 		for i := range resp.Rows {
 			id, _ := base.ChainIDFromHexString(resp.Rows[i].ChainID)
 			if r, ok := ratings[id]; ok {

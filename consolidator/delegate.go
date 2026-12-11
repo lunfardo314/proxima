@@ -402,7 +402,7 @@ func (k *Consolidator) chooseDelegationTarget(market map[base.ChainID]txbuilderc
 		if t, ok := market[*k.cfg.DelegateTo]; ok && t.Decommissioning {
 			k.logf("warning: the configured sequencer %s is decommissioning", t.ID.StringShort())
 		}
-		return DrawDelegationTarget(candidateList(market), k.cfg.DelegateTo, amount, rand.Intn, countRoom)
+		return DrawDelegationTarget(candidateList(market), k.cfg.DelegateTo, amount, rand.Int63n, countRoom)
 	}
 	if from != nil {
 		if cur, ok := k.sequencers[*from]; ok {
@@ -419,7 +419,7 @@ func (k *Consolidator) chooseDelegationTarget(market map[base.ChainID]txbuilderc
 			}
 		}
 	}
-	return DrawDelegationTarget(txbuildercore.FeeAtMost(candidateList(market), k.cfg.TagAlongMaxFee), nil, amount, rand.Intn, countRoom)
+	return DrawDelegationTarget(txbuildercore.FeeAtMost(candidateList(market), k.cfg.TagAlongMaxFee), nil, amount, rand.Int63n, countRoom)
 }
 
 // AlternativeTarget returns the alt_target of the sequencer cur when cur is decommissioning or
@@ -451,7 +451,7 @@ func AlternativeTarget(cur txbuildercore.SequencerCandidate, all map[base.ChainI
 // cap check of the chosen target, which needs a query and so is made for that
 // one only: a drawn target without room is dropped and the draw repeated, a
 // pinned one is refused.
-func DrawDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int,
+func DrawDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64,
 	hasCountRoom func(c txbuildercore.SequencerCandidate) (bool, error)) (txbuildercore.SequencerCandidate, error) {
 	for {
 		t, err := SelectDelegationTarget(active, pinned, amount, draw)
@@ -503,11 +503,12 @@ func FreezeCountRoom(clnt *client.APIClient, lib *txbuildercore.Library[any], co
 
 // SelectDelegationTarget applies the rule of chooseDelegationTarget to the
 // active candidates: a pinned target must leave something and have room for
-// amount under its max_frozen bound; otherwise the candidates that do are
-// rated and one is drawn, draw(n) returning a number in [0, n). Split out from
+// amount under its max_frozen bound; otherwise one of the candidates that do,
+// and that the amount does not lift above C2, is drawn by its delegation
+// weight, draw(n) returning a number in [0, n). Split out from
 // the fetch so the rule can be exercised directly, and shared with the miner,
 // which places its reward by the same rule.
-func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int) (txbuildercore.SequencerCandidate, error) {
+func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64) (txbuildercore.SequencerCandidate, error) {
 	if pinned != nil {
 		for _, c := range active {
 			if c.ID != *pinned {
@@ -534,8 +535,7 @@ func SelectDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *b
 		return txbuildercore.SequencerCandidate{}, fmt.Errorf("none of the %d active sequencers leaves delegators anything and has room for %s", len(active), util.Prox(amount))
 	}
 	eligible = txbuildercore.WithinLotteryRange(eligible, amount)
-	rated := txbuildercore.RateSequencers(eligible, txbuildercore.DelegationCriteria(amount))
-	return txbuildercore.DrawSequencer(rated, draw).SequencerCandidate, nil
+	return txbuildercore.DrawWeighted(txbuildercore.WeighDelegationTargets(eligible), draw).SequencerCandidate, nil
 }
 
 // topUpDelegation adds the amount to an existing delegation and re-delegates
