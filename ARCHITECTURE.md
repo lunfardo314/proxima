@@ -81,6 +81,7 @@ nothing. A sequencer node is an access node plus the issuance add-on.
 | `ledger/transaction` | The transaction type, parsing (stage 1), the transaction context, validation (stages 2 and 3) |
 | `ledger/txbuildercore` | Singleton-free transaction building and parsing. Shared by the node, `proxi` and the wasm wallet |
 | `ledger/multistate` | Committed ledger states as overlapping Merkle tries over BadgerDB; branches, roots, snapshots, UTXO indexing |
+| `ledger/oracle` | Oracle data: the key/value pairs sequencers declare, ranked by declaring capital, cut to a size bound and serialized deterministically per branch |
 | `ledger/utxodb` | In-memory ledger state that mimics `multistate`, for unit tests |
 | `ledger/tests` | Tests for the ledger and the constraint library |
 
@@ -244,7 +245,7 @@ Shutdown is graceful and ordered: work processes stop, then databases close.
 | Database | Holds | Package |
 |----------|-------|---------|
 | **multistate** | Committed ledger states as overlapping Merkle tries, one root per branch, plus the branch index | `ledger/multistate` |
-| **txstore** | Raw transaction bytes, append-only | `txstore` |
+| **txstore** | Raw transaction bytes, append-only, and each branch's oracle data beside it | `txstore` |
 | **txlogger** | Per-transaction event traces, for analysis | `txlogger` |
 
 All three are BadgerDB. The txstore is append-only and a snapshot restore does
@@ -434,6 +435,10 @@ lottery among eligible branches), is a spec out for feedback, not built.
 [`kb/seq_key_rotation.md`](kb/seq_key_rotation.md) specifies key rotation for
 chain accounts (every chain output locked to its own SLIP-0010 key, `rootLock`),
 for a library upgrade after 9; not built.
+[`kb/oracle_data.md`](kb/oracle_data.md) specifies oracle data, a node release
+with no activation slot: sequencers declare key/value pairs (votes, for now) in
+their outputs, every branch may commit on its stem to the table its delta
+yields, and nodes keep the table beside the branch in the txstore.
 
 [`kb/research/`](kb/research/README.md) holds six documents that were
 investigated and **not built** — tick duration, branch fork convergence, credit

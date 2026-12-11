@@ -5,7 +5,7 @@ package txbuildercore
 // the node that served it. See kb/library_proof.md.
 //
 // The chain of custody, every arrow a hash or a byte parse the wallet does
-// itself: branch ID -> branch bytes -> baseline root (stem output, oracle
+// itself: branch ID -> branch bytes -> baseline root (stem output, DAG delta
 // tuple) -> Merkle proof -> upgrade UTXO bytes -> library hash -> the library
 // built from the JSON. The only input it cannot derive is the branch ID.
 
@@ -45,11 +45,11 @@ const (
 
 var StateCommitmentModel = trie_blake2b.New(TrieArity, TrieHashSize, TrieMinKeyLength)
 
-// Stem output element 3 holds the oracle tuple; its fifth element is the trie
+// Stem output element 3 holds the DAG delta tuple; its fifth element is the trie
 // root of the branch's baseline, the predecessor branch.
 const (
-	stemOracleElementIndex   = 3
-	oracleBaselineRootIndex  = 4
+	stemDAGDeltaElementIndex   = 3
+	dagDeltaBaselineRootIndex  = 4
 	upgradeUTXOLibraryHash   = 3
 	upgradeUTXOPrevHash      = 4
 	upgradeUTXOPrevSlot      = 5
@@ -96,18 +96,18 @@ func ParseUpgradeUTXO(o *Output) (*UpgradeUTXOView, error) {
 	return ret, nil
 }
 
-// OracleElementsFromBytes splits the inline-data literal at stem output
-// element 3 into the raw elements of the oracle tuple. Elements are raw
+// DAGDeltaElementsFromBytes splits the inline-data literal at stem output
+// element 3 into the raw elements of the DAG delta tuple. Elements are raw
 // values without inline-data prefix; a short tuple is returned as is, so an
 // absent trailing element reads as nil.
-func OracleElementsFromBytes(data []byte) ([][]byte, error) {
+func DAGDeltaElementsFromBytes(data []byte) ([][]byte, error) {
 	payload := easyfl.StripDataPrefix(data)
 	if len(payload) == 0 {
-		return nil, errors.New("oracle data: empty")
+		return nil, errors.New("DAG delta data: empty")
 	}
 	t, err := tuples.TupleFromBytes(payload, 256)
 	if err != nil {
-		return nil, fmt.Errorf("oracle data: %w", err)
+		return nil, fmt.Errorf("DAG delta data: %w", err)
 	}
 	ret := make([][]byte, 0, t.NumElements())
 	t.ForEach(func(_ int, v []byte) bool {
@@ -120,18 +120,18 @@ func OracleElementsFromBytes(data []byte) ([][]byte, error) {
 // StemBaselineRoot returns the baseline trie root a branch's stem output
 // carries: the state root of the branch's predecessor.
 func StemBaselineRoot(stem *Output) ([]byte, error) {
-	bin, err := stem.At(stemOracleElementIndex)
+	bin, err := stem.At(stemDAGDeltaElementIndex)
 	if err != nil {
 		return nil, fmt.Errorf("stem output: %w", err)
 	}
-	elems, err := OracleElementsFromBytes(bin)
+	elems, err := DAGDeltaElementsFromBytes(bin)
 	if err != nil {
 		return nil, fmt.Errorf("stem output: %w", err)
 	}
-	if len(elems) <= oracleBaselineRootIndex || len(elems[oracleBaselineRootIndex]) == 0 {
-		return nil, errors.New("stem output: no baseline root in the oracle data")
+	if len(elems) <= dagDeltaBaselineRootIndex || len(elems[dagDeltaBaselineRootIndex]) == 0 {
+		return nil, errors.New("stem output: no baseline root in the DAG delta data")
 	}
-	return elems[oracleBaselineRootIndex], nil
+	return elems[dagDeltaBaselineRootIndex], nil
 }
 
 // LibraryCommitment is what the node returns with a library so the wallet can

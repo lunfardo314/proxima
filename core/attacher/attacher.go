@@ -1072,11 +1072,10 @@ func (a *attacher) NumNewTransactionsInPastCone() int {
 	return a.pastCone.NumNewTransactions()
 }
 
-// NumNewTransactionStatsInPastCone returns, in a single pass, the new-tx count,
-// the new sequencer-tx count, and the distinct-sequencer count of the past
-// cone (OracleData numTransactions / numSeqTransactions / numSeq). For the
-// incremental attacher the tip is not included; the branch builder passes its
-// own sequencer ID via includeSeq so the predicted numSeq matches the verifier.
-func (a *attacher) NumNewTransactionStatsInPastCone(includeSeq ...base.ChainID) (numTx, numSeqTx, numSeq int) {
-	return a.pastCone.NumNewTransactionStats(includeSeq...)
+// DAGDeltaValuesInPastCone returns, in one pass over the delta, the values the branch stem carries
+// about it: the counts of DAGDeltaData and the oracle data. For the incremental attacher the tip is not
+// included; the branch builder passes its own sequencer ID via includeSeq so the predicted numSeq
+// matches the verifier. ok is false when a sequencer transaction of the delta has no body.
+func (a *attacher) DAGDeltaValuesInPastCone(includeSeq ...base.ChainID) (vertex.DAGDeltaValues, bool) {
+	return a.pastCone.DAGDeltaValues(includeSeq...)
 }

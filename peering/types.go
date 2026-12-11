@@ -143,6 +143,8 @@ type (
 		onPullBranchList    func(from peer.ID, fromSlot, toSlot uint32)
 		onLRBReply          func(from peer.ID, r LRBReply)
 		onBranchListReply   func(from peer.ID, r BranchListReply)
+		onPullOracleData    func(from peer.ID, branch base.TransactionID)
+		onOracleData        func(from peer.ID, branch base.TransactionID, data []byte)
 		// lpp protocol names
 		lppProtocolGossip       protocol.ID
 		lppProtocolPull         protocol.ID

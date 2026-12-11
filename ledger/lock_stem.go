@@ -23,7 +23,7 @@ const (
 	// total-coverage halving) or pinned at genesis. coverageDelta moved off the
 	// stem onto the branch's sequencer constraint (the recurrence reads it from
 	// there). The remaining, purely informational, deterministic aggregates live
-	// in the OracleData tuple at output index 3 (see OracleData below).
+	// in the DAGDeltaData tuple at output index 3 (see DAGDeltaData below).
 	stemTemplate = StemLockName + "(0x%s,0x%s,z64/%d,z64/%d,z64/%d)"
 
 	// StemLockNumArgs is the on-bytecode arity of the stemLock constraint.
@@ -45,7 +45,7 @@ type (
 		SlotInflation uint64
 	}
 
-	// OracleData is the unconstrained, deterministic consensus data of the branch
+	// DAGDeltaData is the unconstrained, deterministic consensus data of the branch
 	// stem output. It is stored as a single inline-data literal at output index 3
 	// (ConstraintIndexChain — the stem has no chain constraint, so that slot is
 	// free) holding a serialized tuple of values. Unlike a registered constraint
@@ -67,7 +67,8 @@ type (
 	//   2: numSeqTransactions       (z64)
 	//   3: numSeq                   (z64)
 	//   4: baselineRoot             (TrieHashSize bytes; all-zero at genesis)
-	OracleData struct {
+	//   5: oracle data commitment   (32 bytes or empty; optional, absent = uncommitted)
+	DAGDeltaData struct {
 		// FrozenCoverage: cumulative total of tokens frozen by delegations across
 		// all sequencers (state invariant, <= totalSupply).
 		FrozenCoverage uint64
@@ -80,6 +81,11 @@ type (
 		// BaselineRoot: predecessor branch's trie root (TrieHashSize bytes).
 		// All-zero at genesis.
 		BaselineRoot []byte
+		// OracleCommitment is element 5, the commitment to the branch's oracle data
+		// (kb/oracle_data.md): 32 bytes, or empty for no oracle data. HasOracleCommitment
+		// is false when the element is absent: the branch's oracle data is then uncommitted.
+		OracleCommitment    []byte
+		HasOracleCommitment bool
 	}
 )
 
@@ -154,8 +160,8 @@ func init() {
 		_, err = lib.ParsePrefixBytecode(example.Bytes())
 		util.AssertNoError(err)
 
-		// OracleData inline-data tuple round-trip.
-		sd := OracleData{
+		// DAGDeltaData inline-data tuple round-trip.
+		sd := DAGDeltaData{
 			FrozenCoverage:           10_000,
 			NumConfirmedTransactions: 42,
 			NumSeqTransactions:       7,
@@ -165,13 +171,20 @@ func init() {
 		for i := range sd.BaselineRoot {
 			sd.BaselineRoot[i] = 0x55
 		}
-		sdBack, err := OracleDataFromBytes(sd.Bytes())
+		sdBack, err := DAGDeltaDataFromBytes(sd.Bytes())
 		util.AssertNoError(err)
-		util.Assertf(sd.FrozenCoverage == sdBack.FrozenCoverage, "OracleData FrozenCoverage roundtrip")
-		util.Assertf(sd.NumConfirmedTransactions == sdBack.NumConfirmedTransactions, "OracleData NumConfirmedTransactions roundtrip")
-		util.Assertf(sd.NumSeqTransactions == sdBack.NumSeqTransactions, "OracleData NumSeqTransactions roundtrip")
-		util.Assertf(sd.NumSeq == sdBack.NumSeq, "OracleData NumSeq roundtrip")
-		util.Assertf(len(sdBack.BaselineRoot) == int(TrieHashSize), "OracleData BaselineRoot roundtrip")
+		util.Assertf(sd.FrozenCoverage == sdBack.FrozenCoverage, "DAGDeltaData FrozenCoverage roundtrip")
+		util.Assertf(sd.NumConfirmedTransactions == sdBack.NumConfirmedTransactions, "DAGDeltaData NumConfirmedTransactions roundtrip")
+		util.Assertf(sd.NumSeqTransactions == sdBack.NumSeqTransactions, "DAGDeltaData NumSeqTransactions roundtrip")
+		util.Assertf(sd.NumSeq == sdBack.NumSeq, "DAGDeltaData NumSeq roundtrip")
+		util.Assertf(len(sdBack.BaselineRoot) == int(TrieHashSize), "DAGDeltaData BaselineRoot roundtrip")
+		util.Assertf(!sdBack.HasOracleCommitment, "DAGDeltaData without element 5 reads as uncommitted")
+		for _, c := range [][]byte{nil, bytes.Repeat([]byte{0x77}, 32)} {
+			sd.OracleCommitment, sd.HasOracleCommitment = c, true
+			sdBack, err = DAGDeltaDataFromBytes(sd.Bytes())
+			util.AssertNoError(err)
+			util.Assertf(sdBack.HasOracleCommitment && bytes.Equal(sdBack.OracleCommitment, c), "DAGDeltaData oracle commitment roundtrip")
+		}
 	})
 }
 
@@ -205,16 +218,16 @@ func StemLockFromBytesWithLib(data []byte, lib *Library) (*StemLock, error) {
 	return ret, nil
 }
 
-// Bytes returns the inline-data-literal bytecode of the OracleData tuple,
+// Bytes returns the inline-data-literal bytecode of the DAGDeltaData tuple,
 // suitable for placement at output element index 3 (ConstraintIndexChain)
 // of a stem output. When evaluated during validation the literal returns
 // its (non-empty) payload, which is truthy.
-func (d *OracleData) Bytes() []byte {
+func (d *DAGDeltaData) Bytes() []byte {
 	return mustBinFromSource("0x" + hex.EncodeToString(d.tupleBytes()))
 }
 
-// tupleBytes serializes the OracleData values into the wire-form tuple.
-func (d *OracleData) tupleBytes() []byte {
+// tupleBytes serializes the DAGDeltaData values into the wire-form tuple.
+func (d *DAGDeltaData) tupleBytes() []byte {
 	baselineRoot := d.BaselineRoot
 	if len(baselineRoot) == 0 {
 		baselineRoot = make([]byte, int(TrieHashSize))
@@ -225,22 +238,29 @@ func (d *OracleData) tupleBytes() []byte {
 	t.MustPush(easyfl_util.TrimmedLeadingZeroUint32(d.NumSeqTransactions))
 	t.MustPush(easyfl_util.TrimmedLeadingZeroUint32(d.NumSeq))
 	t.MustPush(baselineRoot)
+	if d.HasOracleCommitment {
+		t.MustPush(d.OracleCommitment)
+	}
 	return t.Tuple().Bytes()
 }
 
-func (d *OracleData) String() string {
-	return fmt.Sprintf("oracleData(frozenCoverage=%s, numTx=%d, numSeqTx=%d, numSeq=%d, baselineRoot=0x%s)",
+func (d *DAGDeltaData) String() string {
+	oracle := "uncommitted"
+	if d.HasOracleCommitment {
+		oracle = "0x" + hex.EncodeToString(d.OracleCommitment)
+	}
+	return fmt.Sprintf("dagDeltaData(frozenCoverage=%s, numTx=%d, numSeqTx=%d, numSeq=%d, baselineRoot=0x%s, oracle=%s)",
 		util.Th(d.FrozenCoverage), d.NumConfirmedTransactions, d.NumSeqTransactions, d.NumSeq,
-		hex.EncodeToString(d.BaselineRoot))
+		hex.EncodeToString(d.BaselineRoot), oracle)
 }
 
-// OracleDataFromBytes parses the inline-data-literal bytecode at stem output
-// index 3 into a OracleData. Absent tuple elements decode as zero so future
+// DAGDeltaDataFromBytes parses the inline-data-literal bytecode at stem output
+// index 3 into a DAGDeltaData. Absent tuple elements decode as zero so future
 // appended aggregates remain backward-readable.
-func OracleDataFromBytes(data []byte) (*OracleData, error) {
-	elems, err := txbuildercore.OracleElementsFromBytes(data)
+func DAGDeltaDataFromBytes(data []byte) (*DAGDeltaData, error) {
+	elems, err := txbuildercore.DAGDeltaElementsFromBytes(data)
 	if err != nil {
-		return nil, fmt.Errorf("OracleDataFromBytes: %w", err)
+		return nil, fmt.Errorf("DAGDeltaDataFromBytes: %w", err)
 	}
 	at := func(i int) []byte {
 		if i < len(elems) {
@@ -248,22 +268,26 @@ func OracleDataFromBytes(data []byte) (*OracleData, error) {
 		}
 		return nil
 	}
-	ret := &OracleData{}
+	ret := &DAGDeltaData{}
 	// Tuple elements are raw (no inline-data prefix); easyfl_util.Uint*FromBytes
 	// pad short/empty slices to zero, so absent elements decode as zero.
 	if ret.FrozenCoverage, err = easyfl_util.Uint64FromBytes(at(0)); err != nil {
-		return nil, fmt.Errorf("OracleDataFromBytes: FrozenCoverage: %w", err)
+		return nil, fmt.Errorf("DAGDeltaDataFromBytes: FrozenCoverage: %w", err)
 	}
 	if ret.NumConfirmedTransactions, err = easyfl_util.Uint32FromBytes(at(1)); err != nil {
-		return nil, fmt.Errorf("OracleDataFromBytes: NumConfirmedTransactions: %w", err)
+		return nil, fmt.Errorf("DAGDeltaDataFromBytes: NumConfirmedTransactions: %w", err)
 	}
 	if ret.NumSeqTransactions, err = easyfl_util.Uint32FromBytes(at(2)); err != nil {
-		return nil, fmt.Errorf("OracleDataFromBytes: NumSeqTransactions: %w", err)
+		return nil, fmt.Errorf("DAGDeltaDataFromBytes: NumSeqTransactions: %w", err)
 	}
 	if ret.NumSeq, err = easyfl_util.Uint32FromBytes(at(3)); err != nil {
-		return nil, fmt.Errorf("OracleDataFromBytes: NumSeq: %w", err)
+		return nil, fmt.Errorf("DAGDeltaDataFromBytes: NumSeq: %w", err)
 	}
 	ret.BaselineRoot = append([]byte(nil), at(4)...)
+	if len(elems) > 5 {
+		ret.HasOracleCommitment = true
+		ret.OracleCommitment = append([]byte(nil), elems[5]...)
+	}
 	return ret, nil
 }
 

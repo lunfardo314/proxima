@@ -46,6 +46,9 @@ const (
 	PathGetBranchList                   = PrefixAPIV1 + "/get_branch_list"
 	PathGetSnapshotInfo                 = PrefixAPIV1 + "/get_snapshot_info"
 	PathGetCleanableOutputs             = PrefixAPIV1 + "/get_cleanable_outputs"
+	// PathGetOracleData returns the oracle data of a branch: ?branch=<hex txid>, or the latest
+	// reliable branch's without it (kb/oracle_data.md)
+	PathGetOracleData = PrefixAPIV1 + "/get_oracle_data"
 
 	// get_outputs parameter values
 	GetOutputsLockTypeAll            = "all"
@@ -357,6 +360,16 @@ type (
 	}
 
 	// LatestReliableBranch returned by get_latest_reliable_branch
+	// OracleData is the oracle data of a branch. Committed tells whether the stem commits to it at
+	// all; Values maps each key to its values by full sequencer chain ID, values 0x-prefixed hex.
+	OracleData struct {
+		Error
+		BranchID   string                       `json:"branch_id,omitempty"`
+		Committed  bool                         `json:"committed"`
+		Commitment string                       `json:"commitment,omitempty"`
+		Values     map[string]map[string]string `json:"values,omitempty"`
+	}
+
 	LatestReliableBranch struct {
 		Error
 		// BranchData carries Root + SequencerID + the stem-projected aggregates

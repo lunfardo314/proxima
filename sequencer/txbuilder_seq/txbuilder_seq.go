@@ -3,6 +3,7 @@ package txbuilder_seq
 import (
 	"crypto/ed25519"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -60,12 +61,17 @@ type (
 		// already INCLUDING this branch's own sequencer (the caller seeds its own
 		// sequencer ID before counting, matching the verifying attacher whose
 		// cone contains the branch tx); buildStemLock uses it verbatim. These
-		// land in the OracleData tuple, NOT StemLock.
+		// land in the DAGDeltaData tuple, NOT StemLock.
 		NumSeqTransactions uint32
 		NumSeq             uint32
 		// 24-byte trie root of the predecessor branch (per metadata-refactor §3).
 		// Empty / nil leaves Source() emitting 24 zero bytes (genesis convention).
 		BaselineRoot []byte
+		// OracleCommitment is the commitment to the oracle data of the past cone, nil when it is
+		// empty; the builder always writes it as element 5 of DAGDeltaData (kb/oracle_data.md).
+		OracleCommitment []byte
+		// OracleUncommitted leaves element 5 out, as a builder of an earlier release does; for tests
+		OracleUncommitted bool
 	}
 
 	SeqTxBuilder struct {
@@ -96,10 +102,15 @@ type (
 		doNotInflateMainChain          bool    // default is inflate
 		chainOutAmounts                []int64 // allocated in New(): AmountIndexFrozenCoverage + chainMaxFrozenEpochs
 		vrfProof                       []byte
-		coverageContributionUpperBound uint64          // upper bound for coverage contribution, 0 means no enforcement
-		enforceFreezeUpperBound        bool            // if true, check upper bound before each delegation freeze
-		stemAggregates                 *StemAggregates // override for buildStemLock; nil → auto-compute
-		baselineRoot                   []byte          // optional caller-supplied predecessor branch trie root
+		coverageContributionUpperBound uint64 // upper bound for coverage contribution, 0 means no enforcement
+		enforceFreezeUpperBound        bool   // if true, check upper bound before each delegation freeze
+		// oracleDeclarationSkipped is the size the sequencer output would have had with its oracle
+		// declaration, when the declaration was left out for exceeding the output size limit
+		oracleDeclarationSkipped int
+		// oracleConfig is the node config's oracle section, for the keys the sequencer data does not configure
+		oracleConfig   map[string]json.RawMessage
+		stemAggregates *StemAggregates // override for buildStemLock; nil → auto-compute
+		baselineRoot   []byte          // optional caller-supplied predecessor branch trie root
 		// freezeEpochPicker places a freeze made outside the freeze pass (a
 		// top-up on an unfrozen delegation) into the epoch the pass would
 		// choose, so both spread the load the same way. nil → the longest freeze.
@@ -141,6 +152,9 @@ type (
 		// key the output carries is never taken from it (NextSeqVRFKey): the ledger sets it only to
 		// the signer's key.
 		VRFPrivateKey []byte
+		// OracleConfig is the oracle section of the node config, in the sequencer data's format: it
+		// applies to the keys the sequencer data does not configure (kb/oracle_data.md)
+		OracleConfig map[string]json.RawMessage
 	}
 )
 
@@ -150,6 +164,7 @@ func New(par Params) (*SeqTxBuilder, error) {
 	ret := &SeqTxBuilder{
 		Library:               ledger.L(par.Timestamp.Slot), // cached library for this transaction's slot
 		signatureType:         par.SignatureType,
+		oracleConfig:          par.OracleConfig,
 		privateKey:            par.PrivateKey,
 		publicKey:             par.PublicKey,
 		chainInput:            par.Predecessor,
@@ -708,8 +723,48 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 	// sequencer input
 	txb.PutSignatureUnlock(0)
 
-	// sequencer produced output
-	chainOutIdx, err := txb.ProduceOutput(ledger.NewOutput(func(o *ledger.OutputBuilder) {
+	// sequencer produced output, with the oracle declaration unless it would take the output over the
+	// size limit: then the milestone carries none and the sequencer warns (OracleDeclarationSkipped)
+	declaration := txb.oracleDeclaration()
+	chainOut := txb.sequencerOutput(declaration)
+	if declaration != nil && len(chainOut.Bytes()) > transaction.MaxOutputSize {
+		txb.oracleDeclarationSkipped = len(chainOut.Bytes())
+		chainOut = txb.sequencerOutput(nil)
+	}
+	chainOutIdx, err := txb.ProduceOutput(chainOut)
+	if err != nil {
+		return fmt.Errorf("SeqTxBuilder: %w", err)
+	}
+
+	// unlock sequencer chain constraint
+	txb.PutUnlockParams(0, ledger.ConstraintIndexChain, ledger.NewChainUnlockParams(chainOutIdx))
+	return txb.buildStemOutput(chainOutIdx)
+}
+
+// oracleDeclaration is the oracle declaration of this milestone (kb/oracle_data.md), nil for none.
+// A sequencer declares once per slot: in the first non-branch milestone of its chain line in the slot,
+// the one whose chain predecessor is in an earlier slot or is the slot's branch. A milestone continuing
+// from an earlier output after a lost one meets the same condition, so it declares again.
+func (txb *SeqTxBuilder) oracleDeclaration() []byte {
+	if txb.stemInput != nil || txb.chainInput == nil {
+		return nil // branches declare nothing
+	}
+	slot := txb.TxData.Timestamp.Slot
+	if pred := txb.chainInput.ID; pred.Slot() == slot && !pred.IsBranchTransaction() {
+		return nil
+	}
+	return txb.nextSeqData.OracleDeclaration(slot, txb.oracleConfig)
+}
+
+// OracleDeclarationSkipped is the size the sequencer output would have had with its oracle
+// declaration, when that was over the output size limit and the declaration was left out; 0 otherwise.
+func (txb *SeqTxBuilder) OracleDeclarationSkipped() int {
+	return txb.oracleDeclarationSkipped
+}
+
+// sequencerOutput builds the produced sequencer output, carrying the oracle declaration given.
+func (txb *SeqTxBuilder) sequencerOutput(declaration []byte) *ledger.Output {
+	return ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.PutAmounts(txb.chainOutAmounts[:]...)
 		o.PutLock(txb.chainInput.Output.Lock())
 
@@ -770,16 +825,13 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		case txb.stemInput != nil:
 			elem0 = ledger.LotteryCapitalBytes(ledger.NextLotteryCapital(txb.chainInput, slot, upgradeSlot))
 		}
-		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital, vrfKey))
+		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital, vrfKey, declaration))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
-	}))
-	if err != nil {
-		return fmt.Errorf("SeqTxBuilder: %w", err)
-	}
+	})
+}
 
-	// unlock sequencer chain constraint
-	txb.PutUnlockParams(0, ledger.ConstraintIndexChain, ledger.NewChainUnlockParams(chainOutIdx))
-
+// buildStemOutput finishes a branch with its stem; for a non-branch it only sets the sequencer data.
+func (txb *SeqTxBuilder) buildStemOutput(chainOutIdx byte) error {
 	if txb.stemInput == nil {
 		// Non-branch: stem index stays at the SequencerOutputIndexNone sentinel (0xff).
 		txb.SetSequencerData(chainOutIdx, txbuildercore.SequencerOutputIndexNone)
@@ -793,15 +845,15 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		txb.PushTxConstraint(easyfl.InlineDataBytecode(salt[:]))
 	}
 	// handle stem
-	stemLock, oracleData, err := txb.buildStemLock()
+	stemLock, dagDeltaData, err := txb.buildStemLock()
 	if err != nil {
 		return fmt.Errorf("SeqTxBuilder: %w", err)
 	}
 	stemOut := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.WithAmounts(int64(txb.stemInput.Output.TokenBalance()))
 		o.WithLock(stemLock)
-		// OracleData inline-data literal at output index 3 (ConstraintIndexChain).
-		o.PutConstraint(oracleData.Bytes(), ledger.ConstraintIndexChain)
+		// DAGDeltaData inline-data literal at output index 3 (ConstraintIndexChain).
+		o.PutConstraint(dagDeltaData.Bytes(), ledger.ConstraintIndexChain)
 	})
 	stemIdx, err := txb.ProduceOutput(stemOut)
 	if err != nil {
@@ -868,10 +920,10 @@ func (txb *SeqTxBuilder) accumulateFrozen(baseline uint64, pastConeDelta, ownDel
 	return uint64(acc), nil
 }
 
-func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.OracleData, error) {
+func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.DAGDeltaData, error) {
 	prevStem, ok := txb.stemInput.Output.StemLock()
 	util.Assertf(ok, "buildStemLock: stem input is not a stem output")
-	prevOracleData, ok := txb.stemInput.Output.OracleData()
+	prevDAGDeltaData, ok := txb.stemInput.Output.DAGDeltaData()
 	util.Assertf(ok, "buildStemLock: stem input has no stem data")
 
 	// K = txSlot - predBranchSlot. Used by the totalCoverage halving recurrence.
@@ -883,7 +935,8 @@ func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.OracleData, 
 
 	var frozenCoverage, slotInflation uint64
 	var numConfirmedTransactions, numSeqTransactions, numSeq uint32
-	var baselineRoot []byte
+	var baselineRoot, oracleCommitment []byte
+	oracleCommitted := true
 	var err error
 
 	// coverageDelta MUST be the same value written onto the sequencer constraint
@@ -913,6 +966,8 @@ func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.OracleData, 
 		numSeqTransactions = a.NumSeqTransactions + 1
 		numSeq = a.NumSeq
 		baselineRoot = a.BaselineRoot
+		oracleCommitment = a.OracleCommitment
+		oracleCommitted = !a.OracleUncommitted
 	} else {
 		// Auto-compute fallback (single-tx past cone): slotInflation comes from
 		// THIS tx's inflation; numConfirmedTransactions = 1. FrozenCoverage =
@@ -923,7 +978,7 @@ func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.OracleData, 
 		if txb.chainInput != nil {
 			chainInFrozen0 = txb.chainInput.Output.FrozenCoverage(0)
 		}
-		if frozenCoverage, err = txb.accumulateFrozen(prevOracleData.FrozenCoverage, 0, chainOutFrozen0-chainInFrozen0); err != nil {
+		if frozenCoverage, err = txb.accumulateFrozen(prevDAGDeltaData.FrozenCoverage, 0, chainOutFrozen0-chainInFrozen0); err != nil {
 			return nil, nil, err
 		}
 		slotInflation = uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
@@ -971,14 +1026,17 @@ func (txb *SeqTxBuilder) buildStemLock() (*ledger.StemLock, *ledger.OracleData, 
 		TotalCoverage:       totalCoverage,
 		SlotInflation:       slotInflation,
 	}
-	oracleData := &ledger.OracleData{
+	dagDeltaData := &ledger.DAGDeltaData{
 		FrozenCoverage:           frozenCoverage,
 		NumConfirmedTransactions: numConfirmedTransactions,
 		NumSeqTransactions:       numSeqTransactions,
 		NumSeq:                   numSeq,
 		BaselineRoot:             baselineRoot,
+		// a single-transaction past cone declares nothing: the commitment is then empty
+		OracleCommitment:    oracleCommitment,
+		HasOracleCommitment: oracleCommitted,
 	}
-	return stemLock, oracleData, nil
+	return stemLock, dagDeltaData, nil
 }
 
 // BytesWithInputLoader finalises the sequencer transaction (sequencer

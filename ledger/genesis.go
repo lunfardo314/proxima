@@ -102,7 +102,7 @@ func GenesisStemOutput() *OutputWithID {
 	//   TotalSupply   = constInitialSupply
 	//   TotalCoverage = TotalSupply
 	//   SlotInflation = 0
-	//   OracleData (index 3): FrozenCoverage / NumConfirmedTransactions /
+	//   DAGDeltaData (index 3): FrozenCoverage / NumConfirmedTransactions /
 	//             NumSeqTransactions / NumSeq = 0, BaselineRoot = TrieHashSize zero bytes
 	// coverageDelta = initialSupply now lives on the genesis sequencer output's
 	// sequencer constraint (see GenesisOutput), not on the stem.
@@ -116,7 +116,7 @@ func GenesisStemOutput() *OutputWithID {
 					TotalSupply:         initialSupply,
 					TotalCoverage:       initialSupply,
 				})
-			o.PutConstraint((&OracleData{
+			o.PutConstraint((&DAGDeltaData{
 				BaselineRoot: make([]byte, TrieHashSize),
 			}).Bytes(), ConstraintIndexChain)
 		}),

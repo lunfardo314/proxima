@@ -12,6 +12,7 @@ import (
 	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/ledger/multistate"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/lines"
@@ -1698,37 +1699,89 @@ func (pc *PastCone) NumVertices() int {
 // baseline state — i.e. transactions that THIS branch is committing for the
 // first time. Matches `MutationStats.NumConfirmedTransactions` from Mutations(), but
 // without building the full mutation set.
-func (pc *PastCone) NumNewTransactions() int {
-	numTx, _, _ := pc.NumNewTransactionStats()
-	return numTx
+func (pc *PastCone) NumNewTransactions() (numTx int) {
+	pc.Assertf(pc.delta == nil, "pc.delta == nil")
+	for vid := range pc.vertices {
+		if pc.isNotInTheState(vid) {
+			numTx++
+		}
+	}
+	return
 }
 
-// NumNewTransactionStats counts, in a single pass over the past cone, the new
-// (non-rooted) transactions (numTx), how many of them are sequencer
-// transactions (numSeqTx), and the number of distinct sequencers among those
-// (numSeq) — the OracleData numTransactions / numSeqTransactions / numSeq
-// aggregates.
+// DAGDeltaValues are the values a branch's stem carries about its delta: the counts of the
+// DAGDeltaData tuple and the oracle data (kb/oracle_data.md).
+type DAGDeltaValues struct {
+	// NumTx is the number of new (non-rooted) transactions, NumSeqTx how many of them are sequencer
+	// transactions and NumSeq the number of distinct sequencers among those.
+	NumTx, NumSeqTx, NumSeq int
+	// Oracle is the oracle data of the delta, empty when nothing is declared.
+	Oracle *oracle.Data
+}
+
+// DAGDeltaValues computes, in one pass over the delta, every value of DAGDeltaValues, so the branch
+// builder and the verifying attacher derive them the same way.
 //
-// includeSeq pre-seeds the distinct-sequencer set. The branch builder passes
-// its own sequencer ID so the predicted numSeq matches the verifying attacher,
-// whose past cone already contains the branch transaction itself (and thus its
-// sequencer). It affects numSeq only, not numTx / numSeqTx.
-func (pc *PastCone) NumNewTransactionStats(includeSeq ...base.ChainID) (numTx, numSeqTx, numSeq int) {
+// includeSeq pre-seeds the distinct-sequencer set. The branch builder passes its own sequencer ID so
+// the predicted numSeq matches the verifying attacher, whose past cone already contains the branch
+// transaction itself (and thus its sequencer). It affects numSeq only.
+//
+// The oracle data reads the declaration of every non-branch sequencer transaction of the delta, the
+// latest declaring one of each sequencer counting with the capital of its sequencer output. A
+// declaration exists only in a transaction's bytes, so ok is false when a sequencer transaction of
+// the delta has no body, as in a vertex briefly detached by a concurrent reattachment: the values are
+// then not defined and the caller retries.
+func (pc *PastCone) DAGDeltaValues(includeSeq ...base.ChainID) (ret DAGDeltaValues, ok bool) {
 	pc.Assertf(pc.delta == nil, "pc.delta == nil")
+	type declaring struct {
+		vid   *WrappedTx
+		pairs []oracle.Pair
+		seqID base.ChainID
+		out   *ledger.OutputWithID
+	}
 	seen := set.New[base.ChainID](includeSeq...)
+	latest := make(map[base.ChainID]declaring)
 	for vid := range pc.vertices {
 		if !pc.isNotInTheState(vid) {
 			continue
 		}
-		numTx++
-		if vid.IsSequencerTransaction() {
-			numSeqTx++
-			if p := vid.SequencerID.Load(); p != nil {
-				seen.Insert(*p)
-			}
+		ret.NumTx++
+		if !vid.IsSequencerTransaction() {
+			continue
+		}
+		ret.NumSeqTx++
+		p := vid.SequencerID.Load()
+		if p != nil {
+			seen.Insert(*p)
+		}
+		if vid.IsBranchTransaction() {
+			continue // branches declare nothing
+		}
+		tx := vid.GetTransaction()
+		if tx == nil || p == nil {
+			return ret, false
+		}
+		seqOut := tx.SequencerOutput()
+		pairs := oracle.DeclaredSet(ledger.SeqOracleDeclarationOf(seqOut.Output))
+		if len(pairs) == 0 {
+			continue
+		}
+		if cur, has := latest[*p]; !has || vid.Timestamp().After(cur.vid.Timestamp()) {
+			latest[*p] = declaring{vid: vid, pairs: pairs, seqID: *p, out: seqOut}
 		}
 	}
-	return numTx, numSeqTx, len(seen)
+	ret.NumSeq = len(seen)
+	decls := make([]oracle.Declaration, 0, len(latest))
+	for _, d := range latest {
+		decls = append(decls, oracle.Declaration{
+			SequencerID: d.seqID,
+			Pairs:       d.pairs,
+			Capital:     ledger.Coverage(d.out.Output, d.out.ID, d.vid.Timestamp()),
+			OwnCapital:  d.out.Output.TokenBalance(),
+		})
+	}
+	ret.Oracle = oracle.Build(decls)
+	return ret, true
 }
 
 func (pc *PastCone) Dispose() {

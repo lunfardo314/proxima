@@ -47,6 +47,14 @@ type (
 		TxBytesGet
 		TxBytesPersist
 	}
+	// OracleDataStore keeps the oracle data of branches beside their transactions (kb/oracle_data.md).
+	OracleDataStore interface {
+		// GetOracleData returns the serialized oracle data of a branch, nil when the store has none.
+		GetOracleData(branch *base.TransactionID) []byte
+		// PersistOracleDataBatch writes the oracle data of several branches; an entry that exists is
+		// left as it is.
+		PersistOracleDataBatch(batch map[base.TransactionID][]byte) error
+	}
 )
 
 // transaction log interface

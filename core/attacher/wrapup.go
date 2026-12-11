@@ -205,17 +205,17 @@ func (a *milestoneAttacher) commitBranch() error {
 	// aggregates the produced stem carries (post metadata-refactor).
 	stemLock, ok := stemOutput.Output.StemLock()
 	util.Assertf(ok, "commitBranch: stem lock not found")
-	// an unreadable oracle element is refused like any other stem-value mismatch
-	oracleData, ok := stemOutput.Output.OracleData()
+	// an unreadable DAG delta element is refused like any other stem-value mismatch
+	dagDeltaData, ok := stemOutput.Output.DAGDeltaData()
 	if !ok {
-		return fmt.Errorf("branch %s: %w: stem oracle data not readable", a.vid.IDShortString(), errStemValueMismatch)
+		return fmt.Errorf("branch %s: %w: stem DAG delta data not readable", a.vid.IDShortString(), errStemValueMismatch)
 	}
 	previousBranchID := stemLock.PredecessorOutputID.TransactionID()
 
 	// Cross-check the stem's declared deterministic values against what this
 	// attacher computed from its past cone (metadata-refactor §6 D1). Mismatch
 	// invalidates the branch — return the error so the runner marks it Bad.
-	if err := a.enforceStemValues(stemLock, oracleData, muts); err != nil {
+	if err := a.enforceStemValues(stemLock, dagDeltaData, muts); err != nil {
 		return err
 	}
 
@@ -272,12 +272,12 @@ func (a *milestoneAttacher) commitBranch() error {
 		// is the attacher-computed value, already cross-checked against it.
 		CoverageDelta:            a.finals.CoverageDelta,
 		AdjustedCoverageDelta:    a.finals.AdjustedCoverageDelta,
-		FrozenCoverage:           oracleData.FrozenCoverage,
+		FrozenCoverage:           dagDeltaData.FrozenCoverage,
 		SlotInflation:            stemLock.SlotInflation,
-		NumConfirmedTransactions: oracleData.NumConfirmedTransactions,
-		NumSeqTransactions:       oracleData.NumSeqTransactions,
-		NumSeq:                   oracleData.NumSeq,
-		BaselineRoot:             oracleData.BaselineRoot,
+		NumConfirmedTransactions: dagDeltaData.NumConfirmedTransactions,
+		NumSeqTransactions:       dagDeltaData.NumSeqTransactions,
+		NumSeq:                   dagDeltaData.NumSeq,
+		BaselineRoot:             dagDeltaData.BaselineRoot,
 		InflationBonus:           a.vid.InflationAmount(),
 	}, stemOutput, seqOutput)
 
@@ -295,6 +295,10 @@ func (a *milestoneAttacher) commitBranch() error {
 	// a.finals.StateRoot is NOT set — it will be computed at deferred commit time
 
 	branchID := a.vid.ID()
+	// the oracle data is kept only when the stem commits to it, so every copy can be checked
+	if data := a.deltaValues.Oracle.Bytes(); dagDeltaData.HasOracleCommitment && data != nil {
+		a.StoreOracleData(branchID, data)
+	}
 	a.LogTx(time.Now(), fmt.Sprintf("included in pending branch %s", branchID.StringShort()), committedTxs...)
 	return nil
 }

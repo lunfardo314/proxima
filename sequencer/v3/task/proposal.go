@@ -54,6 +54,7 @@ func (t *taskData) newProposalWithTimestamp(a *attacher.IncrementalAttacher, ts 
 		PrivateKey:    privKey,
 		PublicKey:     pubKey,
 		StateReader:   a.BaselineSugaredStateReader(),
+		OracleConfig:  t.environment.OracleConfig(),
 	})
 	if err != nil {
 		a.Close()
@@ -469,6 +470,10 @@ func (p *proposal) makeTx() (*transaction.Transaction, string, error) {
 	txBytes, loader, err := p.BytesWithInputLoader()
 	if err != nil {
 		return nil, "", err
+	}
+	if size := p.OracleDeclarationSkipped(); size > 0 {
+		p.Log().Warnf("[oracle] milestone carries no oracle declaration: with it the sequencer output would be %d bytes, over the limit of %d. Remove oracle entries from the sequencer data",
+			size, transaction.MaxOutputSize)
 	}
 	tx, err := transaction.ParseAndValidate(txBytes, loader)
 	if err != nil {

@@ -231,6 +231,26 @@ func (d *DayStores) PersistTxBytes(txBytes []byte, txidOpt ...base.TransactionID
 
 // PersistTxBytesBatch splits the batch by store; each store's share is written in one batch.
 func (d *DayStores) PersistTxBytesBatch(batch map[base.TransactionID][]byte) error {
+	return d.persistSplit(batch, (*SimpleTxBytesStore).PersistTxBytesBatch)
+}
+
+// GetOracleData returns the oracle data of a branch from the store of its slot.
+func (d *DayStores) GetOracleData(branch *base.TransactionID) []byte {
+	p := d.partFor(branch.Slot())
+	if p == nil {
+		return nil
+	}
+	defer p.users.Done()
+	return p.store.GetOracleData(branch)
+}
+
+// PersistOracleDataBatch writes each branch's oracle data to the store of the branch's slot.
+func (d *DayStores) PersistOracleDataBatch(batch map[base.TransactionID][]byte) error {
+	return d.persistSplit(batch, (*SimpleTxBytesStore).PersistOracleDataBatch)
+}
+
+// persistSplit splits a batch keyed by transaction ID by store and writes each share with persist.
+func (d *DayStores) persistSplit(batch map[base.TransactionID][]byte, persist func(*SimpleTxBytesStore, map[base.TransactionID][]byte) error) error {
 	byPart := make(map[*daypart]map[base.TransactionID][]byte)
 	defer func() {
 		for p := range byPart {
@@ -250,7 +270,7 @@ func (d *DayStores) PersistTxBytesBatch(batch map[base.TransactionID][]byte) err
 		byPart[p][txid] = data
 	}
 	for p, b := range byPart {
-		if err := p.store.PersistTxBytesBatch(b); err != nil {
+		if err := persist(p.store, b); err != nil {
 			return err
 		}
 	}

@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/lunfardo314/proxima/sequencer/mine"
@@ -27,6 +28,8 @@ type (
 		global.NodeGlobal
 		attacher.Environment
 		SequencerName() string
+		// OracleConfig is the node config's oracle section (kb/oracle_data.md)
+		OracleConfig() map[string]json.RawMessage
 		SequencerID() base.ChainID
 		ControllerKeys() (byte, []byte, []byte) // sig type, private key, public key
 		OwnLatestMilestoneOutput() vertex.WrappedOutput

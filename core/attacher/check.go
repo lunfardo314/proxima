@@ -10,6 +10,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/freezeburn"
 	"github.com/lunfardo314/proxima/ledger/multistate"
+	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/lines"
 )
@@ -17,6 +18,14 @@ import (
 func (a *milestoneAttacher) checkConsistencyBeforeWrapUp() (err error) {
 	if a.vid.GetTxStatus() == vertex.Bad {
 		return fmt.Errorf("checkConsistencyBeforeWrapUp: vertex %s is BAD", a.vid.IDShortString())
+	}
+	if a.vid.IsBranchTransaction() {
+		// the oracle data needs the body of every sequencer transaction of the delta
+		vals, ok := a.pastCone.DAGDeltaValues()
+		if !ok {
+			return fmt.Errorf("%w: a sequencer transaction in the delta of branch %s has no body", ErrAttacherTransientStaleState, a.vid.IDShortString())
+		}
+		a.deltaValues = &vals
 	}
 	if a.Branches().EarliestSlot() >= a.vid.Slot() {
 		// attacher is at/before the retained-history floor -> inputs must be in the state anyway
@@ -98,7 +107,7 @@ func (a *milestoneAttacher) _checkMonotonicityOfInputTransactions(v *vertex.Vert
 
 // enforceStemValues compares the deterministic values declared on the produced stem against what
 // this attacher computed from its past cone (metadata-refactor §6 D1, §9.6). Any mismatch rejects
-// the branch and logs the consolidated computed-vs-declared oracle block.
+// the branch and logs the consolidated computed-vs-declared stem-values block.
 //
 // The declared values are the branch producer's, so a mismatch never halts the node: whoever can
 // produce a branch could otherwise stop every node that attaches it. The two hard,
@@ -114,26 +123,29 @@ func (a *milestoneAttacher) _checkMonotonicityOfInputTransactions(v *vertex.Vert
 //
 // BaselineRoot is checked only when the predecessor branch is known locally (skipped for a
 // pre-snapshot / genesis baseline — nothing to compare against).
-func (a *milestoneAttacher) enforceStemValues(stemLock *ledger.StemLock, oracleData *ledger.OracleData, muts *multistate.Mutations) error {
+func (a *milestoneAttacher) enforceStemValues(stemLock *ledger.StemLock, dagDeltaData *ledger.DAGDeltaData, muts *multistate.Mutations) error {
 	a.Assertf(a.vid.IsBranchTransaction(), "enforceStemValues: branch tx expected")
 
 	delta := a.CoverageDelta()
 	slotInflation := a.SlotInflation()
 	supply := a.BaselineSupply() + slotInflation - freezeburn.BurnedAt(a.finals.baseline.Slot(), a.vid.Slot())
 	totalCov := a.FinalLedgerCoverage(a.vid.Timestamp(), delta)
-	// Single pass over the past cone for the three OracleData count aggregates.
-	numTx, numSeqTx, numSeq := a.pastCone.NumNewTransactionStats()
+	a.Assertf(a.deltaValues != nil, "enforceStemValues: delta values not computed")
+	numTx, numSeqTx, numSeq := a.deltaValues.NumTx, a.deltaValues.NumSeqTx, a.deltaValues.NumSeq
+	// the oracle data is checked only when the stem commits to it: an absent element leaves it uncommitted
+	oracleCommitment := oracle.Commitment(a.deltaValues.Oracle.Bytes())
+	oracleMismatch := dagDeltaData.HasOracleCommitment && !bytes.Equal(oracleCommitment, dagDeltaData.OracleCommitment)
 	// FrozenCoverage is the cumulative total of tokens frozen by delegations across all
 	// sequencers, accumulated like supply: baseline value plus this slot's signed delta.
 	frozenDelta := a.SequencerFrozenCoverageDelta()
 	frozen := int64(a.BaselineFrozenCoverage()) + frozenDelta
 
-	// BaselineRoot lives on the unconstrained OracleData tuple. Known-locally only.
+	// BaselineRoot lives on the unconstrained DAGDeltaData tuple. Known-locally only.
 	var baselineRootMismatch bool
 	var localBaselineRoot []byte
 	if bd := a.Branches().Get(a.finals.baseline); bd != nil && bd.Root != nil {
 		localBaselineRoot = bd.Root.Bytes()
-		baselineRootMismatch = !bytes.Equal(oracleData.BaselineRoot, localBaselineRoot)
+		baselineRootMismatch = !bytes.Equal(dagDeltaData.BaselineRoot, localBaselineRoot)
 	}
 
 	var supplyMismatch bool
@@ -142,15 +154,15 @@ func (a *milestoneAttacher) enforceStemValues(stemLock *ledger.StemLock, oracleD
 		mismatches = append(mismatches, fmt.Sprintf("%s(computed=%v declared=%v)", name, computed, declared))
 	}
 	if baselineRootMismatch {
-		add("BaselineRoot", fmt.Sprintf("%x", localBaselineRoot), fmt.Sprintf("%x", oracleData.BaselineRoot))
+		add("BaselineRoot", fmt.Sprintf("%x", localBaselineRoot), fmt.Sprintf("%x", dagDeltaData.BaselineRoot))
 	}
 	// Safe-arithmetic sanity: the per-slot change and the accumulated total must both stay
 	// within total supply (frozen tokens are a subset of supply).
 	if frozenDelta > int64(supply) || frozenDelta < -int64(supply) || frozen < 0 || uint64(frozen) > supply {
-		add("FrozenCoverageRange", fmt.Sprintf("delta=%d acc=%d supply=%s", frozenDelta, frozen, util.Th(supply)), util.Th(oracleData.FrozenCoverage))
+		add("FrozenCoverageRange", fmt.Sprintf("delta=%d acc=%d supply=%s", frozenDelta, frozen, util.Th(supply)), util.Th(dagDeltaData.FrozenCoverage))
 	}
-	if uint64(frozen) != oracleData.FrozenCoverage {
-		add("FrozenCoverage", util.Th(frozen), util.Th(oracleData.FrozenCoverage))
+	if uint64(frozen) != dagDeltaData.FrozenCoverage {
+		add("FrozenCoverage", util.Th(frozen), util.Th(dagDeltaData.FrozenCoverage))
 	}
 	if slotInflation != stemLock.SlotInflation {
 		add("SlotInflation", util.Th(slotInflation), util.Th(stemLock.SlotInflation))
@@ -162,45 +174,49 @@ func (a *milestoneAttacher) enforceStemValues(stemLock *ledger.StemLock, oracleD
 	if totalCov != stemLock.TotalCoverage {
 		add("TotalCoverage", util.Th(totalCov), util.Th(stemLock.TotalCoverage))
 	}
-	if uint32(numTx) != oracleData.NumConfirmedTransactions {
-		add("NumConfirmedTransactions", numTx, oracleData.NumConfirmedTransactions)
+	if uint32(numTx) != dagDeltaData.NumConfirmedTransactions {
+		add("NumConfirmedTransactions", numTx, dagDeltaData.NumConfirmedTransactions)
 	}
-	if uint32(numSeqTx) != oracleData.NumSeqTransactions {
-		add("NumSeqTransactions", numSeqTx, oracleData.NumSeqTransactions)
+	if uint32(numSeqTx) != dagDeltaData.NumSeqTransactions {
+		add("NumSeqTransactions", numSeqTx, dagDeltaData.NumSeqTransactions)
 	}
-	if uint32(numSeq) != oracleData.NumSeq {
-		add("NumSeq", numSeq, oracleData.NumSeq)
+	if uint32(numSeq) != dagDeltaData.NumSeq {
+		add("NumSeq", numSeq, dagDeltaData.NumSeq)
+	}
+	if oracleMismatch {
+		add("OracleCommitment", fmt.Sprintf("%x", oracleCommitment), fmt.Sprintf("%x", dagDeltaData.OracleCommitment))
 	}
 
 	if len(mismatches) == 0 {
 		return nil
 	}
 
-	// Consolidated oracle block: node-computed vs stem-declared, for every checked value.
-	oracle := lines.New("    ")
-	oracle.Add("branch:                   %s", a.vid.IDShortString())
-	oracle.Add("baseline:                 %s", a.finals.baseline.StringShort())
-	oracle.Add("TotalSupply:              computed=%s declared=%s", util.Th(supply), util.Th(stemLock.TotalSupply))
-	oracle.Add("TotalCoverage:            computed=%s declared=%s", util.Th(totalCov), util.Th(stemLock.TotalCoverage))
-	oracle.Add("SlotInflation:            computed=%s declared=%s", util.Th(slotInflation), util.Th(stemLock.SlotInflation))
-	oracle.Add("FrozenCoverage:           computed=%s declared=%s", util.Th(uint64(frozen)), util.Th(oracleData.FrozenCoverage))
-	oracle.Add("NumConfirmedTransactions: computed=%d declared=%d", numTx, oracleData.NumConfirmedTransactions)
-	oracle.Add("NumSeqTransactions:       computed=%d declared=%d", numSeqTx, oracleData.NumSeqTransactions)
-	oracle.Add("NumSeq:                   computed=%d declared=%d", numSeq, oracleData.NumSeq)
-	oracle.Add("BaselineRoot:             computed=%x declared=%x", localBaselineRoot, oracleData.BaselineRoot)
+	// Consolidated stem-values block: node-computed vs stem-declared, for every checked value.
+	block := lines.New("    ")
+	block.Add("branch:                   %s", a.vid.IDShortString())
+	block.Add("baseline:                 %s", a.finals.baseline.StringShort())
+	block.Add("TotalSupply:              computed=%s declared=%s", util.Th(supply), util.Th(stemLock.TotalSupply))
+	block.Add("TotalCoverage:            computed=%s declared=%s", util.Th(totalCov), util.Th(stemLock.TotalCoverage))
+	block.Add("SlotInflation:            computed=%s declared=%s", util.Th(slotInflation), util.Th(stemLock.SlotInflation))
+	block.Add("FrozenCoverage:           computed=%s declared=%s", util.Th(uint64(frozen)), util.Th(dagDeltaData.FrozenCoverage))
+	block.Add("NumConfirmedTransactions: computed=%d declared=%d", numTx, dagDeltaData.NumConfirmedTransactions)
+	block.Add("NumSeqTransactions:       computed=%d declared=%d", numSeqTx, dagDeltaData.NumSeqTransactions)
+	block.Add("NumSeq:                   computed=%d declared=%d", numSeq, dagDeltaData.NumSeq)
+	block.Add("BaselineRoot:             computed=%x declared=%x", localBaselineRoot, dagDeltaData.BaselineRoot)
+	block.Add("OracleCommitment:         computed=%x declared=%x (committed=%v)", oracleCommitment, dagDeltaData.OracleCommitment, dagDeltaData.HasOracleCommitment)
 
 	hardMismatch := (baselineRootMismatch || supplyMismatch) && a.finals.baseline.Slot() < a.vid.Slot()
 	if hardMismatch {
 		// Root divergence additionally needs the full mutation set to locate the divergent leaf.
 		if baselineRootMismatch && muts != nil {
-			oracle.Add("---- mutations ----")
-			oracle.Append(muts.Sort().Lines("      "))
+			block.Add("---- mutations ----")
+			block.Append(muts.Sort().Lines("      "))
 		}
 		a.Log().Errorf("root/supply mismatch in branch %s [%s] -- branch rejected; if every branch fails here, this node is non-deterministic\n%s",
-			a.vid.IDShortString(), strings.Join(mismatches, "; "), oracle.String())
+			a.vid.IDShortString(), strings.Join(mismatches, "; "), block.String())
 	} else {
 		a.Log().Warnf("stem-value mismatch in branch %s [%s]\n%s",
-			a.vid.IDShortString(), strings.Join(mismatches, "; "), oracle.String())
+			a.vid.IDShortString(), strings.Join(mismatches, "; "), block.String())
 	}
 	return fmt.Errorf("branch %s rejected: %w [%s]",
 		a.vid.IDShortString(), errStemValueMismatch, strings.Join(mismatches, "; "))

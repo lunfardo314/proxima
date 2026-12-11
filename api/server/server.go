@@ -55,6 +55,8 @@ type (
 		// GetTxBytes reads through the txstore writer's cache: the store itself
 		// lags attachment by the writer's flush delay
 		GetTxBytes(txid *base.TransactionID) []byte
+		// GetOracleData returns a branch's oracle data from the txstore, nil when the node has none
+		GetOracleData(branch base.TransactionID) []byte
 		GetKnownLatestMilestonesJSONAble() map[string]tippool.LatestSequencerTipDataJSONAble
 		OnNewMiningTx(fun func(data *workflow.NewMiningTxEventData) bool)
 		// TxLogger methods
@@ -130,6 +132,8 @@ func (srv *server) registerHandlers() {
 	srv.addHandler(api.PathGetConnectivityMatrix, srv.getConnectivityMatrix)
 	// GET latest reliable branch '/api/v1/get_latest_reliable_branch'
 	srv.addHandler(api.PathGetLatestReliableBranch, srv.getLatestReliableBranch)
+	// GET oracle data of a branch '/api/v1/get_oracle_data[?branch=<hex txid>]', the LRB's without the parameter
+	srv.addHandler(api.PathGetOracleData, srv.getOracleData)
 	// GET latest reliable branch '/api/v1/get_snapshot_branch'
 	srv.addHandler(api.PathGetEarliestBranchIDs, srv.getEarliestBranchIDs)
 	// GET latest reliable branch and check if transaction id is in it '/check_txid_in_lrb?txid=<hex-encoded transaction id>[&max_depth=<max depth in LRB>]'
@@ -266,11 +270,11 @@ func (srv *server) reliableBaseline() (*multistate.Readable, base.TransactionID,
 		return nil, base.TransactionID{}, fmt.Errorf("latest reliable branch has not been found")
 	}
 	branchID := bd.Stem.ID.TransactionID()
-	oracleData, ok := bd.Stem.Output.OracleData()
+	dagDeltaData, ok := bd.Stem.Output.DAGDeltaData()
 	if !ok {
-		return nil, branchID, fmt.Errorf("branch %s carries no oracle data", branchID.StringShort())
+		return nil, branchID, fmt.Errorf("branch %s carries no DAG delta data", branchID.StringShort())
 	}
-	root, err := common.VectorCommitmentFromBytes(ledger.CommitmentModel, oracleData.BaselineRoot)
+	root, err := common.VectorCommitmentFromBytes(ledger.CommitmentModel, dagDeltaData.BaselineRoot)
 	if err != nil {
 		return nil, branchID, fmt.Errorf("branch %s: baseline root: %v", branchID.StringShort(), err)
 	}

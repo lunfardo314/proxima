@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"github.com/lunfardo314/proxima/global"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -50,6 +51,20 @@ func (w *Workflow) EvidenceInvalidTxFromPeer(id peer.ID) {
 
 func (w *Workflow) PolicyRefusedTx(txid base.TransactionID) error {
 	return w.txInputQueue.PolicyRefusedTx(txid)
+}
+
+// StoreOracleData queues a branch's oracle data for the txstore and pushes it to the trusted dagstores.
+func (w *Workflow) StoreOracleData(branch base.TransactionID, data []byte) {
+	w.txStoreWriter.PersistOracleDataQueued(branch, data)
+	w.peers.PushOracleDataToDAGStores(branch, data)
+}
+
+// GetOracleData returns a branch's oracle data from the txstore, nil when the node has none.
+func (w *Workflow) GetOracleData(branch base.TransactionID) []byte {
+	if s, ok := w.TxBytesStore().(global.OracleDataStore); ok {
+		return s.GetOracleData(&branch)
+	}
+	return nil
 }
 
 func (w *Workflow) MustPersistTxBytes(tx *transaction.Transaction) {

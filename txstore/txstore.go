@@ -139,6 +139,42 @@ func (s *SimpleTxBytesStore) Iterator(prefix []byte) common.KVIterator {
 	return s.s.(common.Traversable).Iterator(prefix)
 }
 
+// OracleDataKeySuffix ends the key of a branch's oracle data: txid || 'O', 33 bytes, so it sorts
+// beside the branch and goes with its slot. Readers iterating the store by prefix take only 32-byte
+// keys as transactions.
+const OracleDataKeySuffix = byte(0x4F)
+
+// OracleDataKey is the key of a branch's oracle data.
+func OracleDataKey(branch base.TransactionID) []byte {
+	return append(branch[:], OracleDataKeySuffix)
+}
+
+// GetOracleData returns the serialized oracle data of a branch, nil when the store has none.
+func (s *SimpleTxBytesStore) GetOracleData(branch *base.TransactionID) []byte {
+	return s.s.Get(OracleDataKey(*branch))
+}
+
+// PersistOracleDataBatch writes the oracle data of several branches in one DB transaction, leaving
+// an entry that exists as it is.
+func (s *SimpleTxBytesStore) PersistOracleDataBatch(batch map[base.TransactionID][]byte) error {
+	batchable, ok := s.s.(common.BatchedUpdatable)
+	if !ok {
+		for txid, data := range batch {
+			if key := OracleDataKey(txid); !s.s.Has(key) {
+				s.s.Set(key, data)
+			}
+		}
+		return nil
+	}
+	w := batchable.BatchedWriter()
+	for txid, data := range batch {
+		if key := OracleDataKey(txid); !s.s.Has(key) {
+			w.Set(key, data)
+		}
+	}
+	return w.Commit()
+}
+
 // PersistTxBytesBatch writes multiple entries in a single DB transaction.
 // Uses BatchedWriter if available, otherwise falls back to individual writes.
 func (s *SimpleTxBytesStore) PersistTxBytesBatch(batch map[base.TransactionID][]byte) error {
@@ -181,6 +217,14 @@ func (d DummyTxBytesStore) PersistTxBytesBatch(_ map[base.TransactionID][]byte) 
 }
 
 func (d DummyTxBytesStore) GetTxBytes(_ *base.TransactionID) []byte {
+	return nil
+}
+
+func (d DummyTxBytesStore) GetOracleData(_ *base.TransactionID) []byte {
+	return nil
+}
+
+func (d DummyTxBytesStore) PersistOracleDataBatch(_ map[base.TransactionID][]byte) error {
 	return nil
 }
 

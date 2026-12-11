@@ -39,6 +39,9 @@ type (
 		// RegisterBranchVertices records the vertex set of a branch's past cone for fine-grained pruning.
 		RegisterBranchVertices(branchID base.TransactionID, predecessorBranchID base.TransactionID, vertices set.Set[*vertex.WrappedTx])
 		TxBytesStore() global.TxBytesStore
+		// StoreOracleData keeps a branch's oracle data beside it in the txstore and pushes it to the
+		// trusted dagstores (kb/oracle_data.md).
+		StoreOracleData(branch base.TransactionID, data []byte)
 		// GetTxBytes checks the transaction cache first, then the store.
 		GetTxBytes(txid *base.TransactionID) []byte
 		// TakeCachedTx returns a pre-parsed transaction from the cache and removes it.
@@ -174,6 +177,9 @@ type (
 		startSlot uint32
 		// catchUp marks a reattach or revive attacher: its passes take a token of catchUpPasses
 		catchUp bool
+		// deltaValues of a branch, computed by the consistency check, where a missing transaction
+		// body can still be waited for, and checked against the stem in wrap-up
+		deltaValues *vertex.DAGDeltaValues
 	}
 
 	_attacherOptions struct {

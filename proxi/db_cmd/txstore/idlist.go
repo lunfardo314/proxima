@@ -48,8 +48,9 @@ func runIdListCmd(_ *cobra.Command, args []string) {
 	}
 
 	db.Iterator(prefix).IterateKeys(func(k []byte) bool {
-		txid, err = base.TransactionIDFromBytes(k)
-		glb.AssertNoError(err)
+		if txid, err = base.TransactionIDFromBytes(k); err != nil {
+			return true // not a transaction: the oracle data of a branch
+		}
 		glb.Infof("%s    hex = %s", txid.String(), txid.StringHex())
 		count++
 		return true

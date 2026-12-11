@@ -9,7 +9,7 @@ import (
 )
 
 // CheckMalformed refuses a transaction with a token balance or inflation amount outside int64, or a
-// branch whose stem oracle data does not decode. Full validation rejects such a transaction anyway;
+// branch whose stem DAG delta data does not decode. Full validation rejects such a transaction anyway;
 // it is refused at ingress, before persist and gossip, and again before attachment. Node policy: the
 // set of valid transactions does not change. It reads the sequencer data, so it runs after
 // partial-context validation.
@@ -35,8 +35,8 @@ func CheckMalformed(tx *transaction.Transaction) (err error) {
 		return err
 	}
 	if tx.IsBranchTransaction() {
-		if _, ok := tx.StemOutput().Output.OracleData(); !ok {
-			return fmt.Errorf("branch stem output carries no readable oracle data")
+		if _, ok := tx.StemOutput().Output.DAGDeltaData(); !ok {
+			return fmt.Errorf("branch stem output carries no readable DAG delta data")
 		}
 	}
 	return nil

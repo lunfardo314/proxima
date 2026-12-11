@@ -172,7 +172,7 @@ func TestUpgrade9BranchInflationAndCapitalFields(t *testing.T) {
 		{"no lottery capital on a branch", nil, honest, "wrong lottery capital"},
 	} {
 		refused("capital fields: "+c.name, c.msg, func(txb *txbuilder_seq.SeqTxBuilder) {
-			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(c.elem0, c.f, ledger.SeqVRFKeyOf(honestTx.SequencerOutput().Output)))
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(c.elem0, c.f, ledger.SeqVRFKeyOf(honestTx.SequencerOutput().Output), nil))
 		})
 	}
 	// a branch's stemLock reads the VRF key first, so the missing element refuses it there
@@ -229,7 +229,7 @@ func (q *seq2) pred(ts base.LedgerTime, balance uint64, fields ...ledger.SeqCapi
 		o.PutConstraint(ledger.NewChainConstraint(q.id, 0, 1, 0, 0, 5, 0).Bytes(), ledger.ConstraintIndexChain)
 		o.MustPushConstraint(ledger.NewSequencerConstraint(1).Bytes())
 		o.MustPushConstraint(easyfl.InlineDataBytecode(seqdata.New().Bytes()))
-		o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, f, q.vrfKey().Public().(ed25519.PublicKey)))
+		o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, f, q.vrfKey().Public().(ed25519.PublicKey), nil))
 	})
 	ret, ok := ledger.AsOutputWithChainID(o, base.MustNewOutputID(base.RandomTransactionID(true, 0, ts), 0))
 	require.True(q.t, ok)
@@ -407,7 +407,7 @@ func TestUpgrade9CapitalEntersEarly(t *testing.T) {
 			o, idx := seqOutputOf(t, txb)
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
 				b.PutLock(ledger.SigLockFromED25519PrivateKey(lock))
-				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, fields, vrfKey), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, fields, vrfKey, nil), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 		}
 	}
@@ -496,7 +496,7 @@ func TestUpgrade9VRFKeyOnBranches(t *testing.T) {
 		_, err = q.build(base.T(window, 0), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, _ := seqOutputOf(t, txb)
 			f, _ := ledger.SeqCapitalFieldsOf(o)
-			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(own), f, ledger.SeqVRFKeyOf(o)))
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(ledger.LotteryCapitalBytes(own), f, ledger.SeqVRFKeyOf(o), nil))
 		})
 		refused(err, "wrong lottery capital")
 	})
@@ -554,7 +554,7 @@ func TestUpgrade9CapitalFieldsByPeriod(t *testing.T) {
 			require.Zero(t, ledger.LotteryCapital(tx.SequencerOutput().Output), "a milestone carries no lottery capital")
 
 			_, err = q.build(c.ts, pred(), func(txb *txbuilder_seq.SeqTxBuilder) {
-				withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: c.want.M1, M0: c.want.M0 + 1}, q.key.Public().(ed25519.PublicKey)))
+				withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: c.want.M1, M0: c.want.M0 + 1}, q.key.Public().(ed25519.PublicKey), nil))
 			})
 			require.Error(t, err)
 			require.NoError(t, util.MustErrorWith(err, "wrong capital fields"))
@@ -568,7 +568,7 @@ func TestUpgrade9CapitalFieldsByPeriod(t *testing.T) {
 			left := o.TokenBalance() / 3
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
 				b.PutAmounts(int64(left), int64(o.Inflation()))
-				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: left, M0: left}, ledger.SeqVRFKeyOf(o)), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionWithCapitalBytecode(nil, ledger.SeqCapitalFields{M1: left, M0: left}, ledger.SeqVRFKeyOf(o), nil), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 			txb.TxData.OutputBytes = append(txb.TxData.OutputBytes, ledger.NewOutput(func(b *ledger.OutputBuilder) {
 				b.WithAmounts(int64(o.TokenBalance() - left)).WithLock(q.addr)
