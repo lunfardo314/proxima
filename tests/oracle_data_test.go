@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -77,68 +78,83 @@ func TestOracleDataVotes(t *testing.T) {
 	require.Greater(t, numWithData, 0)
 }
 
-// The attacher's check of a branch's oracle commitment: the honest commitment (empty here, since the
-// hand-built chain declares nothing) is accepted, a wrong one rejects the branch, and a stem without
-// element 5, as an earlier release builds it, is accepted uncommitted.
+// The attacher's check of a branch's oracle commitment, before and from the enforcement slot: the
+// honest commitment (empty here, since the hand-built chain declares nothing) is accepted on both
+// sides; a wrong one is only logged before the slot, with no oracle data stored for the branch, and
+// rejects the branch from it; a stem without element 5, as an earlier release builds it, is accepted
+// uncommitted on both sides.
 func TestOracleCommitmentCheck(t *testing.T) {
 	// the hand-built sequencer chains declare coverage deltas the monotonicity check does not admit
 	defer reinitTestLedgerNoCoverageMonotonicity()()
 	cases := []struct {
 		name   string
 		modify func(a *txbuilder_seq.StemAggregates)
-		good   bool
+		good   bool // from the enforcement slot; before it every case is accepted
 	}{
 		{"honest", func(*txbuilder_seq.StemAggregates) {}, true},
 		{"wrong", func(a *txbuilder_seq.StemAggregates) { a.OracleCommitment = bytes.Repeat([]byte{0xAA}, 32) }, false},
 		{"absent", func(a *txbuilder_seq.StemAggregates) { a.OracleUncommitted = true }, true},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			testData := initLongConflictTestData(t, 10, 10, 2)
-			testData.makeSeqBeginnings(false)
-			testData.makeSeqChains(10)
-			testData.txBytesAttach()
-			for _, txSequence := range testData.seqChain {
-				for _, tx := range txSequence {
-					_, err := testData.wrk.TxBytesStore().PersistTxBytes(tx.Bytes())
-					require.NoError(t, err)
+	saved := attacher.OracleEnforcementSlot
+	defer func() { attacher.OracleEnforcementSlot = saved }()
+	for _, enforced := range []bool{false, true} {
+		for _, c := range cases {
+			name := c.name + ", before the slot"
+			attacher.OracleEnforcementSlot = math.MaxUint32
+			if enforced {
+				name = c.name + ", from the slot"
+				attacher.OracleEnforcementSlot = 0
+			}
+			good := c.good || !enforced
+			t.Run(name, func(t *testing.T) {
+				testData := initLongConflictTestData(t, 10, 10, 2)
+				testData.makeSeqBeginnings(false)
+				testData.makeSeqChains(10)
+				testData.txBytesAttach()
+				for _, txSequence := range testData.seqChain {
+					for _, tx := range txSequence {
+						_, err := testData.wrk.TxBytesStore().PersistTxBytes(tx.Bytes())
+						require.NoError(t, err)
+					}
 				}
-			}
-			distribBD := testData.wrk.Branches().Get(testData.distributionBranchTxID)
-			require.NotNil(t, distribBD)
+				distribBD := testData.wrk.Branches().Get(testData.distributionBranchTxID)
+				require.NotNil(t, distribBD)
 
-			chainIn := testData.seqChain[0][len(testData.seqChain[0])-1].SequencerOutput().MustAsChainOutput()
-			targetTs := chainIn.Timestamp().NextSlotBoundary()
-			stemAggs := computeStemAggregates(t, testData.wrk, &chainIn.OutputWithID, testData.distributionBranchTxID, targetTs)
-			require.Nil(t, stemAggs.OracleCommitment, "nothing is declared")
-			c.modify(&stemAggs)
-			txBytesBranch, err := txbuilder_seq.MakeSimpleSequencerTransaction(txbuilder_seq.MakeSimpleSequencerTransactionParams{
-				SeqName:        "seq0",
-				ChainInput:     chainIn,
-				StemInput:      distribBD.Stem,
-				Timestamp:      targetTs,
-				SignatureType:  base.SignatureTypeED25519,
-				PrivateKey:     testData.privKeyAux,
-				PublicKey:      testData.privKeyAux.Public().(ed25519.PublicKey),
-				StemAggregates: &stemAggs,
+				chainIn := testData.seqChain[0][len(testData.seqChain[0])-1].SequencerOutput().MustAsChainOutput()
+				targetTs := chainIn.Timestamp().NextSlotBoundary()
+				stemAggs := computeStemAggregates(t, testData.wrk, &chainIn.OutputWithID, testData.distributionBranchTxID, targetTs)
+				require.Nil(t, stemAggs.OracleCommitment, "nothing is declared")
+				c.modify(&stemAggs)
+				txBytesBranch, err := txbuilder_seq.MakeSimpleSequencerTransaction(txbuilder_seq.MakeSimpleSequencerTransactionParams{
+					SeqName:        "seq0",
+					ChainInput:     chainIn,
+					StemInput:      distribBD.Stem,
+					Timestamp:      targetTs,
+					SignatureType:  base.SignatureTypeED25519,
+					PrivateKey:     testData.privKeyAux,
+					PublicKey:      testData.privKeyAux.Public().(ed25519.PublicKey),
+					StemAggregates: &stemAggs,
+				})
+				require.NoError(t, err)
+
+				var wg sync.WaitGroup
+				wg.Add(1)
+				vidBranch, err := attacher.AttachTransactionFromBytes(txBytesBranch, testData.wrk, attacher.WithAttachmentCallback(func(_ *vertex.WrappedTx, _ error) {
+					wg.Done()
+				}))
+				require.NoError(t, err)
+				wg.Wait()
+				testData.stopAndWait()
+
+				if good {
+					require.EqualValues(t, vertex.Good.String(), vidBranch.GetTxStatus().String(), "%v", vidBranch.GetError())
+					// nothing is declared, so no oracle data is stored, and none for a wrong commitment either
+					require.Nil(t, testData.wrk.GetOracleData(vidBranch.ID()))
+					return
+				}
+				require.EqualValues(t, vertex.Bad.String(), vidBranch.GetTxStatus().String())
+				require.ErrorContains(t, vidBranch.GetError(), "OracleCommitment")
 			})
-			require.NoError(t, err)
-
-			var wg sync.WaitGroup
-			wg.Add(1)
-			vidBranch, err := attacher.AttachTransactionFromBytes(txBytesBranch, testData.wrk, attacher.WithAttachmentCallback(func(_ *vertex.WrappedTx, _ error) {
-				wg.Done()
-			}))
-			require.NoError(t, err)
-			wg.Wait()
-			testData.stopAndWait()
-
-			if c.good {
-				require.EqualValues(t, vertex.Good.String(), vidBranch.GetTxStatus().String(), "%v", vidBranch.GetError())
-				return
-			}
-			require.EqualValues(t, vertex.Bad.String(), vidBranch.GetTxStatus().String())
-			require.ErrorContains(t, vidBranch.GetError(), "OracleCommitment")
-		})
+		}
 	}
 }

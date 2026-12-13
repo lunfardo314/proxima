@@ -184,7 +184,12 @@ func (a *milestoneAttacher) enforceStemValues(stemLock *ledger.StemLock, dagDelt
 		add("NumSeq", numSeq, dagDeltaData.NumSeq)
 	}
 	if oracleMismatch {
-		add("OracleCommitment", fmt.Sprintf("%x", oracleCommitment), fmt.Sprintf("%x", dagDeltaData.OracleCommitment))
+		if a.vid.Slot() >= OracleEnforcementSlot {
+			add("OracleCommitment", fmt.Sprintf("%x", oracleCommitment), fmt.Sprintf("%x", dagDeltaData.OracleCommitment))
+		} else {
+			a.Log().Warnf("[oracle] branch %s commits to other oracle data than computed: computed=%x declared=%x; accepted before the enforcement slot %d",
+				a.vid.IDShortString(), oracleCommitment, dagDeltaData.OracleCommitment, OracleEnforcementSlot)
+		}
 	}
 
 	if len(mismatches) == 0 {

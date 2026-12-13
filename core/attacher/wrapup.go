@@ -1,6 +1,8 @@
 package attacher
 
 import (
+	"bytes"
+
 	"fmt"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/freezeburn"
 	"github.com/lunfardo314/proxima/ledger/multistate"
+	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/util"
 )
 
@@ -295,8 +298,9 @@ func (a *milestoneAttacher) commitBranch() error {
 	// a.finals.StateRoot is NOT set — it will be computed at deferred commit time
 
 	branchID := a.vid.ID()
-	// the oracle data is kept only when the stem commits to it, so every copy can be checked
-	if data := a.deltaValues.Oracle.Bytes(); dagDeltaData.HasOracleCommitment && data != nil {
+	// the oracle data is kept only when the stem commits to exactly it, so every copy can be checked
+	data := a.deltaValues.Oracle.Bytes()
+	if data != nil && dagDeltaData.HasOracleCommitment && bytes.Equal(oracle.Commitment(data), dagDeltaData.OracleCommitment) {
 		a.StoreOracleData(branchID, data)
 	}
 	a.LogTx(time.Now(), fmt.Sprintf("included in pending branch %s", branchID.StringShort()), committedTxs...)

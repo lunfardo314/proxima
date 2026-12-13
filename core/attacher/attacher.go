@@ -1006,6 +1006,13 @@ func (a *attacher) coverageDeltaAdjustment() uint64 {
 // tests and rehearsals can set it.
 var SharedScoreActivationSlot uint32 = 372000
 
+// OracleEnforcementSlot is the first slot whose branches are rejected when their stem commits to
+// oracle data other than the node computes (kb/oracle_data.md). Before it a mismatch is only logged:
+// a node of an earlier release ignores the commitment, so rejecting while both releases run would
+// let a sequencer split them with a wrong commitment on purpose. A constant of the node release,
+// every node switching at the same slot; a variable only so that tests and rehearsals can set it.
+var OracleEnforcementSlot uint32 = 515460
+
 // BonusTermActivationSlot is the slot from which a baseline branch of library upgrade 7 contributes
 // the tie-break term to the score instead of its bonus: 0, together with the upgrade, unless set to
 // a later slot when the upgrade is listed.
