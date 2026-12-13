@@ -47,8 +47,8 @@ func RankValue(env Ranking, a *attacher.IncrementalAttacher, ts base.LedgerTime)
 // BranchPreferred tells whether branch b1 ranks above branch b2 of the same slot: a branch the branch
 // policy passes over below every other, then the larger score in a slot ranked by score, the larger
 // coverage otherwise, and between tied branches the lottery of library upgrade 9 (upgrade 7's
-// tie-break before it). Every move of the slot follows this order, so the policy holds after the
-// first move too.
+// tie-break before it). It orders the slot's branches for the first move; candidates are compared
+// by it only where ByBranchOrder says so.
 func BranchPreferred(env Ranking, b1, b2 *vertex.WrappedTx) bool {
 	if p1, p2 := env.PassedOver(b1), env.PassedOver(b2); p1 != p2 {
 		return p2
@@ -91,14 +91,25 @@ func LookupVertex(env attacher.Environment, txid base.TransactionID) (vid *verte
 	return
 }
 
+// ByBranchOrder tells whether candidates on branches b1 and b2 of the slot (SlotBranch, nil for none)
+// rank by the order of the branches: two different branches, neither passed over by the branch
+// policy. A candidate on a branch passed over ranks by value against the others, as every candidate
+// did before library upgrade 9: the sequencer stays off that branch while the lineages it prefers
+// outweigh it, and follows the others onto it when they build there. The policy is local, decided
+// on arrival times other nodes may judge differently or not at all, so ranking the branch last
+// outright would leave the sequencer's chain out of the branch the network builds.
+func ByBranchOrder(env Ranking, b1, b2 *vertex.WrappedTx) bool {
+	return b1 != nil && b2 != nil && b1 != b2 && !env.PassedOver(b1) && !env.PassedOver(b2)
+}
+
 // RanksAtLeast tells whether a candidate of value v1 ranks at least as high as one of value v2. Two
 // candidates on different branches of the slot, b1 and b2 (SlotBranch), rank by the order of the
-// branches, so the sequencer builds on the branch the slot prefers unless one on another branch ranks
-// above it by score: ranking by value would join the largest chains first, and the lottery would decide
-// only among equals in capital (kb/library_upgrade9.md). Any other two rank by value; nil stands for no
-// branch of the slot.
+// branches (ByBranchOrder), so the sequencer builds on the branch the slot prefers unless one on
+// another branch ranks above it by score: ranking by value would join the largest chains first, and
+// the lottery would decide only among equals in capital (kb/library_upgrade9.md). Any other two rank
+// by value; nil stands for no branch of the slot.
 func RanksAtLeast(env Ranking, v1 uint64, b1 *vertex.WrappedTx, v2 uint64, b2 *vertex.WrappedTx) bool {
-	if b1 != nil && b2 != nil && b1 != b2 {
+	if ByBranchOrder(env, b1, b2) {
 		switch {
 		case BranchPreferred(env, b1, b2):
 			return true

@@ -170,7 +170,7 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 		switch {
 		case ownLatest.IsBranchTransaction() || ownLatest.Slot() != targetTs.Slot:
 			return true
-		case fp.branch != nil && ownBranch != nil && fp.branch != ownBranch:
+		case factory.ByBranchOrder(env, fp.branch, ownBranch):
 			return factory.BranchPreferred(env, fp.branch, ownBranch)
 		case ownRanked:
 			return fp.rankValue > ownRank
@@ -254,15 +254,15 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 }
 
 // betterProposal picks the better of two non-nil proposals.
-// 1. On different branches of the slot: the preferred branch wins (factory.BranchPreferred)
+// 1. On different branches of the slot, neither passed over: the preferred branch wins (factory.ByBranchOrder)
 // 2. Higher coverage wins
 // 3. On equal coverage: younger (later) predecessor wins
 // 4. On equal predecessor: smaller attachment cost wins
 func betterProposal(env factory.Ranking, a, b *finalProposal) *finalProposal {
 	switch {
-	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, a.branch, b.branch):
+	case factory.ByBranchOrder(env, a.branch, b.branch) && factory.BranchPreferred(env, a.branch, b.branch):
 		return a
-	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, b.branch, a.branch):
+	case factory.ByBranchOrder(env, a.branch, b.branch) && factory.BranchPreferred(env, b.branch, a.branch):
 		return b
 	case a.rankValue > b.rankValue:
 		return a

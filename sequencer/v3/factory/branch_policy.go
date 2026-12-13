@@ -8,8 +8,8 @@ package factory
 // file holds the one place where the sequencer departs from the score: it passes over a branch it
 // judges built on content held back from the others. Everything here is node policy, not a ledger or
 // score rule. A branch passed over stays valid and keeps counting for health and the latest reliable
-// branch; the sequencer leaves it out of its first move and ranks it below every other branch of the
-// slot at every later move, so that it builds on it only when nothing else is left.
+// branch; the sequencer leaves it out of its first move, and at every later move a candidate on it
+// ranks by value against the others instead of by the order of the slot's branches (ByBranchOrder).
 //
 // Why. A sequencer that withholds its milestones and publishes them only when no honest milestone can
 // take them in puts in its own branch what no sibling holds. Before the shared score (slot
@@ -30,11 +30,14 @@ package factory
 //     when its lateness sits near the bound, and then start the slot on different branches.
 //   - D9 of kb/dag_semantics.md: no scan of the ledger state. Each input is a point read on a vertex,
 //     a branch record or a milestone's own output.
-//   - Decided once per slot and set of branches (updatePassOver) and held for every move of the slot:
-//     the first move leaves the branch out, and every comparison after it ranks the branch last
-//     (BranchPreferred). From library upgrade 9 the moves after the first follow the order of the
-//     slot's branches before value, so a policy read by the first move alone would be undone by the
-//     re-anchor of the next move whenever the branch passed over ranks first by score.
+//   - Decided once per slot and set of branches (updatePassOver) and held for every move of the slot.
+//     The first move leaves the branch out. After it, a candidate on the branch ranks by value, not by
+//     the order of the slot's branches: from library upgrade 9 the moves after the first follow that
+//     order before value, so a branch passed over at the first move but ranked first by score would
+//     be taken at the next move. By value the lineage that the sequencers applying the policy join
+//     outweighs the branch passed over, while a sequencer whose judgement the others do not share
+//     still follows them onto it instead of leaving its chain out of the branch they build. Ranking
+//     the branch last outright did that: its chain missed branch after branch.
 //
 // The two policies, by the slot of the branch:
 //   - before the shared score: withheldBranch, library upgrade 7's withholding check
@@ -116,10 +119,9 @@ func (f *Factory) candidateBranch(c *vertex.WrappedTx, slot uint32) *vertex.Wrap
 	return LookupVertex(f, id)
 }
 
-// PassedOver tells whether the branch policy passes over the branch in the target slot. Such a branch
-// ranks below every other branch of the slot (BranchPreferred) at every move, not only the first: from
-// library upgrade 9 the moves after the first follow the order of the slot's branches before value,
-// so a branch passed over at the first move and ranked first by score would be taken at the next one.
+// PassedOver tells whether the branch policy passes over the branch in the target slot: the first
+// move leaves it out, the slot's order puts it last (BranchPreferred), and later moves rank a
+// candidate on it by value (ByBranchOrder).
 func (f *Factory) PassedOver(br *vertex.WrappedTx) bool {
 	f.passOverMutex.RLock()
 	defer f.passOverMutex.RUnlock()

@@ -40,9 +40,10 @@ func TestBetterProposalBranchOrder(t *testing.T) {
 	noBranch := &finalProposal{rankValue: 400}
 	require.Same(t, noBranch, betterProposal(env, onPreferred, noBranch))
 
-	// a branch the branch policy passes over ranks below the other, whatever its score: a proposal on it
-	// loses to one on the other branch at every move, not only at the first
+	// against a branch the branch policy passes over the rank value decides, whatever the branches' scores
 	passOver := rankByScore{passedOver: preferred}
 	require.Same(t, heavierElsewhere, betterProposal(passOver, onPreferred, heavierElsewhere))
 	require.Same(t, heavierElsewhere, betterProposal(passOver, heavierElsewhere, onPreferred))
+	heaviestOnPassedOver := &finalProposal{rankValue: 500, branch: preferred}
+	require.Same(t, heaviestOnPassedOver, betterProposal(passOver, heavierElsewhere, heaviestOnPassedOver))
 }
