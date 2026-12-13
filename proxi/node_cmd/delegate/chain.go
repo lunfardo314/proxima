@@ -95,8 +95,8 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	glb.Assertf(err == nil, "cannot retrieve target info for %s: %v", targetSeqID.StringShort(), err)
 	assertRoomFor(targetSeqID, ti, delegatedAmount)
 
-	est := estimateDelegation(consts, client, ti, oIn.Output.TokenBalance(), byte(consts.DelegationMaxFrozenEpochs), requiredCut, targetSeqID, ts.Slot)
-	effCut := confirmDelegationEstimate(est, oIn.Output.TokenBalance(), requiredCut, targetSeqID)
+	est := estimateDelegation(consts, client, ti, delegatedAmount, byte(consts.DelegationMaxFrozenEpochs), requiredCut, targetSeqID, ts.Slot)
+	effCut := confirmDelegationEstimate(est, delegatedAmount, requiredCut, targetSeqID)
 
 	// If the input is already a delegation output, ensure the master can still
 	// unlock it at ts.Slot. Pure wallet-side parse + Constants math.
