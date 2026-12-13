@@ -101,30 +101,35 @@ func TestFirstMoveReady(t *testing.T) {
 	})
 }
 
-// TestPassedOverBranchRanksLast covers the branch policy after the first move. From library upgrade 9
+// TestPassedOverBranchByValue covers the branch policy after the first move. From library upgrade 9
 // every move ranks by the order of the slot's branches before value, so a branch the policy passes over
 // at the first move but ranked first by score, as a branch lifted by milestones held back and published
-// late can be, would be taken at the next move: the re-anchor onto it outranks the line the first move
-// took. A branch passed over ranks below every other branch of the slot at every comparison, and the
-// decision lasts for the target slot only.
-func TestPassedOverBranchRanksLast(t *testing.T) {
+// late can be, would be taken at the next move. A branch passed over is ordered last among the slot's
+// branches, and a candidate on it ranks by value against the others: it is not taken while the line
+// the first move took weighs more, and it is taken once it weighs more, as when the other sequencers
+// build on it. The decision lasts for the target slot only.
+func TestPassedOverBranchByValue(t *testing.T) {
 	heldBack, honest, third := branchWithScore(10, 3000), branchWithScore(10, 2000), branchWithScore(10, 1000)
 	f := &Factory{environment: scoreEnv{}, targetSlot: 10}
 	require.True(t, BranchPreferred(f, heldBack, honest), "by score the held-back branch leads")
 
 	f.passedOver = map[base.TransactionID]struct{}{heldBack.ID(): {}}
 	require.True(t, f.PassedOver(heldBack))
-	require.True(t, BranchPreferred(f, honest, heldBack))
+	require.True(t, BranchPreferred(f, honest, heldBack), "the slot's order puts it last")
 	require.False(t, BranchPreferred(f, heldBack, honest))
-	require.True(t, BranchPreferred(f, third, heldBack))
 	require.True(t, BranchPreferred(f, honest, third), "among the others the score decides")
+	require.False(t, ByBranchOrder(f, heldBack, honest))
+	require.True(t, ByBranchOrder(f, honest, third))
 
-	// the first move took the honest branch; a re-anchor onto the held-back branch is not posted and
-	// does not win the proposer's drain, whatever its value
+	// the first move took the honest branch; a re-anchor onto the held-back branch weighing less is not
+	// posted, one weighing more is
 	require.True(t, f.raiseBestValue(10, 310, honest))
-	require.False(t, f.raiseBestValue(10, 900, heldBack))
-	require.True(t, RanksAtLeast(f, 310, honest, 900, heldBack))
-	require.False(t, RanksAtLeast(f, 900, heldBack, 310, honest))
+	require.False(t, f.raiseBestValue(10, 300, heldBack))
+	require.True(t, RanksAtLeast(f, 310, honest, 300, heldBack))
+	require.True(t, f.raiseBestValue(10, 900, heldBack))
+	require.False(t, RanksAtLeast(f, 310, honest, 900, heldBack))
+	// between branches neither passed over, the order still decides
+	require.False(t, RanksAtLeast(f, 900, third, 310, honest))
 
 	f.SetTargetSlot(11)
 	require.False(t, f.PassedOver(heldBack))
