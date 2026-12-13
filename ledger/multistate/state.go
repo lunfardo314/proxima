@@ -3,6 +3,7 @@ package multistate
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/lunfardo314/proxima/global"
@@ -365,23 +366,62 @@ func (r *Readable) IterateUTXOsForController(controllerID ledger.ControllerID, f
 	})
 }
 
-func (r *Readable) IsKnownController(addr ledger.ControllerID) (ret bool) {
+// MaxKnownControllerProbe is how many account index entries IsKnownController reads at most.
+// Anyone can add entries under any account, so the cost of the call must not depend on their number.
+const MaxKnownControllerProbe = 64
+
+// IsKnownController reports whether the account owns an output in the state. The candidates, e.g.
+// the inputs of a transaction the account signed, are looked up first, one point read each; then at
+// most MaxKnownControllerProbe entries of the account index are read, and the account is unknown if
+// none of them is its own. Only an owned output makes the account known: an entry another producer
+// planted by naming the account in its index values must not, or the unknown-sender gate that calls
+// this could be opened for any identity.
+func (r *Readable) IsKnownController(addr ledger.ControllerID, candidates ...base.OutputID) (ret bool) {
+	// candidates are read from the trie, not through GetUTXO: the caller's transaction chooses them,
+	// and the reader's caches keep every answer, misses too, for the life of the reader
+	r.mutex.Lock()
+	owned := slices.ContainsFunc(candidates, func(oid base.OutputID) bool {
+		odata, found := r._getUTXO(oid)
+		return found && controllerOwnsOutput(addr, odata)
+	})
+	r.mutex.Unlock()
+	if owned {
+		return true
+	}
+	probed := 0
 	err := r.IterateUTXOsForController(addr, func(oid base.OutputID, odata []byte) bool {
-		// only a genuinely-owned output makes the account "known"; an
-		// index-poisoned entry (another producer naming this account in its
-		// free-form index-value tuple) must not. Otherwise the unknown-sender
-		// spam gate that calls this could be bypassed for arbitrary identities.
-		if !controllerOwnsOutput(addr, odata) {
-			return true
+		if controllerOwnsOutput(addr, odata) {
+			ret = true
+			return false
 		}
-		ret = true
-		return false
+		probed++
+		return probed < MaxKnownControllerProbe
 	})
 	util.AssertNoError(err)
 	return
 }
 
 func (r *Readable) IterateUTXOIDsForController(controller ledger.ControllerID, fun func(oid base.OutputID) bool) (err error) {
+	return r.iterateUTXOIDsForController(controller, nil, fun)
+}
+
+// IterateUTXOsForControllerInSlot is IterateUTXOsForController for the outputs produced in one slot.
+// An account key ends with the output ID, which begins with the big-endian slot, so the slot extends the
+// key prefix and only that slot's entries are read, however many the account has in other slots.
+// The reader is locked during the iteration: fun must not call it.
+func (r *Readable) IterateUTXOsForControllerInSlot(controller ledger.ControllerID, slot uint32, fun func(oid base.OutputID, odata []byte) bool) (err error) {
+	partition := common.MakeReaderPartition(r.trie, TriePartitionLedgerState)
+	defer partition.Dispose()
+
+	return r.iterateUTXOIDsForController(controller, base.Slot2Bytes(slot), func(oid base.OutputID) bool {
+		if odata, found := r._getUTXO(oid, partition); found {
+			return fun(oid, odata)
+		}
+		return true
+	})
+}
+
+func (r *Readable) iterateUTXOIDsForController(controller ledger.ControllerID, oidPrefix []byte, fun func(oid base.OutputID) bool) (err error) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
@@ -395,7 +435,7 @@ func (r *Readable) IterateUTXOIDsForController(controller ledger.ControllerID, f
 	partition := common.MakeReaderPartition(r.trie, TriePartitionLedgerState)
 	defer partition.Dispose()
 
-	r.trie.Iterator(accountPrefix).IterateKeys(func(k []byte) bool {
+	r.trie.Iterator(common.Concat(accountPrefix, oidPrefix)).IterateKeys(func(k []byte) bool {
 		var ok bool
 		if oid, ok = accountKeyOutputID(k, len(accountPrefix)); !ok {
 			return true
@@ -565,13 +605,19 @@ func (r *Readable) GetTxUnspentOutputSet(txid base.TransactionID) (set256.Set256
 }
 
 func (r *Readable) IterateChainTips(fun func(chainID base.ChainID, oid base.OutputID) bool) error {
+	return r.IterateChainTipsWithPrefix(nil, fun)
+}
+
+// IterateChainTipsWithPrefix is IterateChainTips for the chains whose ID begins with prefix, so a scan
+// of every chain can be split into parts of a known share of the partition.
+func (r *Readable) IterateChainTipsWithPrefix(prefix []byte, fun func(chainID base.ChainID, oid base.OutputID) bool) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
 	var chainID base.ChainID
 	var oid base.OutputID
 	var err error
-	r.trie.Iterator([]byte{TriePartitionChainID}).Iterate(func(k []byte, v []byte) bool {
+	r.trie.Iterator(common.Concat(TriePartitionChainID, prefix)).Iterate(func(k []byte, v []byte) bool {
 		chainID, err = base.ChainIDFromBytes(k[1:])
 		if err != nil {
 			return false

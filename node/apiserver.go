@@ -82,6 +82,9 @@ func (p *ProximaNode) GetNodeInfo() *global.NodeInfo {
 		IsSyncing:         p.workflow.IsSyncing(),
 		IsSnapshotting:    p.IsSnapshotting(),
 	}
+	if fromSlot, toSlot, fraction, ok := global.HealthRelief(); ok {
+		ret.HealthRelief = &global.HealthReliefInfo{FromSlot: fromSlot, ToSlot: toSlot, Numerator: fraction.Numerator, Denominator: fraction.Denominator}
+	}
 	return ret
 }
 

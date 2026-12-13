@@ -323,7 +323,15 @@ func (p *proposal) insertDelegations() {
 		// applying it; the shared budget check (past cone + seqTxCost) runs during the input's descent.
 		seqTxCost := p.SeqTxBuilder.AttachmentCost() + 2
 		valid, err := p.InsertInput(wOut, seqTxCost, func() (bool, error) {
-			_, valid1, err1 := p.FreezeDelegation(&dOut, freezeUntilEpoch)
+			succIdx, valid1, err1 := p.FreezeDelegation(&dOut, freezeUntilEpoch)
+			if err1 == nil {
+				// a freeze shortened to what the sequencer can pay ends earlier than placed
+				state, err2 := ledger.DelegateLockStateFromBytesWithLib(p.ProducedOutputs[succIdx].MustAt(ledger.DelegationNumElements-1), p.Library)
+				util.AssertNoError(err2)
+				if state.LastFrozenEpoch != freezeUntilEpoch {
+					p.placement.move(freezeUntilEpoch, state.LastFrozenEpoch, d.amount)
+				}
+			}
 			return valid1, err1
 		})
 		if err != nil {
@@ -443,6 +451,16 @@ func (fp *freezePlacement) unplace(untilEpoch uint32, amount uint64) {
 	i := untilEpoch - fp.txEpoch
 	fp.D[i] -= min(fp.D[i], amount)
 	fp.C[i] -= min(fp.C[i], 1)
+}
+
+// move credits a placed freeze to the epoch it actually ends at.
+func (fp *freezePlacement) move(from, to uint32, amount uint64) {
+	fp.unplace(from, amount)
+	if to < fp.txEpoch || to >= fp.txEpoch+fp.reach {
+		return
+	}
+	fp.D[to-fp.txEpoch] += amount
+	fp.C[to-fp.txEpoch]++
 }
 
 func (p *proposal) makeTx() (*transaction.Transaction, string, error) {

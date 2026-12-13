@@ -95,10 +95,10 @@ tr:hover td { background: #1d2540; }
     </div>
     <div class="ctl" id="sortCtl">
       <label>sort:</label>
-      <select id="sort" onchange="load()" title="order of the delegation page: by balance, or grouped by master or by target with the delegations closest to unfreezing first">
+      <select id="sort" onchange="load()" title="order of the delegation page: by balance, or grouped by master or by target with the delegations closest to unfreezing first, then by balance descending (by balance alone among the not frozen)">
         <option value="balance">balance desc</option>
-        <option value="master">master | freeze time left asc</option>
-        <option value="target">target | freeze time left asc</option>
+        <option value="master">master | freeze time left asc | balance desc</option>
+        <option value="target">target | freeze time left asc | balance desc</option>
       </select>
     </div>
     <button onclick="load()">Apply</button>
@@ -368,13 +368,13 @@ function seqBranchField(r, field) {
   return th(r.sequencer[field]);
 }
 
-// ratingCell shows the delegation rating as "N (P%)": the weighted rank sum,
-// smaller is better, and the probability a wallet drawing a random delegation
-// target picks this sequencer. "-" when the sequencer is not rated.
+// ratingCell shows the delegation rating as "P%", the probability a wallet
+// drawing a random delegation target picks this sequencer, followed by
+// "xF" when the capital factor F is above 1. "-" when the sequencer is not rated.
 function ratingCell(r) {
   const rt = r.sequencer && r.sequencer.rating;
   if (!rt) return plainCell("-", "num");
-  return plainCell(rt.rating + " (" + rt.probability.toFixed(1) + "%)", "num");
+  return plainCell(rt.probability.toFixed(1) + "%" + (rt.capital_factor > 1 ? " x" + rt.capital_factor.toFixed(2) : ""), "num");
 }
 
 // cutCell shows the sequencer (inflation) cut as a percentage, with a "(greedy)"
@@ -423,7 +423,7 @@ function columnsFor(kind, lrbSlot, slotMs, branchBase, totalSupply) {
         { h: "#", cls: "num dim", t: "Row number within this page (sorted by balance descending, or by rating)", cell: (r, i) => plainCell(i + 1, "num dim") },
         { h: "chain ID / kind", t: "Sequencer chain ID (click to copy hex). The 'utxo' badge opens the decoded UTXO", cell: (r) => idKindCell(r) },
         { h: "name", t: "Sequencer name from its embedded sequencer data ('n/a' if unnamed)", cell: (r) => plainCell(r.sequencer ? (r.sequencer.name || "n/a") : "") },
-        { h: "rating", cls: "num", t: "Delegation rating N (P%): N is the weighted rank sum over share left (x4), balance, frozen-to-balance ratio, transit count and transit rate (capped at the median), smaller is better; P is the probability a wallet drawing a random delegation target picks this sequencer. '-' when not rated: no settled milestone in the last 5 slots, the last one a bootstrap transaction, or leaving delegators nothing", cell: (r) => ratingCell(r) },
+        { h: "rating", cls: "num", t: "Delegation rating P% xF: P is the probability a wallet drawing a random target for a 10,000 PROX delegation picks this sequencer, drawn in proportion to 2^(-cut/20) x F; F is the capital factor, the slope of the lottery curve at its balance plus frozen coverage, 1 below C1/2 rising to 1.5 at C1, shown when above 1. '-' when not drawn: no settled milestone in the last 5 slots, the last one a bootstrap transaction, decommissioning, keeping no cut or leaving delegators nothing, under the minimum sequencer balance and coverage, no room under max_frozen, or lifted above C2 by the delegation", cell: (r) => ratingCell(r) },
         { h: "controller", t: "index_values[0]: the controlling sigLock holder ID. Click to list all chains for this holder", cell: (r) => controllerCell(r) },
         { h: "balance/frozen", cls: "num", t: "On-chain balance / frozen coverage (tokens frozen by delegations targeting this sequencer), with total coverage (balance+frozen) as a share of total supply in a blue '(%NN.NN)' suffix", cell: (r) => balFrozenCell(r, totalSupply) },
         { h: "tx(ago)", cls: "num", t: "Cumulative transition counter, with slots since the last transition in parentheses; 'bootstrap' when the last transition is a bootstrap transaction, which does not count as activity", cell: (r) => plainCell(r.transition_counter + "(" + (lrbSlot - r.last_active_slot) + ")" + (r.sequencer.bootstrap ? " bootstrap" : ""), "num") },
@@ -515,9 +515,18 @@ function render(data, kind, isAuto) {
   const cols = columnsFor(kind, lrbSlot, data.slot_duration_ms, data.branch_inflation_base, data.total_supply);
 
   const frozenPct = data.total_supply > 0 ? (data.frozen_coverage * 100 / data.total_supply).toFixed(2) : "0.00";
-  let m = `LRB ${data.lrb_dashed} &nbsp;|&nbsp; total supply ${th(data.total_supply)}`;
-  m += ` &nbsp;|&nbsp; <span class="frozen">frozen ${th(data.frozen_coverage)} (${frozenPct}% of supply)</span>`;
+  // The delegation view states its totals in PROX; the other views keep motes.
+  const amt = (n) => kind === "delegation" ? prox(n) + " PROX" : th(n);
+  let m = `LRB ${data.lrb_dashed} &nbsp;|&nbsp; total supply ${amt(data.total_supply)}`;
+  m += ` &nbsp;|&nbsp; <span class="frozen">frozen ${amt(data.frozen_coverage)} (${frozenPct}% of supply)</span>`;
   m += ` &nbsp;|&nbsp; showing ${data.returned}`;
+  // Total balance of every delegation matching the filters, not only this
+  // page; a lower bound ("≥") when the scan was capped.
+  if (kind === "delegation") {
+    const total = data.total_balance || 0;
+    const totalPct = data.total_supply > 0 ? (total * 100 / data.total_supply).toFixed(2) : "0.00";
+    m += ` &nbsp;|&nbsp; total balance ${data.scan_capped ? "≥ " : ""}${amt(total)} (${totalPct}% of supply)`;
+  }
   if (data.scan_capped) m += ` <span class="warn">(scan capped — results may be incomplete; refine filters or raise max)</span>`;
   // Second line: remaining stem-projected LRB aggregates.
   // Participation is the coverage delta as a percentage of total supply.
@@ -625,6 +634,8 @@ function renderUTXO(d) {
       body.appendChild(kv("enforce freeze bounds:", sd.enforce_freeze_bounds));
       body.appendChild(kv("frozen coverage bound:", sd.max_frozen === undefined ? "unlimited" : th(sd.max_frozen)));
       body.appendChild(kv("freezes per epoch, at most:", sd.max_frozen_delegations));
+      body.appendChild(kv("decommissioning:", sd.decommissioning));
+      body.appendChild(kv("alternative delegation target:", sd.alt_target ? sd.alt_target : "none"));
     } else {
       body.appendChild(kv("", "N/A"));
     }

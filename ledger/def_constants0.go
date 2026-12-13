@@ -29,7 +29,7 @@ type InitParameters struct {
 	CoverageContributionUpperBound    uint64 // 0 = default formula, >0 = constant bound (for testing)
 	// Healthy-branch coverage fraction (numerator/denominator). 0/0 means "use default 7/12".
 	// Tests with small synthetic coverage typically set HealthyCoverageNumerator=0 to relax
-	// the on-chain healthiness check (matches the WithCoverageContributionUpperBound pattern).
+	// the node's healthiness check (matches the WithCoverageContributionUpperBound pattern).
 	HealthyCoverageNumerator   uint64
 	HealthyCoverageDenominator uint64
 	// EnforceCoverageDeltaMonotonicity gates the per-milestone coverageDelta

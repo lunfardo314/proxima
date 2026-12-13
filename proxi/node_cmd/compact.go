@@ -11,6 +11,7 @@ import (
 	"github.com/lunfardo314/proxima/api/client"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
 	"github.com/lunfardo314/proxima/proxi/glb"
 	"github.com/lunfardo314/proxima/util"
@@ -223,12 +224,12 @@ func runCompactCmd(_ *cobra.Command, args []string) {
 	}
 	glb.Infof("  total claimable:         %s", util.Prox(simpleTotal))
 
-	// Attachment-cost-budget gate. Per-tx cost = NumInputs + NumProducedOutputs
-	// (transaction/tx.go AttachmentCost). The network's budget covers
-	// pastCone-cost + this tx; we can't know pastCone-cost client-side,
-	// but we CAN bound self-cost. Two outputs (compacted + tag-along).
-	numProduced := 2
-	selfCost := len(simple) + numProduced
+	// Attachment-cost-budget gate. Per-tx cost = inputs + outputs, a deposit-exempt
+	// output such as the tag-along counting transaction.DepositExemptOutputCost.
+	// The network's budget covers pastCone-cost + this tx; we can't know
+	// pastCone-cost client-side, but we CAN bound self-cost. Two outputs
+	// (compacted + tag-along).
+	selfCost := len(simple) + 1 + transaction.DepositExemptOutputCost
 	budget := consts.AttachmentCostBudget
 	glb.Assertf(selfCost <= budget,
 		"compact tx self-cost %d would exceed the network's attachment cost budget %d. "+

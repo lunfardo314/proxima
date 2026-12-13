@@ -201,11 +201,7 @@ commitment of the value, not the value itself. `txbuildercore` gains the
 ## 7. Out of scope
 
 - **The branch ID.** Treated as given; anchored by `kb/api_witnesses.md`.
-- **Ledger constants.** `get_ledger_constants` is fetched separately and is
-  not covered. Tampered constants make the wallet build transactions the
-  network rejects, never ones that lose funds, so denial only. Deriving them
-  wallet-side from the verified library is the clean closure and a separate
-  step.
+- **Ledger constants and other node data.** `get_ledger_constants` is fetched separately and is not covered, nor are the sequencer list and `get_sequencer_target_info`. Not all of it is denial only: some of these values set amounts the wallet pays, the tag-along fee among them, which is the target sequencer's own declared minimum. The wallet bounds that fee by its ceiling `tag_along.max_fee` and leaves targets asking more out of every draw, so the fee such data can make it pay is at most the ceiling. Deriving the constants wallet-side from the verified library, and reading the fee from the sequencer output the wallet parses itself, are the clean closure and a separate step.
 - **Transport security.** This proof is why take 1 ships plain HTTP: it
   removes the integrity argument for TLS on the API path. The residual case,
   an attacker on every path the user has, is what the witness list reduces and

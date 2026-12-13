@@ -426,6 +426,14 @@ Each live library upgrade has its spec, from
 bonus, the sequencer bounds and the quiet end of the slot, active since slot
 283000); read the latest before touching the branch bonus, the tie-break, the
 sequencer bounds or the sequencer's timing at the end of the slot.
+Library upgrade 8, [`kb/burn_frozen.md`](kb/burn_frozen.md), burned the funds
+frozen after the 2026-11-17 exploit at slot 357000. The next,
+[`kb/library_upgrade9.md`](kb/library_upgrade9.md) (the branch lottery: an
+eligibility gate, a fixed bonus on top of chain inflation and a capital-weighted
+lottery among eligible branches), is a spec out for feedback, not built.
+[`kb/seq_key_rotation.md`](kb/seq_key_rotation.md) specifies key rotation for
+chain accounts (every chain output locked to its own SLIP-0010 key, `rootLock`),
+for a library upgrade after 9; not built.
 
 [`kb/research/`](kb/research/README.md) holds six documents that were
 investigated and **not built** — tick duration, branch fork convergence, credit

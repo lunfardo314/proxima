@@ -77,6 +77,18 @@ func withUnfoldedGenesis(t *testing.T, upgrades []*ledger.UpgradeDefinition) {
 	})
 }
 
+// withGenesisFoldingUpgrades runs the test on a genesis folding the first n upgrades, the later
+// ones listed at their release slots, far ahead; for a test of rules a later upgrade replaced.
+func withGenesisFoldingUpgrades(t *testing.T, n int) {
+	t.Helper()
+	extraLedgerOptions = []ledger.ParametersOption{ledger.WithFoldedUpgrades(n)}
+	reinitTestLedger()
+	t.Cleanup(func() {
+		extraLedgerOptions = nil
+		reinitTestLedger()
+	})
+}
+
 // reinitTestLedger resets and re-initializes the ledger with a fresh genesis timestamp.
 // Use this at the start of tests that depend on fresh genesis timing.
 func reinitTestLedger() {

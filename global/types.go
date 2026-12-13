@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"time"
 
 	"github.com/lunfardo314/proxima/ledger/base"
@@ -178,16 +179,13 @@ var (
 	ErrInterrupted = errors.New("interrupted by global stop")
 )
 
-// IsHealthyCoverageDelta returns true iff `coverageDelta > (num/den) * supply`,
-// where the (num, den) values come from ledger constants (see
-// `constHealthyCoverageNumerator` / `constHealthyCoverageDenominator`).
-//
-// The cross-multiplication form `coverageDelta * den > supply * num` is
-// equivalent to the integer-division form for integer inputs, and is what the
-// on-chain `healthyCoverageDelta` EasyFL function evaluates inside the
-// stemLock constraint — so Go-side and on-chain checks agree bit-for-bit.
+// IsHealthyCoverageDelta returns true iff `coverageDelta > (num/den) * supply`, compared as
+// `coverageDelta * den > supply * num` in 128 bits so that no fraction overflows. The stem lock
+// does not check health: it is node policy, see global.IsHealthyBranchAt.
 func IsHealthyCoverageDelta(coverageDelta, supply uint64, fraction Fraction) bool {
-	return coverageDelta*uint64(fraction.Denominator) > supply*uint64(fraction.Numerator)
+	lHi, lLo := bits.Mul64(coverageDelta, uint64(fraction.Denominator))
+	rHi, rLo := bits.Mul64(supply, uint64(fraction.Numerator))
+	return lHi > rHi || (lHi == rHi && lLo > rLo)
 }
 
 func (f Fraction) String() string {

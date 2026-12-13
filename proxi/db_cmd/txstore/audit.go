@@ -285,8 +285,8 @@ func runAuditCmd(_ *cobra.Command, args []string) {
 		glb.InitLedgerFromDB()
 	}
 
-	src, ok := glb.TxBytesStore().(*proxitxstore.SimpleTxBytesStore)
-	glb.Assertf(ok, "txstore is not *SimpleTxBytesStore")
+	src, ok := glb.TxBytesStore().(txStoreIter)
+	glb.Assertf(ok, "txstore does not support prefix iteration")
 
 	if fromLatest {
 		latest, found := proxitxstore.LatestSlot(src)

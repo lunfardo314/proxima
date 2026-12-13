@@ -24,8 +24,7 @@ const (
 	// of forward sync, which other nodes serve from their txstore.
 	defaultTxStoreKeepSlots = 17480 // about two days
 	minTxStoreKeepSlots     = 8740  // about one day
-	purgeRoundPeriod        = 10 * time.Second
-	purgeSlotsPerRound      = 20
+	purgeRoundPeriod        = time.Minute
 )
 
 // txStorePurger deletes the node's txstore from the oldest slot up to the floor: the newest sealed
@@ -59,7 +58,9 @@ func (w *Workflow) answerPullLRB(from peer.ID) {
 		return
 	}
 	r := peering.LRBReply{LRB: lrb.Stem.ID.TransactionID()}
-	if src, ok := w.TxBytesStore().(txstore.Iterable); ok {
+	if days, ok := w.TxBytesStore().(*txstore.DayStores); ok {
+		r.OldestSlot, _ = days.OldestSlot()
+	} else if src, ok := w.TxBytesStore().(txstore.Iterable); ok {
 		r.OldestSlot, _ = txstore.OldestSlot(src)
 	}
 	if w.purger != nil {
@@ -92,9 +93,9 @@ func (w *Workflow) answerPullBranchList(from peer.ID, fromSlot, toSlot uint32) {
 }
 
 func (w *Workflow) startTxStorePurger() {
-	store, ok := w.TxBytesStore().(*txstore.SimpleTxBytesStore)
+	store, ok := w.TxBytesStore().(*txstore.DayStores)
 	if !ok {
-		w.Log().Warnf("[txstore purger] the txstore cannot delete; purging is off")
+		w.Log().Warnf("[txstore purger] the txstore is not split into day stores; purging is off")
 		return
 	}
 	keep := viper.GetInt("txstore.keep_slots")
@@ -128,7 +129,7 @@ func (w *Workflow) startTxStorePurger() {
 		w.purgeRound(store)
 		return true
 	})
-	w.Log().Infof("[txstore purger] on: keeping %d slots behind the trusted dagstores' sealed branch", p.keepSlots)
+	w.Log().Infof("[txstore purger] on: keeping %d slots behind the trusted dagstores' sealed branch, deleting whole day stores of %d slots", p.keepSlots, txstore.DaySlots)
 }
 
 // raisePurgeFloor takes a sealed branch announced by a trusted dagstore. It counts only if this
@@ -154,21 +155,23 @@ func (w *Workflow) raisePurgeFloor(sealed base.TransactionID) {
 	}
 }
 
-// purgeRound deletes up to purgeSlotsPerRound slots below the floor, oldest first.
-func (w *Workflow) purgeRound(store *txstore.SimpleTxBytesStore) {
+// purgeRound deletes the day stores lying wholly below the floor.
+func (w *Workflow) purgeRound(store *txstore.DayStores) {
 	floor := w.purger.floor.Load()
-	for i := 0; i < purgeSlotsPerRound; i++ {
-		oldest, found := txstore.OldestSlot(store)
-		if !found || oldest >= floor {
-			return
-		}
-		n, err := store.DeleteSlot(oldest)
-		if err != nil {
-			w.Log().Errorf("[txstore purger] slot %d: %v", oldest, err)
-			return
-		}
-		w.purger.slotsPurged.Inc()
-		w.Tracef("txstore_purger", "deleted slot %d: %d transactions", oldest, n)
+	if floor == 0 {
+		return
+	}
+	start := time.Now()
+	gone, err := store.DropBelow(floor)
+	for _, r := range gone {
+		w.purger.slotsPurged.Add(float64(r[1] - r[0] + 1))
+		w.Log().Infof("[txstore purger] deleted the txstore of slots %d-%d", r[0], r[1])
+	}
+	if err != nil {
+		w.Log().Errorf("[txstore purger] %v", err)
+	}
+	if len(gone) > 0 {
+		w.Log().Infof("[txstore purger] %d store(s) deleted in %v", len(gone), time.Since(start).Round(time.Millisecond))
 	}
 }
 

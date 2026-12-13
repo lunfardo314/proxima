@@ -172,7 +172,7 @@ func GetTestingLedgerParams(seed ...int) (InitParameters, ed25519.PrivateKey) {
 
 	pk := testutil.GetTestingPrivateKey(s)
 	par := DefaultParameters(pk, uint32(time.Now().Unix()))
-	// Relax the on-chain healthiness check for tests: synthetic conflict /
+	// Relax the node's healthiness check for tests: synthetic conflict /
 	// short-past-cone branches typically have small coverageDelta. Setting
 	// numerator=0 makes the predicate `0 < covDelta * den` — accepts any
 	// positive coverageDelta, matching the relaxed-bounds convention used

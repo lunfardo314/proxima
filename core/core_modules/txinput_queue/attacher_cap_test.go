@@ -53,11 +53,11 @@ func TestAttacherCapDoesNotDropBranchGossip(t *testing.T) {
 
 	branch := makeSequencerTxForCapTest(t, 79300, 0)
 	require.True(t, branch.IsBranchTransaction())
-	require.True(t, q.shouldAttachSequencer(branch), "branch gossip must pass at the attacher cap")
+	require.True(t, q.shouldAttachSequencer(branch, false), "branch gossip must pass at the attacher cap")
 
 	milestone := makeSequencerTxForCapTest(t, 79300, 1)
 	require.False(t, milestone.IsBranchTransaction())
-	require.False(t, q.shouldAttachSequencer(milestone), "non-branch milestone must still be capped")
+	require.False(t, q.shouldAttachSequencer(milestone, false), "non-branch milestone must still be capped")
 }
 
 // TestAttacherCapBoundsUnknownSenderBranch pins the branch headroom boundary.
@@ -69,11 +69,11 @@ func TestAttacherCapBoundsUnknownSenderBranch(t *testing.T) {
 
 	t.Run("at the headroom limit", func(t *testing.T) {
 		q := &TxInputQueue{environment: capTestEnvironment{maxAttachers: -branchAttacherHeadroom}}
-		require.False(t, q.shouldAttachSequencer(branch), "a branch at the headroom limit must be dropped")
+		require.False(t, q.shouldAttachSequencer(branch, false), "a branch at the headroom limit must be dropped")
 	})
 	t.Run("one below the headroom limit", func(t *testing.T) {
 		q := &TxInputQueue{environment: capTestEnvironment{maxAttachers: -branchAttacherHeadroom + 1}}
-		require.True(t, q.shouldAttachSequencer(branch), "a branch below the headroom limit must attach")
+		require.True(t, q.shouldAttachSequencer(branch, false), "a branch below the headroom limit must attach")
 	})
 }
 
@@ -90,11 +90,11 @@ func TestAttacherCapAntiStarvation(t *testing.T) {
 
 	qMilestone := &TxInputQueue{environment: capTestEnvironment{maxAttachers: 0}}
 	qMilestone.latestAttachedTimestamp.Store(newestTicks)
-	require.True(t, qMilestone.shouldAttachSequencer(older), "an older milestone must drain even at the cap")
+	require.True(t, qMilestone.shouldAttachSequencer(older, false), "an older milestone must drain even at the cap")
 
 	qBranch := &TxInputQueue{environment: capTestEnvironment{maxAttachers: -branchAttacherHeadroom}}
 	qBranch.latestAttachedTimestamp.Store(newestTicks)
-	require.False(t, qBranch.shouldAttachSequencer(newest), "a branch must not use anti-starvation past its headroom")
+	require.False(t, qBranch.shouldAttachSequencer(newest, false), "a branch must not use anti-starvation past its headroom")
 }
 
 // TestAttacherCapRecheckedAtAttach covers the gap the reception gate leaves for
@@ -119,7 +119,7 @@ func TestAttacherCapRecheckedAtAttach(t *testing.T) {
 		attached = 0
 		q := &TxInputQueue{environment: env(-branchAttacherHeadroom)}
 		branch := makeSequencerTxForCapTest(t, 0, 0)
-		q.doAttachDelayed(branch, false, nil)
+		q.doAttachDelayed(branch, false, false, nil)
 		require.Zero(t, attached, "a branch at the headroom limit must stop the attacher")
 	})
 
@@ -127,7 +127,7 @@ func TestAttacherCapRecheckedAtAttach(t *testing.T) {
 		attached = 0
 		q := &TxInputQueue{environment: env(-branchAttacherHeadroom + 1)}
 		branch := makeSequencerTxForCapTest(t, 0, 0)
-		q.doAttachDelayed(branch, false, nil)
+		q.doAttachDelayed(branch, false, false, nil)
 		require.Equal(t, 1, attached, "a branch below the headroom limit must attach")
 	})
 }

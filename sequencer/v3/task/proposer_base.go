@@ -31,7 +31,15 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 			extBaselineHex = extBaseline.StringHex()
 		}
 	}
-	if !extend.VID.IsBranchTransaction() && extend.VID.Slot()+1 != t.targetTs.Slot {
+	// From library upgrade 9 a branch extends a milestone, never the own branch (R2; the bootstrap
+	// chain is exempt), and after a slot without a branch the own milestone of the parent's slot,
+	// two slots back (kb/library_upgrade9.md).
+	upgrade9 := ledger.L(t.targetTs.Slot).HasUpgrade9()
+	if upgrade9 && extend.VID.IsBranchTransaction() && t.SequencerID() != base.BoostrapSequencerID {
+		t.Tracef(TraceTagBaseProposerExit, "tryBranchProposal %s: own latest %s is a branch (R2)", t.Name, extend.IDStringShort)
+		return nil
+	}
+	if !upgrade9 && !extend.VID.IsBranchTransaction() && extend.VID.Slot()+1 != t.targetTs.Slot {
 		t.Log().Warnf("tryBranchProposal-%s: OUT_OF_REACH target=%d extend=%s extSlot=%d extIsBranch=%v extIsVirtual=%v extBaselineSlot=%d",
 			t.Name, t.targetTs.Slot, extend.IDStringShort(), extend.VID.Slot(), extend.VID.IsBranchTransaction(), extend.VID.IsVirtualTx(), extBaselineSlot)
 		return nil
@@ -60,6 +68,13 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 	if err != nil {
 		t.Log().Warnf("tryBranchProposal-%s: PROPOSAL_FAIL target=%d extend=%s err=%v",
 			t.Name, t.targetTs.Slot, extend.IDStringShort(), err)
+		return nil
+	}
+	if upgrade9 && !t.branchEligible(prop) {
+		// the ledger would refuse the branch, or the nodes would rank it below every eligible one:
+		// not eligible in this slot on this parent
+		t.Tracef(TraceTagBaseProposerExit, "tryBranchProposal %s: not eligible in slot %d", t.Name, t.targetTs.Slot)
+		prop.Close()
 		return nil
 	}
 
@@ -92,6 +107,26 @@ func (t *taskData) tryBranchProposal() *finalProposal {
 		return nil
 	}
 	return fp
+}
+
+// branchEligible tells whether the proposed branch passes the gate of library upgrade 9 with its
+// capital capped by the weight of the chain's output in the parent's state, the branch's baseline,
+// and 0 when the branch moves the chain's VRF key.
+func (t *taskData) branchEligible(prop *proposal) bool {
+	u, ok := ledger.BranchDrawFromProof(prop.SeqTxBuilder.VRFProof())
+	if !ok || prop.SeqTxBuilder.StemInput() == nil {
+		return false
+	}
+	var capCap uint64
+	if o, err := prop.SeqTxBuilder.StateReader().GetChainOutputWithID(t.SequencerID()); err == nil {
+		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
+			capCap = ledger.SeqOutputWeight(&oc, t.targetTs.Slot)
+		}
+	}
+	if prop.SeqTxBuilder.ChangesVRFKey() {
+		capCap = 0
+	}
+	return ledger.BranchEligibleOn(u, prop.SeqTxBuilder.ChainInput(), prop.SeqTxBuilder.StemInput(), t.targetTs.Slot, capCap)
 }
 
 // tryBaseExtendProposal generates a non-branch transaction by extending the own latest milestone

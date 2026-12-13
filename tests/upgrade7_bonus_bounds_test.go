@@ -20,6 +20,8 @@ import (
 )
 
 func TestUpgrade7BranchBonusUpperBound(t *testing.T) {
+	// upgrade 9 replaces the chosen bonus
+	withGenesisFoldingUpgrades(t, 8)
 	require.True(t, ledger.L(0).HasUpgrade7())
 	maxBonus := ledger.L(1).BranchInflationBonusBase(1)
 	require.EqualValues(t, 5*base.PROX, maxBonus, "ledger bound: 5 PROX")
@@ -68,6 +70,8 @@ func TestUpgrade7BranchBonusUpperBound(t *testing.T) {
 // bonus within range; (b) on a predecessor without a bid (empty commitment) no branch can be
 // built, so nothing is minted.
 func TestUpgrade7SealedBid(t *testing.T) {
+	// upgrade 9 removes the sealed bid
+	withGenesisFoldingUpgrades(t, 8)
 	store := common.NewInMemoryKVStore()
 	seqID, genesisRoot := multistate.InitStateStoreFromGlobals(store)
 
@@ -121,7 +125,7 @@ func TestUpgrade7SealedBid(t *testing.T) {
 		require.NoError(t, build(state, 1, func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, idx := seqOut(txb)
 			txb.TxData.OutputBytes[idx] = o.Clone(func(b *ledger.OutputBuilder) {
-				b.PutConstraint(ledger.SeqExtensionBytecode(nil), ledger.SeqExtensionFixedIndex)
+				b.PutConstraint(ledger.SeqExtensionBytecode(nil, ledger.SeqVRFKeyOf(o)), ledger.SeqExtensionFixedIndex)
 			}).Bytes()
 		}, true), "a sequencer output without a bid is allowed")
 		err := build(state, 2, nil, false)

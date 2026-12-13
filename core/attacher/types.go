@@ -119,9 +119,10 @@ type (
 		// milestoneAttacher: triggers reattachment via go AttachTransaction(tx, env).
 		// IncrementalAttacher: nil — returns error, sequencer abandons the proposal.
 		onDetachedVertex func(vid *vertex.WrappedTx, tx *transaction.Transaction)
-		// revived holds the abandoned dependencies this attacher has restarted, each at most once, so a
-		// dependency whose attacher gives up again at once is not restarted on every pass
-		revived map[*vertex.WrappedTx]struct{}
+		// revived holds when this attacher last restarted each abandoned dependency: again only after a
+		// full pull deadline, so a dependency whose attacher gives up again at once is not restarted on every
+		// pass, while one restarted while the peers were away gets another chance once they are back
+		revived map[*vertex.WrappedTx]time.Time
 		// providedBaseline is the baseline provided by the caller via AttachTxID(WithBaselineFloor), propagated
 		// from a parent attacher. It is NOT the determined baseline (solidifyBaseline still runs and finds
 		// the real one, possibly a newer branch). It is a committed-branch FLOOR that bounds baseline
@@ -215,6 +216,15 @@ type (
 )
 
 var ErrSolidificationDeadline = errors.New("solidification deadline")
+
+// ErrBaselineBelowFloor signals a milestone newer than the retained-history floor whose baseline lies
+// below it: the node lacks the baseline state to check it, so the milestone gets no verdict.
+var ErrBaselineBelowFloor = errors.New("baseline below the retained-history floor")
+
+// ErrSubstitutedBaselineInPastCone signals a proposal whose past-cone delta holds a milestone attached
+// against a substituted floor, not fully checked on this node. Sequencer policy: the sequencer does not
+// build on it, as the nodes holding the milestone's own baseline may reject it.
+var ErrSubstitutedBaselineInPastCone = errors.New("past cone holds a milestone checked against a substituted baseline")
 
 // ErrAttachmentBudgetExceeded signals that the total attachment cost (directly-reachable past-cone cost +
 // seqTxCost) crossed the effective budget during past-cone traversal. Set by the shared checkAttachmentCostBudget

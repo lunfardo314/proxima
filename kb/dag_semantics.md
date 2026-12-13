@@ -178,7 +178,9 @@ traversal distance:
 - Consensus is the **biggest ledger coverage rule**: token holders, via
   sequencers, gravitate to the ledger-state delta with the largest coverage.
   Conflicts are resolved implicitly — the conflicting branch/transaction with
-  smaller coverage is **orphaned**. There is no separate ordering or voting step.
+  smaller coverage is **orphaned**. There is no separate ordering or voting step,
+  and no fork choice rule (D11): a sequencer, being a token holder, simply seeks the
+  best future for the transactions it creates.
   Coverages are compared only at one common slot, every part halved per slot of
   distance (D8).
 
@@ -216,6 +218,51 @@ These follow from §1.1–§1.5 and bind every core change:
   so an old fork can never win against a young lineage. Added 2026-11-09
   after a branch on a baseline 393 slots old replaced the latest reliable branch;
   application in `kb/branch_comparison.md`.
+- **D9 — Consensus reads no aggregate of the ledger state.** Consensus values
+  (coverage, validity with the branch eligibility gate, health, the latest reliable
+  branch) are
+  functions of a transaction's past cone down to its baseline, of the values carried
+  by those transactions (the stem aggregates among them), and of point lookups in the
+  baseline's state of the outputs the cone consumes. They never depend on an
+  aggregate over the ledger state: no scan, enumeration or total of the state that no
+  transaction carries. The state can grow without bound; what consensus reads stays
+  bounded by the cone. The reference score is bound by it too (D5), because every
+  node computes it, although it is a heuristic input (D11), not a consensus value.
+  Add-ons outside the consensus path (the sequencer's delegation
+  pool, wallets, node monitoring, the API) are not bound by it. Added 2026-11-29.
+- **D10 — Inflation is earned per transit; the branch bonus is only ever added.**
+  Every chain output that transits into a new slot is entitled to exactly one slot of
+  chain inflation on its predecessor's inflatable amount (the token balance; for a
+  sequencer chain, the balance plus its frozen coverage), whatever the number of slots
+  crossed. A same-slot transition and a chain origin earn none; the mine chain mints
+  by its own rule. The branch inflation bonus is paid only on the sequencer output of
+  a branch transaction, and always in addition to that output's chain inflation, never
+  instead of it: that output carries exactly its one slot of chain inflation plus the
+  bonus, so winning a branch never costs the winner anything. No other output of a
+  branch carries the bonus. The stem's slot inflation is the sum of both components.
+  In force from library upgrade 9 (`kb/library_upgrade9.md`); before it the ledger
+  paid the bonus instead of the branch output's chain inflation, a defect against the
+  model of `kb/inflation.md`. Added 2026-11-30.
+- **D11 — There is no fork choice rule.** No protocol rule selects a branch or a
+  lineage. What other ledgers call a fork choice rule exists here only as part of a
+  sequencer's strategy, a heuristic, just as a proof-of-work miner is free to choose
+  any strategy for what to mine on, all of them ultimately seeking the greatest block
+  height. Consensus is two things, which every node computes identically:
+  **validity** (the ledger's constraints, the branch eligibility gate among them, and
+  the nodes' checks of declared values: the coverage delta, the stem values) and the
+  **biggest ledger coverage** (branch health and the latest reliable branch, from
+  classical coverage compared at one slot, D8). What a sequencer extends and endorses
+  is its own **heuristic**: the score, the tie-break term, the lottery ranking,
+  candidate filters and any ordering among candidates. The reference sequencer's
+  heuristic is a recommendation, and any sequencer may use another. Validity, health
+  and the latest reliable branch never depend on it, so a heuristic can cost the
+  sequencer using it (its branches left out, its bonus lost) but can never make nodes
+  disagree. A heuristic's purpose is to seek the biggest coverage, measured by the
+  score; inside the reference heuristic, a criterion other than the score deciding
+  between candidates is a defect of that heuristic, not a rule of the protocol.
+  Whatever must bind everyone is a ledger rule or part of the coverage computation,
+  never a ranking. The fairness of the branch lottery rests on that incentive (seeking
+  the biggest score pays), not on a rule. Added 2026-12-03.
 
 ### 1.7 Adjusted coverage: the sequencers' decision score
 
@@ -270,6 +317,41 @@ Definitions, all read from transactions:
   `T` on `B`: the score of `B`, decayed exactly as classical coverage decays, plus
   `Δb(T)`. Only the latest branch's delta is adjusted; older history enters through
   the classical coverage of `P`.
+- **Shared part of a branch's delta** (from the activation slot of the node release
+  that introduces it, `kb/shared_coverage.md`): for a branch `B` of that slot or
+  later, `Δb(B)` above is computed over the shared part of `B`'s delta only, and the
+  branch's tie-break term is added. The **reference** `D` is the classical coverage
+  delta of `P`, as declared on its stem, not halved. The **latest milestone** of a
+  sequencer chain is its milestone in `B`'s delta descending from `P` with the latest
+  timestamp, `B` itself and `B`'s chain predecessor excluded: for `B`'s own chain it
+  is the milestone before its final. No sibling can contain another issuer's final
+  (no milestone after tick 119, and one tick between an endorsement and what it
+  endorses), so counting it would weigh content with the issuer's capital in its own
+  branch only. A past cone is conflict-free, so it holds one line of each chain and
+  the latest milestone is unique. The **weight** of a chain is the weight (as in §1.5) of the
+  sequencer output its latest milestone produces, at that milestone's timestamp. The
+  **support** of a transaction of the delta is the sum of the weights of the chains
+  whose latest milestone's past cone contains it; it may exceed `D`. The **shared
+  part** is the set of transactions with twice their support above `D` and, if of the
+  slot before `B`'s, stamped at or before tick 100 (the **cutoff**; an earlier slot's
+  are not limited, and milestones up to tick 119 still count as support); support never
+  decreases toward the past and the cutoff only drops later transactions, so it is
+  closed under the past cone. `B` is not a member
+  of it, and the baseline sequencer output rule counts the bonus of `P` back only
+  when that output's weight is counted. In words: content of the delta counts only
+  when chains holding, together, more than half of what `P` consolidated took it in,
+  so content no such majority could see or include adds nothing to the score. `D` is
+  carried by `P`, so what `B` contains or leaves out cannot change it. The guarantee
+  holds while an attacker's holdings (balance plus the frozen coverage it commands)
+  stay below `D / 2`; a healthy `P` consolidated at least 7/12 of the supply, so
+  holdings below 7/24 of the supply suffice. It does not cover the end of the slot: a
+  milestone no sibling could take in, the issuer's latest or one withheld, carries its
+  chain's weight in its own branch, and can lift public content within the cutoff that
+  honest chains hold just below `D / 2`. No rule on the past cone tells such a milestone
+  from an honest one nobody has taken in yet; the cutoff bounds what it can lift, and the
+  sequencer's late-arrival policy (node policy, `kb/shared_coverage.md`) passes over a
+  branch built on a milestone that arrived late. With `D` 0 nothing is shared. The
+  score of a non-branch `T` is unchanged.
 
 Roles:
 
@@ -277,21 +359,25 @@ Roles:
   delta and its advance), the sequencer's eligibility rules, branch health, the
   latest reliable branch and the stored branch values (D4). The adjusted coverage is
   never validated, never stored in committed state, never read from it.
-- **From an activation slot**, a constant of the node release, sequencers choose
-  what to extend and endorse by the biggest adjusted coverage among the candidates
-  eligible by classical coverage. Ties are broken as for classical coverage: the
-  branch inflation bonus, then the transaction ID. Before that slot the score is the
-  classical coverage.
-- The biggest coverage rule of §1.5 therefore reads, from the activation slot: the
-  biggest adjusted coverage among transactions admissible by classical coverage. The
-  adjusted coverage is consensus-relevant through the sequencers' choices, not
-  through validity.
+- **From an activation slot**, a constant of the node release, the reference
+  sequencer chooses what to extend and endorse by the biggest adjusted coverage among the candidates
+  eligible by classical coverage. Ties are broken by the baseline branch's tie-break
+  term, a draw nobody can choose (from library upgrade 7 σ·u − B,
+  `kb/library_upgrade7.md`; from library upgrade 9 the capital-weighted lottery,
+  `kb/library_upgrade9.md`), then the transaction ID; before upgrade 7, by the branch
+  inflation bonus. Before that slot the score is the classical coverage.
+- The reference sequencer therefore seeks the biggest coverage of §1.5, from the
+  activation slot, as the biggest adjusted coverage among transactions admissible by
+  classical coverage. The adjusted coverage is a heuristic (D11): it matters to
+  consensus only through the sequencers' choices, never through validity, health or
+  the latest reliable branch.
 
 Invariants, beside D1-D4:
 
 - **D5 — The score is decided by the DAG.** It depends only on the transactions of
-  `T`'s past cone down to its baseline and on the stored classical coverage of the
-  previous branch. D1 applies to it unchanged. It is computed only on a complete
+  `T`'s past cone down to its baseline and on the values the previous branch carries
+  (its stored classical coverage and, for the shared part of a branch's delta, its
+  coverage delta); D9 applies to it. D1 applies to it unchanged. It is computed only on a complete
   past cone, never on a partial one, and nothing derived from a missing transaction
   is kept.
 - **D6 — Classical coverage is untouched.** Computing the score changes nothing in
@@ -465,9 +551,9 @@ Base facts and properties:
   state. (General project rule, load-bearing here.)
 - **M7.** Abandonment bounds an attacher's lifetime, not a vertex's chance to
   solidify. A milestone attacher that gives up without a verdict (at the memDAG
-  TTL) leaves its vertex neither Good nor Bad, and nothing else attaches it again.
+  TTL or at a pull deadline) leaves its vertex neither Good nor Bad, and nothing else attaches it again.
   An attacher that finds such a dependency restarts its attachment (reattach when
-  detached, revive in place when not), at most once per dependent, and a restarted
+  detached, revive in place when not), at most once per pull deadline per dependent, and a restarted
   attacher's TTL counts from its own start. Waiting on an abandoned vertex instead
   wedged a catching-up node: every later milestone waited on it in turn, in waves
   that held the attacher cap. While forward sync drives a depth-cap target, the

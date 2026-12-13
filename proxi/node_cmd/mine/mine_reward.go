@@ -122,7 +122,7 @@ func (m *miner) buildReclaim(oid base.OutputID, data []byte, ts base.LedgerTime)
 	target := m.openingPayout(active).target
 	fee := m.fee
 	if consts.MineWorkIsTxID() {
-		fee = max(glb.GetTagAlongFee(), active[target].MinimumFee)
+		fee = m.inclusionFee(active[target])
 	}
 	if amount <= fee {
 		return nil, false

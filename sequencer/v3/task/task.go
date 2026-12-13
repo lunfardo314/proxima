@@ -80,6 +80,9 @@ type (
 		coverageDelta  uint64
 		ledgerCoverage uint64 // classical: eligibility and the declared values
 		rankValue      uint64 // what proposals are ranked by (factory.RankValue)
+		// the baseline when it is a branch of the slot (factory.SlotBranch): proposals on different
+		// branches of the slot rank by the order of the branches first (factory.RanksAtLeast)
+		branch         *vertex.WrappedTx
 		inflation      uint64
 		attacherName   string
 		source         string          // which proposer produced this ("bootstrap", "branch", "factory", "base")
@@ -148,18 +151,27 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 	// A milestone must rank above the own latest non-branch milestone of the slot: by score in a
 	// slot ranked by score, so that the chain can leave a side of a split slot that leads on
 	// coverage but trails on score, by coverage otherwise or when the latest's rank is unknown.
+	// From library upgrade 9, a milestone on another branch of the slot than the latest's ranks by
+	// the order of the two branches instead, so that the chain moves to the branch the slot prefers
+	// and never leaves it for a heavier line (factory.RanksAtLeast).
 	// Each proposal is checked before the best is taken, so that an ineligible best does not
 	// hide an eligible one: eligibility before maximisation, kb/sequencer_search.md.
 	ownLatest := env.OwnLatestMilestoneOutput().VID
 	var ownRank uint64
 	var ownRanked bool
+	var ownBranch *vertex.WrappedTx
 	if ownLatest != nil && env.RankByScore(targetTs.Slot) {
 		ownRank, ownRanked = slotData.OwnRank(ownLatest.ID())
+	}
+	if ownLatest != nil && !ownLatest.IsBranchTransaction() {
+		ownBranch = factory.SlotBranchOf(env, ownLatest, targetTs.Slot)
 	}
 	eligible := func(fp *finalProposal) bool {
 		switch {
 		case ownLatest.IsBranchTransaction() || ownLatest.Slot() != targetTs.Slot:
 			return true
+		case fp.branch != nil && ownBranch != nil && fp.branch != ownBranch:
+			return factory.BranchPreferred(env, fp.branch, ownBranch)
 		case ownRanked:
 			return fp.rankValue > ownRank
 		default:
@@ -211,12 +223,12 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 				if bestIneligible == nil {
 					bestIneligible = fp
 				} else {
-					bestIneligible = betterProposal(bestIneligible, fp)
+					bestIneligible = betterProposal(env, bestIneligible, fp)
 				}
 			case result == nil:
 				result = fp
 			default:
-				result = betterProposal(result, fp)
+				result = betterProposal(env, result, fp)
 			}
 		}
 		for _, fp := range candidates {
@@ -242,11 +254,16 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 }
 
 // betterProposal picks the better of two non-nil proposals.
-// 1. Higher coverage wins
-// 2. On equal coverage: younger (later) predecessor wins
-// 3. On equal predecessor: smaller attachment cost wins
-func betterProposal(a, b *finalProposal) *finalProposal {
+// 1. On different branches of the slot: the preferred branch wins (factory.BranchPreferred)
+// 2. Higher coverage wins
+// 3. On equal coverage: younger (later) predecessor wins
+// 4. On equal predecessor: smaller attachment cost wins
+func betterProposal(env factory.RankByScore, a, b *finalProposal) *finalProposal {
 	switch {
+	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, a.branch, b.branch):
+		return a
+	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, b.branch, a.branch):
+		return b
 	case a.rankValue > b.rankValue:
 		return a
 	case b.rankValue > a.rankValue:

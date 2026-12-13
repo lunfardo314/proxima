@@ -222,7 +222,8 @@ delegation itself:
   into the largest consumable one, which is re-delegated with the combined
   balance; the smaller chain ends;
 - otherwise, a consumable delegation that is stale is re-delegated as it is:
-  its target is not active, or leaves less than the delegation requires (the
+  its target is not active, or is decommissioning (`kb/seq_decommission.md`,
+  phase C; not when it is the configured one), or leaves less than the delegation requires (the
   sequencer refuses it as loss-making), or has no room for it under its
   `max_frozen` bound, or is not the configured one; or the delegation is on
   hold, which its target can never freeze again; or its target has left it
@@ -234,6 +235,11 @@ delegation itself:
   an epoch counted from the output's own slot, which for an expired freeze is
   the slot that froze it, so every expired freeze was re-delegated inside its
   window.
+
+A delegation moved off a target that is decommissioning or has been inactive
+for more than one delegation epoch goes to that target's `alt_target` when the
+alternative passes what a `random` target must (one hop; `kb/seq_decommission.md`,
+phase C), and to the draw otherwise.
 
 This is what brings a delegation set built under other rules — by the earlier
 version, by `proxi node mine`, at another cut, on a sequencer that has since

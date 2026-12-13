@@ -2,6 +2,7 @@ package factory
 
 import (
 	"github.com/lunfardo314/proxima/core/attacher"
+	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 )
@@ -39,4 +40,64 @@ func RankValue(env RankByScore, a *attacher.IncrementalAttacher, ts base.LedgerT
 		return 0
 	}
 	return score
+}
+
+// BranchPreferred tells whether branch b1 ranks above branch b2 of the same slot: the larger score in a
+// slot ranked by score, the larger coverage otherwise, and between tied branches the lottery of library
+// upgrade 9 (upgrade 7's tie-break before it).
+func BranchPreferred(env RankByScore, b1, b2 *vertex.WrappedTx) bool {
+	if env.RankByScore(b1.Slot()) {
+		return vertex.IsPreferredMilestoneByScore(b1, b2)
+	}
+	return vertex.IsPreferredMilestoneAgainstTheOther(b1, b2)
+}
+
+// SlotBranchOf is the baseline of a milestone when it is a branch of the slot, in a slot with library
+// upgrade 9 and in the memDAG, nil otherwise: the branch whose order decides between candidates
+// (RanksAtLeast).
+func SlotBranchOf(env attacher.Environment, vid *vertex.WrappedTx, slot uint32) *vertex.WrappedTx {
+	id, ok := vid.BaselineBranch()
+	if !ok || id.Slot() != slot || !ledger.L(slot).HasUpgrade9() {
+		return nil
+	}
+	if vid.IsBranchTransaction() {
+		return vid
+	}
+	return LookupVertex(env, id)
+}
+
+// SlotBranch is SlotBranchOf for the baseline of an attacher.
+func SlotBranch(env attacher.Environment, a *attacher.IncrementalAttacher, slot uint32) *vertex.WrappedTx {
+	id := a.BaselineBranch()
+	if id == nil || id.Slot() != slot || !ledger.L(slot).HasUpgrade9() {
+		return nil
+	}
+	return LookupVertex(env, *id)
+}
+
+// LookupVertex returns the vertex of txid in the memDAG, nil if there is none. Unlike AttachTxID it
+// never adds one: ranking must not bring back a branch the memDAG has pruned and keep it there.
+func LookupVertex(env attacher.Environment, txid base.TransactionID) (vid *vertex.WrappedTx) {
+	env.WithGlobalWriteLock(func() {
+		vid = env.GetVertexNoLock(txid)
+	})
+	return
+}
+
+// RanksAtLeast tells whether a candidate of value v1 ranks at least as high as one of value v2. Two
+// candidates on different branches of the slot, b1 and b2 (SlotBranch), rank by the order of the
+// branches, so the sequencer builds on the branch the slot prefers unless one on another branch ranks
+// above it by score: ranking by value would join the largest chains first, and the lottery would decide
+// only among equals in capital (kb/library_upgrade9.md). Any other two rank by value; nil stands for no
+// branch of the slot.
+func RanksAtLeast(env RankByScore, v1 uint64, b1 *vertex.WrappedTx, v2 uint64, b2 *vertex.WrappedTx) bool {
+	if b1 != nil && b2 != nil && b1 != b2 {
+		switch {
+		case BranchPreferred(env, b1, b2):
+			return true
+		case BranchPreferred(env, b2, b1):
+			return false
+		}
+	}
+	return v1 >= v2
 }

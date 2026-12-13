@@ -27,6 +27,8 @@ type gossipLink struct {
 	from  peer.ID
 	mutex sync.RWMutex
 	to    []*workflow.Workflow
+	// drop, when set, loses the transactions it returns true for, as a link that drops packets
+	drop func(txid base.TransactionID) bool
 }
 
 func (l *gossipLink) add(w *workflow.Workflow) {
@@ -37,6 +39,9 @@ func (l *gossipLink) add(w *workflow.Workflow) {
 
 func (l *gossipLink) peers() *peering.Peers {
 	return peering.NewPeersDummyGossiping(func(txBytes []byte, txid base.TransactionID) {
+		if l.drop != nil && l.drop(txid) {
+			return
+		}
 		l.mutex.RLock()
 		defer l.mutex.RUnlock()
 		for _, w := range l.to {

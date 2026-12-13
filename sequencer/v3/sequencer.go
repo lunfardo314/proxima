@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"github.com/lunfardo314/proxima/sequencer/mine"
+	"github.com/lunfardo314/proxima/util/vrf"
 	"os"
 	"runtime"
 	"sync"
@@ -103,8 +104,10 @@ type (
 		// locking needed.
 		coverageSafe       bool
 		wontSubmitBranchID base.TransactionID
-		metrics            *sequencerMetrics
-		skeletonFactory    *factory.Factory
+		// slot of the last "UNDER HEALTH RELIEF" warning, which is rate-limited
+		reliefWarnedSlot uint32
+		metrics          *sequencerMetrics
+		skeletonFactory  *factory.Factory
 		// budgetLevel tracks the tag-along budget allowance (0..maxBudgetLevel).
 		// Starts at max (full budget). Cuts sharply on failure, increases slowly on success.
 		// TCP-like congestion control for tag-along throughput.
@@ -131,6 +134,17 @@ type (
 		loopCheckpoint *checkpoints.Checkpoints
 		// startSlot is the slot in which the sequencer started (see RankByScore)
 		startSlot atomic.Uint32
+		// lazy is the quiet mode of library upgrade 9 in the current slot (lazy.go), owned by the
+		// sequencer loop goroutine
+		lazy lazyState
+		// eligibility caches eligibleForSlot per parent branch and slot
+		eligibilityMutex sync.Mutex
+		eligibility      map[eligibilityKey]bool
+	}
+
+	eligibilityKey struct {
+		parent base.TransactionID
+		slot   uint32
 	}
 
 	pendingSubmitStatus struct {
@@ -191,6 +205,7 @@ func New(env Environment, seqID base.ChainID, controllerKey ed25519.PrivateKey, 
 		sequencerID:   seqID,
 		controllerKey: controllerKey,
 		ownMilestones: make(map[*vertex.WrappedTx]outputsWithTime),
+		eligibility:   make(map[eligibilityKey]bool),
 		config:        cfg,
 		log:           log,
 		budgetLevel:   maxBudgetLevel, // start at full budget
@@ -393,6 +408,10 @@ func (seq *Sequencer) Start() {
 // branches are committed then invalidated). Requiring consecutive confirmations turns the flapping
 // signal into a stable gate; the counter resets on any false, so a flicker cannot satisfy it.
 const syncedConfirmations = 3
+
+// reliefWarningPeriodSlots is the shortest interval, in slots, between two "UNDER HEALTH RELIEF"
+// warnings: about ten minutes, visible without logging every branch of a long window.
+const reliefWarningPeriodSlots = 60
 
 // ensureSyncedIfNecessary blocks until the node is safe to start the sequencer, per the gate
 // OnCanonicalLineage() && (IsSynced() || mustBootstrap) — see kb/archive/incidents/fork_detection_recovery.md §3:
@@ -884,12 +903,15 @@ func (seq *Sequencer) decideSubmitMilestone(tx *transaction.Transaction, ledgerC
 		healthy := global.IsHealthyBranchAt(tx.Slot(), coverageDelta, stemLock.TotalSupply)
 		if healthy {
 			sd := tx.SequencerTransactionData().SequencerOutputData.SequencerData
-			if !global.IsHealthyCoverageDelta(coverageDelta, stemLock.TotalSupply, global.FractionHealthyBranch()) {
+			ledgerFraction := global.LedgerFractionHealthyBranch(tx.Slot())
+			if !global.IsHealthyCoverageDelta(coverageDelta, stemLock.TotalSupply, ledgerFraction) &&
+				(seq.reliefWarnedSlot == 0 || tx.Slot() >= seq.reliefWarnedSlot+reliefWarningPeriodSlots) {
 				// the branch only passes because of the configured relief window. Evidence of the
-				// window actually being used, once per branch, for as long as it is in effect
-				seq.Log().Warnf("SUBMIT BRANCH %s UNDER HEALTH RELIEF: cov.delta %s of supply %s passes %s but not %s",
+				// window actually being used, rate-limited since a long window would log every branch
+				seq.Log().Warnf("SUBMIT BRANCH %s UNDER HEALTH RELIEF: cov.delta %s of supply %s passes %s but not %s (logged at most once in %d slots)",
 					tx.IDShortString(), util.Th(coverageDelta), util.Th(stemLock.TotalSupply),
-					global.FractionHealthyBranchAt(tx.Slot()).String(), global.FractionHealthyBranch().String())
+					global.FractionHealthyBranchAt(tx.Slot()).String(), ledgerFraction.String(), reliefWarningPeriodSlots)
+				seq.reliefWarnedSlot = tx.Slot()
 			}
 			seq.Log().Infof("SUBMIT BRANCH %s. Now: %s, name: %s, coverage: %s, inflation: %s",
 				tx.IDShortString(), ledger.TimeNow().String(), sd.Name(),
@@ -1060,8 +1082,81 @@ func (seq *Sequencer) NumMilestones() int {
 func (seq *Sequencer) noBranchMode() bool {
 	// the branch is for the next slot, so the minimum is that slot's: at an upgrade raising it,
 	// the decision falls in the slot before
+	next := ledger.TimeNow().Slot + 1
+	if ledger.L(next).HasUpgrade9() {
+		// from library upgrade 9 every sequencer above the minimum branches when it is eligible:
+		// produce_branches has no effect
+		return seq.belowMinBalance(next) || !seq.eligibleForSlot(next)
+	}
 	return (!seq.config.ProduceBranches && seq.SequencerID() != base.BoostrapSequencerID) ||
-		seq.belowMinBalance(ledger.TimeNow().Slot + 1)
+		seq.belowMinBalance(ledger.TimeNow().Slot+1)
+}
+
+// eligibleForSlot tells whether this sequencer's branch of slot would pass the gate of library
+// upgrade 9 on the stem of the branch its latest milestone is built on, its capital capped by its
+// chain's output in that branch's state. Computed once per parent and slot: the draw is
+// deterministic, and the capital is fixed before the slot but for what leaves the chain, which the
+// branch proposer checks again. True when it cannot tell. False whenever the chain's VRF key at slot
+// is not the controller key the branch would be proved with, as after a controller change until the
+// next first slot of a period.
+func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
+	ms := seq.GetLatestMilestone(seq.sequencerID)
+	if ms == nil {
+		return true
+	}
+	chainOut := ms.FindChainOutput(&seq.sequencerID)
+	if chainOut == nil {
+		return true
+	}
+	pred, err := chainOut.AsChainOutput()
+	if err != nil {
+		return true
+	}
+	// a branch moving the VRF key to the controller's records lottery capital 0
+	var vrfKeyChange bool
+	if upgradeSlot, ok := ledger.L(slot).Upgrade9Activation(); ok && slot >= upgradeSlot {
+		ownKey := seq.controllerKey.Public().(ed25519.PublicKey)
+		if !bytes.Equal(ledger.NextSeqVRFKey(pred, ownKey, slot, upgradeSlot), ownKey) {
+			return false
+		}
+		vrfKeyChange = ledger.IsSeqVRFKeyChange(pred, ownKey, upgradeSlot)
+	}
+	parent, ok := ms.BaselineBranch()
+	if !ok || !ledger.L(slot).LotteryStarted(slot) || seq.sequencerID == base.BoostrapSequencerID {
+		return true
+	}
+	seq.eligibilityMutex.Lock()
+	defer seq.eligibilityMutex.Unlock()
+
+	key := eligibilityKey{parent: parent, slot: slot}
+	if v, found := seq.eligibility[key]; found {
+		return v
+	}
+	bd := seq.Branches().Get(parent)
+	if bd == nil {
+		return true
+	}
+	stem, ok := bd.Stem.Output.StemLock()
+	if !ok {
+		return true
+	}
+	var capCap uint64
+	if o, err := seq.Branches().GetChainOutputFromBranch(parent, seq.sequencerID); err == nil {
+		if oc, ok := ledger.AsOutputWithChainID(o.Output, o.ID); ok {
+			capCap = ledger.SeqOutputWeight(&oc, slot)
+		}
+	}
+	if vrfKeyChange {
+		capCap = 0
+	}
+	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
+	u, ok := ledger.BranchDrawFromProof(proof)
+	eligible := err == nil && ok && ledger.BranchEligibleOn(u, pred, bd.Stem, slot, capCap)
+	if len(seq.eligibility) >= 64 {
+		clear(seq.eligibility)
+	}
+	seq.eligibility[key] = eligible
+	return eligible
 }
 
 // belowMinBalance tells whether the own balance on the latest milestone is under the ledger's

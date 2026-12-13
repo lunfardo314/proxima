@@ -117,6 +117,9 @@ func Start(env environment, peers *peering.Peers, opts ...ConfigOption) *Workflo
 	ret.pullTxServer = pull_tx_server.New(ret)
 	ret.tippool = tippool.New(ret)
 	ret.branches = branches.New(ret)
+	// tied branches are ordered by the lottery as this node's Branches compute it, with the cap from
+	// the parent's state (library upgrade 9)
+	vertex.LotteryRanker = ret.branches.LotteryRank
 	ret.txStoreWriter = txstore_writer.New(ret, ret.TxBytesStore())
 	ret.txSolicitQueue = txsolicit_queue.New(ret, ret._attach)
 	ret.txInputQueue = txinput_queue.New(ret)

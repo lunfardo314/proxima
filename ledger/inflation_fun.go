@@ -80,9 +80,10 @@ func (lib *Library) BranchInflationBonusBase(slot uint32) uint64 {
 }
 
 // IsHealthyCoverageDelta returns true iff the branch is healthy under this library's
-// healthy-coverage fraction, i.e. coverageDelta * denominator > 2 * supply * numerator.
-// Delegates to the precompiled EasyFL function `healthyCoverageDelta(supply, covDelta)`
-// so Go and on-chain (stemLock) checks share a single source of truth.
+// healthy-coverage fraction, i.e. coverageDelta * denominator > supply * numerator, through the
+// library's EasyFL function `healthyCoverageDelta(supply, covDelta)`. No ledger rule calls that
+// function (health is node policy, not enforced by the stem lock); the node uses
+// global.IsHealthyBranchAt.
 func (lib *Library) IsHealthyCoverageDelta(coverageDelta, supply uint64) bool {
 	expr := lib.HealthyCoverageDeltaPrecompiled.Load()
 	if expr == nil {

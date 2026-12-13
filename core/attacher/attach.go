@@ -252,8 +252,8 @@ func AttachTransaction(tx *transaction.Transaction, env Environment, opts ...Att
 		}
 	}
 
-	// An abandoned milestone still in the memDAG is restarted in place: its attacher gave up at the
-	// memDAG TTL without a verdict, and a dependent attacher found it still needed (reviveIfAbandoned).
+	// An abandoned milestone still in the memDAG is restarted in place: its attacher gave up without a
+	// verdict, at the memDAG TTL or at a pull deadline, and a dependent attacher found it still needed (reviveIfAbandoned).
 	// Clearing the finished flag under the lock makes concurrent revivals start one attacher.
 	if isAbandonedMilestone(vid) && !syncModeShedsRevival(txid) {
 		revived := false
@@ -370,7 +370,8 @@ func startMilestoneAttacher(vid *vertex.WrappedTx, env Environment, procSuffix s
 }
 
 // isAbandonedMilestone reports a sequencer milestone whose attacher ended without a verdict: attachment
-// finished, yet neither Good nor Bad. A stale attacher abandoned at the memDAG TTL leaves its vertex so.
+// finished, yet neither Good nor Bad. An attacher abandoned at the memDAG TTL or at a pull deadline leaves
+// its vertex so.
 func isAbandonedMilestone(vid *vertex.WrappedTx) bool {
 	return vid.IsSequencerTransaction() && vid.FlagsUp(vertex.FlagVertexTxAttachmentFinished) && vid.GetTxStatus() == vertex.Undefined
 }

@@ -74,9 +74,18 @@ func (w *Workflow) SendToTippool(vid *vertex.WrappedTx) {
 	w.tippool.Push(tippool.Input{WrappedTx: vid})
 }
 
+// IsSynced tells whether the node holds a healthy branch of the previous slot or, from library
+// upgrade 9, under which a slot may have no eligible branch, of one of the previous two slots.
 func (w *Workflow) IsSynced() bool {
 	slotNow := ledger.TimeNow().Slot
-	return slotNow == 0 || multistate.FirstHealthySlotIsNotBefore(w.StateStore(), slotNow-1)
+	if slotNow == 0 {
+		return true
+	}
+	back := uint32(1)
+	if ledger.L(slotNow).HasUpgrade9() && slotNow > 1 {
+		back = 2
+	}
+	return multistate.FirstHealthySlotIsNotBefore(w.StateStore(), slotNow-back)
 }
 
 func (w *Workflow) MaxConcurrentAttachers() int {
@@ -85,6 +94,15 @@ func (w *Workflow) MaxConcurrentAttachers() int {
 
 func (w *Workflow) NotifyBranchCommitted(branchSlot uint32) {
 	w.syncModule.NotifyBranchCommitted(branchSlot)
+}
+
+// LRBStateReader returns the state reader of the latest reliable branch, nil when there is none.
+func (w *Workflow) LRBStateReader() multistate.IndexedStateReader {
+	lrb := w.GetLatestReliableBranch()
+	if lrb == nil {
+		return nil
+	}
+	return w.Branches().GetStateReaderForTheBranch(lrb.TxID())
 }
 
 // RecordBranchSlotFromPeers bumps the high-water mark of branch slots heard from

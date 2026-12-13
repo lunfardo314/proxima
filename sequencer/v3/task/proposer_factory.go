@@ -18,6 +18,7 @@ import (
 	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/sequencer/v3/factory"
 )
 
 const TraceTagFactoryProposer = "propose-f0"
@@ -30,9 +31,10 @@ func (t *taskData) tryFactoryProposal() *finalProposal {
 		return nil
 	}
 
-	// drain all available skeletons from factory, keep the best one
+	// drain all available skeletons from factory, keep the best one, ranked as the factory posts them
 	var bestSkeleton *attacher.IncrementalAttacher
 	var bestValue uint64
+	var bestBranch *vertex.WrappedTx
 	ownLatest := t.OwnLatestMilestoneOutput().VID
 	own := t.OwnMilestoneOutputsInMemDAGAscending()
 	// The factory extends the newest of own, the filters below judge by ownLatest: when they differ, every
@@ -61,12 +63,12 @@ func (t *taskData) tryFactoryProposal() *finalProposal {
 				sk.Close()
 				continue
 			}
-			if sk.Value >= bestValue {
+			if factory.RanksAtLeast(t, sk.Value, sk.Branch, bestValue, bestBranch) {
 				if bestSkeleton != nil {
 					bestSkeleton.Close()
 				}
 				bestSkeleton = sk.IncrementalAttacher
-				bestValue = sk.Value
+				bestValue, bestBranch = sk.Value, sk.Branch
 			} else {
 				sk.Close()
 			}

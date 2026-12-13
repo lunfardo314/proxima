@@ -4,9 +4,9 @@ import (
 	"encoding/hex"
 	"strconv"
 
-	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/proxi/glb"
+	proxitxstore "github.com/lunfardo314/proxima/txstore"
 	"github.com/spf13/cobra"
 )
 
@@ -24,8 +24,10 @@ func initIDListCmd() *cobra.Command {
 }
 
 func runIdListCmd(_ *cobra.Command, args []string) {
-	db := glb.InitDBRaw(global.TxStoreDBName)
-	defer db.Close()
+	glb.InitTxStoreDB()
+	defer glb.CloseDatabases()
+	db, ok := glb.TxBytesStore().(proxitxstore.Iterable)
+	glb.Assertf(ok, "txstore does not support prefix iteration")
 
 	var txid base.TransactionID
 	count := 0

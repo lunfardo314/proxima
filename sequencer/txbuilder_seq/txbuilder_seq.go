@@ -1,15 +1,18 @@
 package txbuilder_seq
 
 import (
-	"errors"
 	"crypto/ed25519"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/freezeburn"
 	"github.com/lunfardo314/proxima/ledger/multistate"
+	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
 	"github.com/lunfardo314/proxima/sequencer/seqdata"
 	"github.com/lunfardo314/proxima/util"
@@ -79,6 +82,7 @@ type (
 		nextSeqData     *seqdata.SequencerData
 		signatureType   byte
 		privateKey      []byte
+		vrfPrivateKey   []byte
 		publicKey       []byte
 		chainInput      *ledger.OutputWithChainID
 		stemInput       *ledger.OutputWithID // it is branch tx if != nil
@@ -133,6 +137,10 @@ type (
 		PublicKey             []byte
 		StateReader           multistate.IndexedStateReader
 		DoNotInflateMainChain bool
+		// VRFPrivateKey, for tests only, proves a branch's VRF instead of the signing key. The VRF
+		// key the output carries is never taken from it (NextSeqVRFKey): the ledger sets it only to
+		// the signer's key.
+		VRFPrivateKey []byte
 	}
 )
 
@@ -151,6 +159,7 @@ func New(par Params) (*SeqTxBuilder, error) {
 		ProducedOutputs:       make([]*ledger.Output, 0),
 		rdr:                   par.StateReader,
 		doNotInflateMainChain: par.DoNotInflateMainChain,
+		vrfPrivateKey:         par.VRFPrivateKey,
 	}
 	// Read this sequencer chain's immutable delegation params from the
 	// sequencer constraint at slot 4. The constraint is mandatory on
@@ -209,7 +218,13 @@ func New(par Params) (*SeqTxBuilder, error) {
 		// ECVRF (RFC 9381) proof over the branch's VRF message, as the library of
 		// the branch's slot defines it.
 		msg := ret.Library.BranchVRFMessage(prevStem.VRFProof, ret.TxData.Timestamp.Slot)
-		proof, err := vrf.Prove(ret.privateKey, msg)
+		// proved with the signing key: the sequencer tries a branch only when the chain's VRF key is
+		// its own (eligibleForSlot)
+		vrfKey := ret.vrfPrivateKey
+		if vrfKey == nil {
+			vrfKey = ret.privateKey
+		}
+		proof, err := vrf.Prove(vrfKey, msg)
 		util.AssertNoError(err)
 		ret.vrfProof = proof
 	}
@@ -219,7 +234,14 @@ func New(par Params) (*SeqTxBuilder, error) {
 	if !ret.doNotInflateMainChain {
 		// calculate main chain inflation amount
 		if ret.IsSlotBoundary() {
-			if ret.Library.HasUpgrade7() {
+			if ret.Library.HasUpgrade9() {
+				// one slot of chain inflation on the predecessor plus the fixed bonus, never the
+				// bonus instead of it (invariant D10)
+				ret.chainOutAmounts[ledger.AmountIndexInflation] = int64(ret.Library.ChainInflationOneSlot(
+					ret.chainInput.Output.TokenBalance()+uint64(ret.chainInput.Output.FrozenCoverage(0)),
+					ret.chainInput.Timestamp().Slot,
+				) + ledger.BranchBonus)
+			} else if ret.Library.HasUpgrade7() {
 				// the bonus the chain predecessor committed to: its own sequencer data's
 				ret.chainOutAmounts[ledger.AmountIndexInflation] = int64(ret.origSeqData.BranchBonus())
 			} else {
@@ -309,6 +331,24 @@ func (txb *SeqTxBuilder) BranchInflationAmount() uint64 {
 		return 0
 	}
 	return uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
+}
+
+// StemInput is the stem the branch consumes, the parent's; nil on a non-branch.
+func (txb *SeqTxBuilder) StemInput() *ledger.OutputWithID {
+	return txb.stemInput
+}
+
+// VRFProof is the VRF proof of the branch this txbuilder builds, nil on a non-branch.
+func (txb *SeqTxBuilder) VRFProof() []byte {
+	return txb.vrfProof
+}
+
+// ChangesVRFKey tells whether the sequencer output this builder makes moves the chain's VRF key to the
+// signer's: a branch doing so records lottery capital 0 (library upgrade 9).
+func (txb *SeqTxBuilder) ChangesVRFKey() bool {
+	upgradeSlot, _ := txb.Library.Upgrade9Activation()
+	vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, txb.TxData.Timestamp.Slot, upgradeSlot)
+	return ledger.IsSeqVRFKeyChange(txb.chainInput, vrfKey, upgradeSlot)
 }
 
 func (txb *SeqTxBuilder) ChainInput() *ledger.OutputWithChainID {
@@ -424,7 +464,8 @@ func (txb *SeqTxBuilder) MaxDelegatorCut() uint16 {
 	return 1000 - txb.origSeqData.InflationProfitMarginPromille()
 }
 
-// FreezeDelegation makes delegated output frozen. Returned valid = false if output is permanently invalid and freezing should not be repeated again
+// FreezeDelegation makes delegated output frozen, until freezeUntilEpoch or the longest span the sequencer
+// can pay the advance for, whichever ends first. Returned valid = false if output is permanently invalid and freezing should not be repeated again
 func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput, freezeUntilEpoch ...uint32) (successorIdx byte, valid bool, err error) {
 	if !delegationIn.IsUnlockableByTargetForFreezing(txb.TxData.Timestamp.Slot) {
 		valid = true
@@ -461,23 +502,60 @@ func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput,
 	if share, err = txb.advanceShare(delegationIn); err != nil {
 		return
 	}
-	advance := delegationIn.AdvanceForShare(txb.TxData.Timestamp, frozenEpochs, share)
 	predIdx := byte(len(txb.ConsumedOutputs))
-	delegationOut, err := delegationIn.MakeDelegationFreezeOutput(
-		txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share)
+	delegationOut, err := delegationIn.MakeDelegationFreezeOutput(txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share)
 	if err != nil {
 		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: %w", err)
 		return
 	}
-
-	// check if sequencer has enough token balance to pay the advance
-	// If not, consider delegation to be permanently invalid (even not true 100%)
-	if txb.chainOutAmounts[ledger.AmountIndexTokenBalance] < int64(advance) {
+	// A sequencer short of the advance for the whole span freezes for the longest span it can pay
+	// rather than not at all: losing the frozen coverage can take it under the branching floor. It can
+	// pay what leaves its chain output the balance the ledger requires of it, or the milestone would
+	// fail instead of the freeze. That is the storage deposit, measured on the predecessor's layout
+	// with this freeze's frozen coverage over the whole span added (the most any span of it can grow
+	// the output by), and, for a chain started from library upgrade 6 on, the minimum own balance of
+	// every sequencer output (a library without that bound fails the evaluation).
+	projected := slices.Clone(txb.chainOutAmounts)
+	for i, c := range delegationOut.Amounts().FrozenCoverageVector(txb.chainMaxFrozenEpochs) {
+		projected[ledger.AmountIndexFrozenCoverage+byte(i)] += c
+	}
+	reserve := txb.Library.MinimumStorageDeposit(txb.chainInput.Output.Clone(func(o *ledger.OutputBuilder) {
+		o.PutAmounts(projected...)
+	}))
+	minOwnSrc := fmt.Sprintf("if(lessThan(uint8Bytes(u64/%d), uint8Bytes(constMinSequencerOriginBalanceSlot)), u64/0, _prox(constMinSequencerOriginBalanceProx))",
+		txb.chainInput.Output.ChainConstraint().OriginSlot)
+	if minOwn, errEval := txb.Library.EvalFromSource(nil, minOwnSrc); errEval == nil {
+		reserve = max(reserve, binary.BigEndian.Uint64(minOwn))
+	}
+	available := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(reserve)
+	affordable := func(epochs uint32) bool {
+		return available >= int64(delegationIn.AdvanceForShare(txb.TxData.Timestamp, epochs, share))
+	}
+	if !affordable(1) {
+		// even the current epoch alone is unaffordable: considered permanently invalid (even if not true 100%)
 		valid = false
-		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: not enough token balance for advance (%s < %s)",
-			util.Th(uint64(txb.chainOutAmounts[ledger.AmountIndexTokenBalance])), util.Th(advance))
+		err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: not enough token balance for the advance of one epoch (%s available above the balance the sequencer output must keep)",
+			util.Th(available))
 		return
 	}
+	if !affordable(frozenEpochs) {
+		// the advance grows with the span: bisect for the longest affordable one
+		lo, hi := uint32(1), frozenEpochs
+		for hi-lo > 1 {
+			if mid := (lo + hi) / 2; affordable(mid) {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		frozenEpochs = lo
+		lastEpochToFreeze = txEpoch + lo - 1
+		if delegationOut, err = delegationIn.MakeDelegationFreezeOutput(txb.TxData.Timestamp, lastEpochToFreeze, predIdx, share); err != nil {
+			err = fmt.Errorf("SeqTxBuilder.FreezeDelegation: %w", err)
+			return
+		}
+	}
+	advance := delegationIn.AdvanceForShare(txb.TxData.Timestamp, frozenEpochs, share)
 
 	projectedTokenBalance := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(advance)
 	projectedFrozen0 := txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage] +
@@ -639,8 +717,12 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		// compute cumulative inflation values for the chain constraint
 		totalInflation := uint64(txb.chainOutAmounts[ledger.AmountIndexInflation])
 		var chainInflation, branchBonus uint64
-		if txb.stemInput != nil {
-			// branch transaction: all inflation is branch bonus
+		if txb.stemInput != nil && txb.Library.HasUpgrade9() {
+			// branch transaction from upgrade 9: chain inflation plus the fixed bonus
+			branchBonus = ledger.BranchBonus
+			chainInflation = totalInflation - branchBonus
+		} else if txb.stemInput != nil {
+			// branch transaction before upgrade 9: all inflation is branch bonus
 			branchBonus = totalInflation
 		} else {
 			// non-branch transaction: all inflation is chain inflation
@@ -667,11 +749,28 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		util.Assertf(idxSeq == ledger.SequencerConstraintFixedIndex, "idxSeq == SequencerConstraintFixedIndex")
 		idxMsData := o.MustPushConstraint(easyfl.InlineDataBytecode(txb.nextSeqData.Bytes()))
 		util.Assertf(idxMsData == ledger.SeqMilestoneDataFixedIndex, "idxMsData == SeqMilestoneDataFixedIndex")
-		// the extension element of library upgrade 7, committing to the bonus of this output's own
-		// sequencer data: the next branch extending this output reveals it. Written before the
-		// upgrade too, where it is plain inline data, so the first branches after it find one.
-		commitment := ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, txb.TxData.Timestamp.Slot))
-		idxExt := o.MustPushConstraint(ledger.SeqExtensionBytecode(commitment))
+		// the extension element. Before library upgrade 9, element 0 commits to the bonus of this
+		// output's own sequencer data, which the next branch reveals; from it, element 0 is empty, or
+		// the lottery capital on a branch. The capital fields of upgrade 9 follow, written before the
+		// upgrade too (unchecked), so the builder needs no switch for them. Element 3, the VRF key,
+		// moves to the signer's key wherever the ledger allows (NextSeqVRFKey), so after a controller
+		// change the chain proves under its new key from the next first slot of a period.
+		upgradeSlot, _ := txb.Library.Upgrade9Activation()
+		slot := txb.TxData.Timestamp.Slot
+		selfWeight := uint64(max(txb.chainOutAmounts[ledger.AmountIndexTokenBalance]+txb.chainOutAmounts[ledger.AmountIndexFrozenCoverage], 0))
+		vrfKey := ledger.NextSeqVRFKey(txb.chainInput, txb.publicKey, slot, upgradeSlot)
+		keyChange := txb.ChangesVRFKey()
+		capital := ledger.NextSeqCapitalFields(txb.chainInput, slot, selfWeight, keyChange, upgradeSlot)
+		var elem0 []byte
+		switch {
+		case !txb.Library.HasUpgrade9():
+			elem0 = ledger.BidCommitment(txb.nextSeqData.BranchBonus(), bidSalt(txb.privateKey, slot))
+		case txb.stemInput != nil && keyChange:
+			elem0 = ledger.LotteryCapitalBytes(0)
+		case txb.stemInput != nil:
+			elem0 = ledger.LotteryCapitalBytes(ledger.NextLotteryCapital(txb.chainInput, slot, upgradeSlot))
+		}
+		idxExt := o.MustPushConstraint(ledger.SeqExtensionWithCapitalBytecode(elem0, capital, vrfKey))
 		util.Assertf(idxExt == ledger.SeqExtensionFixedIndex, "idxExt == SeqExtensionFixedIndex")
 	}))
 	if err != nil {
@@ -686,8 +785,9 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 		txb.SetSequencerData(chainOutIdx, txbuildercore.SequencerOutputIndexNone)
 		return nil
 	}
-	if txb.Library.HasUpgrade7() {
-		// reveal the salt of the bid the chain predecessor committed to
+	if txb.Library.HasUpgrade7() && !txb.Library.HasUpgrade9() {
+		// reveal the salt of the bid the chain predecessor committed to (upgrade 7 only: from
+		// upgrade 9 the bonus is fixed and there is no bid)
 		util.Assertf(len(txb.TxData.TxConstraints) == ledger.BranchSaltTxConstraintIndex, "branch: the salt must be the first tx constraint")
 		salt := bidSalt(txb.privateKey, txb.chainInput.ID.Slot())
 		txb.PushTxConstraint(easyfl.InlineDataBytecode(salt[:]))
@@ -911,15 +1011,22 @@ func (txb *SeqTxBuilder) InputsAreFull() bool {
 	return txb.NumInputs()+txb.reservedInputs() >= 256
 }
 
-// AttachmentCost returns the predicted final attachment cost of the sequencer transaction.
-// This is the sum of inputs and outputs, including chain output and stem output (if branch)
-// that will be added at finalization.
+// AttachmentCost returns the predicted final attachment cost of the sequencer transaction, as
+// transaction.AttachmentCost computes it: inputs and outputs, including the chain output and the stem
+// output (if branch) added at finalization, which cost 1 each.
 func (txb *SeqTxBuilder) AttachmentCost() int {
 	// Current inputs + current outputs + chain output (always 1)
 	cost := txb.NumInputs() + txb.NumOutputs() + 1
 	if txb.stemInput != nil {
 		// Stem output will be added for branch transactions
 		cost++
+	}
+	if txb.Slot() >= transaction.DepositExemptOutputCostFromSlot {
+		for _, o := range txb.ProducedOutputs {
+			if transaction.CostsAsDepositExempt(o.Lock()) {
+				cost += transaction.DepositExemptOutputCost - 1
+			}
+		}
 	}
 	return cost
 }

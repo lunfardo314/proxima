@@ -146,9 +146,9 @@ func TestConsolidatorUnderMinimumSequencerBalance(t *testing.T) {
 	rich.MinBalance, poor.MinBalance = minBalance, minBalance
 	active := []txbuildercore.SequencerCandidate{rich, poor}
 
-	// only the one that can freeze is drawn: a single ticket
-	got, err := SelectDelegationTarget(active, nil, 100*prox, func(n int) int {
-		require.Equal(t, 1, n)
+	// only the one that can freeze is drawn: its weight is all there is
+	got, err := SelectDelegationTarget(active, nil, 100*prox, func(n int64) int64 {
+		require.Equal(t, txbuildercore.DelegationWeight(&rich), n)
 		return 0
 	})
 	require.NoError(t, err)

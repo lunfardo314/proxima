@@ -2,6 +2,7 @@ package seq_cmd
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"os"
 	"strconv"
 	"time"
@@ -171,6 +172,9 @@ func makeSequencerChainOrigin(
 	grind bool,
 ) (chainID base.ChainID, txid base.TransactionID) {
 	walletData := glb.GetWalletData()
+	// the VRF key of a new chain is the key that signs its origin (library upgrade 9): a chain made for
+	// another controller proves under the controller's key from its first first slot of a period
+	vrfKey := walletData.PrivateKey.Public().(ed25519.PublicKey)
 	clnt := glb.GetClient()
 	consts := glb.GetLedgerConstants()
 
@@ -186,6 +190,7 @@ func makeSequencerChainOrigin(
 	glb.Infof("   source account: %s", walletData.Account.String())
 	glb.Infof("   total cost: %s", util.Prox(onChainAmount+feeAmount))
 	glb.Infof("   chain controller: %s", target)
+	glb.Infof("   VRF key: %s", hex.EncodeToString(vrfKey))
 	glb.Infof("   sequencer params: epochSlots=%d, maxFrozenEpochs=%d", epochSlots, maxFrozenEpochs)
 	if initialSeqData != nil {
 		glb.Infof("   initial sequencer data: %s", string(initialSeqData.Bytes()))
@@ -408,7 +413,7 @@ func composeSequencerChainOriginTx(
 		seqDataBytes = initialSeqData.Bytes()
 	}
 	chainOriginBuilder.MustPushConstraint(engine.InlineDataBytecode(seqDataBytes))
-	chainOriginBuilder.MustPushConstraint(ledger.SeqExtensionBytecode(nil))
+	chainOriginBuilder.MustPushConstraint(ledger.SeqExtensionBytecode(nil, walletPrivateKey.Public().(ed25519.PublicKey)))
 	chainOutIdx = txb.ProduceOutput(chainOriginBuilder.Output().Bytes())
 
 	if tagAlongFee > 0 {

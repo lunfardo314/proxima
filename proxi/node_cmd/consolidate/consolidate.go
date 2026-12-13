@@ -148,13 +148,14 @@ func coldWallet(cfg consolidator.Config, env consolidator.Environment) (*consoli
 // profile's, verified on the ledger unless it is 'random'.
 func ReadConfig(flags *pflag.FlagSet, consts *txbuildercore.Constants) (consolidator.Config, error) {
 	cfg := consolidator.Config{
-		Threshold:    uint64Setting(flags, "threshold-prox", "consolidate.threshold_prox", consolidator.DefaultThresholdPROX) * consts.SmallestAmountsPerBaseToken,
-		Minimum:      uint64Setting(flags, "minimum-balance-prox", "consolidate.minimum_balance_prox", consolidator.DefaultMinimumBalancePROX) * consts.SmallestAmountsPerBaseToken,
-		MaxInputs:    intSetting(flags, "max-inputs", "consolidate.max_inputs", consolidator.DefaultMaxInputs),
-		CompactAt:    intSetting(flags, "compact-at", "consolidate.compact_at", consolidator.DefaultCompactAt),
-		TargetSize:   uint64Setting(flags, "target-delegation-prox", "consolidate.target_delegation_prox", consolidator.DefaultTargetSizePROX) * consts.SmallestAmountsPerBaseToken,
-		StatusPeriod: durationSetting(flags, "status-period", "consolidate.status_period", consolidator.DefaultStatusPeriod),
-		TagAlongFee:  glb.GetTagAlongFee(),
+		Threshold:      uint64Setting(flags, "threshold-prox", "consolidate.threshold_prox", consolidator.DefaultThresholdPROX) * consts.SmallestAmountsPerBaseToken,
+		Minimum:        uint64Setting(flags, "minimum-balance-prox", "consolidate.minimum_balance_prox", consolidator.DefaultMinimumBalancePROX) * consts.SmallestAmountsPerBaseToken,
+		MaxInputs:      intSetting(flags, "max-inputs", "consolidate.max_inputs", consolidator.DefaultMaxInputs),
+		CompactAt:      intSetting(flags, "compact-at", "consolidate.compact_at", consolidator.DefaultCompactAt),
+		TargetSize:     uint64Setting(flags, "target-delegation-prox", "consolidate.target_delegation_prox", consolidator.DefaultTargetSizePROX) * consts.SmallestAmountsPerBaseToken,
+		StatusPeriod:   durationSetting(flags, "status-period", "consolidate.status_period", consolidator.DefaultStatusPeriod),
+		TagAlongFee:    glb.GetTagAlongFee(),
+		TagAlongMaxFee: glb.GetTagAlongMaxFee(),
 	}
 	// max_delegations is the earlier name of target_delegations; the new name wins
 	cfg.TargetDelegations = intSetting(flags, "target-delegations", "consolidate.target_delegations", consolidator.DefaultTargetDelegations)

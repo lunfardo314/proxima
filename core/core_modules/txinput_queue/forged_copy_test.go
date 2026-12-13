@@ -35,6 +35,7 @@ func (*forgedCopyTestEnvironment) DecCounter(string)                            
 func (*forgedCopyTestEnvironment) EvidenceValidTxFromPeer(peer.ID)                 {}
 func (*forgedCopyTestEnvironment) EvidenceNumberOfTxDependencies(int)              {}
 func (*forgedCopyTestEnvironment) GetLatestReliableBranch() *multistate.BranchData { return nil }
+func (*forgedCopyTestEnvironment) LRBStateReader() multistate.IndexedStateReader { return nil }
 
 // Unsolicited copies stop at the attach gate by load shedding, pulled ones are not
 // attached: the test is about what happens before attachment.
@@ -91,6 +92,7 @@ func newForgedCopyTestQueue(env *forgedCopyTestEnvironment) *TxInputQueue {
 		environment: env,
 		inGate:      ingate.New[base.TransactionID](time.Minute, cleanIfExceeds, inGateMaxSize),
 		txSenders:   make(map[base.HolderID]*seenTimestamps),
+		seqSenders:  make(map[base.ChainID]*seenTimestamps),
 		checkNonSeq: true,
 	}
 	q.filterHitCounter = prometheus.NewCounter(prometheus.CounterOpts{Name: "filter_hit"})

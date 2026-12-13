@@ -18,6 +18,8 @@ func SequencerCandidates(outs map[base.ChainID]SequencerOutput, lrbID *base.Tran
 	for id, o := range outs {
 		c := api.SequencerCandidate(id, &o.OutputWithID, o.ChainConstraint)
 		c.Bootstrap = o.Bootstrap
+		c.Uptime = o.Uptime
+		c.C1 = o.C1
 		c.MinBalance = minBalance
 		c.MinCoverage = minCoverage
 		if c.Active(lrbSlot) {

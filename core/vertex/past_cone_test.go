@@ -1236,7 +1236,8 @@ func createTestTransaction(t *testing.T, u *utxodb.UTXODB, addrIdx int) *Wrapped
 	txBytes, err := utxodb.MakeSimpleTransferTransaction(par.WithAmount(100_000_000).WithTargetLock(addr2))
 	require.NoError(t, err)
 
-	tx, err := transaction.Parse(txBytes)
+	// a vertex holds a transaction validated in the partial context, as on every attach path
+	tx, err := transaction.ParseWithPartialValidation(txBytes)
 	require.NoError(t, err)
 
 	v := NewVertex(tx)

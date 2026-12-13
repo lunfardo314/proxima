@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/lines"
 )
@@ -39,6 +40,12 @@ type SequencerData struct {
 	// every milestone and minted on its branches. nil (key absent) means DefaultBranchBonus.
 	// A pointer, because absent and 0 mean different things; 0 is raised to the ledger's 1 mote.
 	Bonus *uint64 `json:"bonus,omitempty"`
+	// Decommissioning tells readers the sequencer plans to stop. A hint for wallets placing
+	// delegations; the sequencer itself behaves as before. Spec: kb/seq_decommission.md.
+	Decommissioning bool `json:"decommissioning,omitempty"`
+	// AltTarget is the sequencer the controller suggests for delegations to this one while it is
+	// decommissioning or down. nil when none.
+	AltTarget *base.ChainID `json:"alt_target,omitempty"`
 
 	// extra carries keys this build does not recognise. They are parsed
 	// verbatim and re-emitted on serialization, so updating a sequencer from a
@@ -85,6 +92,10 @@ func (sd *SequencerData) Clone(modify ...func(sdUpdated *SequencerData)) *Sequen
 	if sd.Bonus != nil {
 		v := *sd.Bonus
 		ret.Bonus = &v
+	}
+	if sd.AltTarget != nil {
+		v := *sd.AltTarget
+		ret.AltTarget = &v
 	}
 	if len(sd.extra) > 0 {
 		ret.extra = make(map[string]json.RawMessage, len(sd.extra))
@@ -193,6 +204,32 @@ func (sd *SequencerData) FreezesNothing() bool {
 	return (sd.MaxFrozen != nil && *sd.MaxFrozen == 0) || sd.MaxFrozenDelegationsPerEpoch() == 0
 }
 
+// IsDecommissioning reports the decommissioning hint.
+func (sd *SequencerData) IsDecommissioning() bool {
+	return sd.Decommissioning
+}
+
+func (sd *SequencerData) SetDecommissioning(on bool) *SequencerData {
+	sd.Decommissioning = on
+	return sd
+}
+
+// AlternativeTarget returns the suggested alternative delegation target, nil when none.
+func (sd *SequencerData) AlternativeTarget() *base.ChainID {
+	return sd.AltTarget
+}
+
+// SetAlternativeTarget sets the suggested alternative delegation target; nil removes it.
+func (sd *SequencerData) SetAlternativeTarget(id *base.ChainID) *SequencerData {
+	if id == nil {
+		sd.AltTarget = nil
+		return sd
+	}
+	v := *id
+	sd.AltTarget = &v
+	return sd
+}
+
 func (sd *SequencerData) InflationProfitMarginPromille() uint16 {
 	return sd.ProfitPromille
 }
@@ -299,7 +336,7 @@ func (sd *SequencerData) UnmarshalJSON(data []byte) error {
 // knownKeys lists every tag this build owns. Listed explicitly rather than
 // derived by re-marshalling, because omitempty hides zero-valued fields and an
 // explicitly zero known key would then be misfiled as unrecognised.
-var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus"}
+var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target"}
 
 // Bytes returns compact JSON serialization (no extra whitespace).
 func (sd *SequencerData) Bytes() []byte {

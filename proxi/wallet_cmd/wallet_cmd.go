@@ -32,4 +32,5 @@ func runWalletCmd(_ *cobra.Command, _ []string) {
 	// preference only; the fee actually paid is the larger of this and the
 	// minimum the target sequencer declares
 	glb.Infof("tag-along fee preference:   %d", glb.GetTagAlongFee())
+	glb.Infof("tag-along fee ceiling:      %d", glb.GetTagAlongMaxFee())
 }

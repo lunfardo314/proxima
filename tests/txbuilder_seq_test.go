@@ -83,6 +83,30 @@ func TestBase(t *testing.T) {
 
 		require.NoError(t, err)
 	})
+	// A tag-along produced by a milestone costs transaction.DepositExemptOutputCost in its own attachment
+	// cost, like one produced by any other transaction. The builder's prediction, which the proposal checks
+	// against the budget, must equal what the milestone attacher computes from the finished transaction,
+	// or the sequencer would build milestones over the budget.
+	t.Run("+1 slot tag-along output weighted", func(t *testing.T) {
+		ts := predTs.AddSlots(1)
+		saved := transaction.DepositExemptOutputCostFromSlot
+		transaction.DepositExemptOutputCostFromSlot = ts.Slot
+		defer func() { transaction.DepositExemptOutputCostFromSlot = saved }()
+
+		txb := newTxb(ts)
+		before := txb.AttachmentCost()
+		err := txb.AddWithdrawOutput(ledger.NewTagAlongOutput(1, base.RandomChainID(), base.HolderID(addr)))
+		require.NoError(t, err)
+		predicted := txb.AttachmentCost()
+		require.Equal(t, before+transaction.DepositExemptOutputCost, predicted)
+
+		txBytes, _, txString, err := txbtest.BuildAndValidate(txb)
+		t.Logf("\n--------- tx --------\n%s", txString)
+		require.NoError(t, err, "the ledger accepts a tag-along output in a sequencer transaction")
+		tx, err := transaction.ParseWithPartialValidation(txBytes)
+		require.NoError(t, err)
+		require.Equal(t, predicted, tx.AttachmentCost(), "builder prediction equals the milestone's own cost")
+	})
 	t.Run("+100 slots", func(t *testing.T) {
 		ts := predTs.AddSlots(100)
 		txb := newTxb(ts)

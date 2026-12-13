@@ -155,3 +155,13 @@ func TestFreezePlacementUnplace(t *testing.T) {
 	require.Equal(t, []uint64{5, 40, 0}, fp.D)
 	require.Equal(t, []uint64{1, 1, 0}, fp.C)
 }
+
+// move credits a freeze shortened to what the sequencer can pay at the epoch it
+// actually ends at: its weight and count leave the placed epoch and land on the
+// earlier one, so later placements in the proposal see the load as it is.
+func TestFreezePlacementMove(t *testing.T) {
+	fp := &freezePlacement{txEpoch: 10, reach: 3, D: []uint64{5, 0, 70}, C: []uint64{1, 0, 2}, cap: 10}
+	fp.move(12, 11, 60)
+	require.Equal(t, []uint64{5, 60, 10}, fp.D)
+	require.Equal(t, []uint64{1, 1, 1}, fp.C)
+}

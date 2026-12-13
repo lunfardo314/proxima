@@ -67,7 +67,7 @@ func (m *miner) choosePayout(succSlot uint32) (minePayout, bool) {
 		// a layout that is not itself a tag-along pays an inclusion fee as a wallet does
 		p.minted = a
 		if p.option != txbuildercore.MinePayoutFull {
-			p.fee = max(glb.GetTagAlongFee(), m.targetCandidates(succSlot)[p.target].MinimumFee)
+			p.fee = m.inclusionFee(m.targetCandidates(succSlot)[p.target])
 		}
 	}
 	return p, ok
@@ -129,8 +129,15 @@ func (m *miner) placeReward(a uint64, slot uint32, active map[base.ChainID]txbui
 	for _, c := range active {
 		candidates = append(candidates, c)
 	}
+	// a new delegation pays its target the inclusion fee, which never exceeds the fixed
+	// mine fee: a target asking more would not take the transit
+	candidates = txbuildercore.FeeAtMost(candidates, m.fee)
 	first, rest := dels, []*ownDelegation(nil)
 	if m.cfg.DelegateTo != nil {
+		pinned, known := active[*m.cfg.DelegateTo]
+		logChange(&m.pinnedDecomm, known && pinned.Decommissioning,
+			fmt.Sprintf("   warning: delegation target %s is decommissioning", m.cfg.DelegateTo.StringShort()),
+			fmt.Sprintf("   delegation target %s is no longer decommissioning", m.cfg.DelegateTo.StringShort()))
 		_, err := consolidator.SelectDelegationTarget(candidates, m.cfg.DelegateTo, a, nil)
 		logChange(&m.pinnedDown, err != nil,
 			fmt.Sprintf("   delegation target %s is unavailable (%v); rewards go to other sequencers until it is back", m.cfg.DelegateTo.StringShort(), err),
@@ -162,7 +169,7 @@ func (m *miner) placeReward(a uint64, slot uint32, active map[base.ChainID]txbui
 		return ok && t.MinimumTopUp <= a && (!d.frozen || d.view.AdvanceShare <= t.ShareLeft) && t.CanFreeze() && t.HasRoomFor(added)
 	}
 	newDelegation := func() (minePayout, bool) {
-		t, _, err := pickDelegationTarget(candidates, m.cfg.DelegateTo, m.consts.MineDelegationAmountProx*m.consts.SmallestAmountsPerBaseToken, rand.Intn, hasCountRoom)
+		t, _, err := pickDelegationTarget(candidates, m.cfg.DelegateTo, m.consts.MineDelegationAmountProx*m.consts.SmallestAmountsPerBaseToken, rand.Int63n, hasCountRoom)
 		if err != nil {
 			glb.Verbosef("   no target for a new delegation: %v", err)
 			return minePayout{}, false
@@ -222,6 +229,14 @@ func (m *miner) openingPayout(active map[base.ChainID]txbuildercore.SequencerCan
 		target: target,
 		why:    fmt.Sprintf("%s PROX to the account (the account is not known on the ledger yet)", util.Th(m.consts.MineOpeningAmountProx, ",")),
 	}
+}
+
+// inclusionFee is the tag-along fee a transit or a reclaim pays the target t
+// under transaction-hash work: the profile fee or the target's minimum, capped
+// at the fixed mine fee. The minimum is the sequencer's own choice, so it is
+// never paid above the cap; a target asking more does not take the transaction.
+func (m *miner) inclusionFee(t txbuildercore.SequencerCandidate) uint64 {
+	return min(max(glb.GetTagAlongFee(), t.MinimumFee), m.fee)
 }
 
 // targetCandidates is the active sequencers a reward can be paid into at slot:
@@ -338,7 +353,7 @@ func (m *miner) activeSequencers(slot uint32) (map[base.ChainID]txbuildercore.Se
 // the draw by rating among the active sequencers stands in for it, and
 // fellBack says so. The consolidator can wait for a pinned target; a miner
 // cannot without losing its hashrate.
-func pickDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int) int,
+func pickDelegationTarget(active []txbuildercore.SequencerCandidate, pinned *base.ChainID, amount uint64, draw func(n int64) int64,
 	hasCountRoom func(c txbuildercore.SequencerCandidate) (bool, error)) (t txbuildercore.SequencerCandidate, fellBack bool, err error) {
 	t, err = consolidator.DrawDelegationTarget(active, pinned, amount, draw, hasCountRoom)
 	if err != nil && pinned != nil {

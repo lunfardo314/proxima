@@ -1,0 +1,388 @@
+// Library upgrade 9: the branch lottery (kb/library_upgrade9.md).
+//
+// Applied by BuildUpgrade9LibraryAt on top of the library of upgrade 8: every function
+// here replaces one of the same name and number of arguments, so the upgrade adds no
+// symbol. {{.UpgradeSlot}} is filled from the slot the upgrade is listed at, folded into a
+// genesis it is 0; {{.LotteryStartSlot}} is one 60-slot period later; {{.GateOff}} removes the
+// eligibility gate on test ledgers (ledger.BranchGateOff).
+
+// ---- the bonus: a fixed 1 PROX, on top of chain inflation (invariant D10) ----
+
+// Replaced: the branch bonus is a fixed 1 PROX. The name is kept from upgrade 7, where the
+// sequencer chose the bonus, because a new name would be a new symbol.
+func _chosenBranchBonus : u64/1000000
+
+// Replaced: the sequencer output of a branch carries exactly its one slot of chain
+// inflation plus the bonus, never the bonus instead of it, so winning never costs the
+// winner anything. Every other cross-slot transition carries one slot of chain inflation.
+// $0 - predecessor output (input) index
+func _expectedInflationAmount:
+if(
+  isZero(sub(txSlot, slotOfInputByIndex($0))),
+  u64/0,
+  if(
+     and(isBranchTransaction, equal(selfOutputIndex, txSequencerOutputIndex)),
+     add(chainInflationOneSlot(_predecessorInflatableAmount, slotOfInputByIndex($0)), _chosenBranchBonus),
+     chainInflationOneSlot(_predecessorInflatableAmount, slotOfInputByIndex($0))
+  )
+)
+
+// Replaced: with a fixed bonus there is no bid to reveal.
+func _sealedBidRevealed : 0x01
+
+// ---- the capital fields ----
+
+// Replaced, the name kept from upgrade 7 (a new name would be a new symbol): w_t(P), the weight of
+// the chain predecessor read by this transaction, its balance plus its frozen coverage at the
+// transaction's epoch offset, 0 beyond its frozen span and from the most epochs a freeze may span
+// on, as SeqOutputWeight reads it: cells past that are never checked on a sequencer output.
+func _branchSalt :
+add(
+   predecessorTokenBalance,
+   if(
+      lessThanUint(sub(
+         delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
+         delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
+      ), constDelegationMaxFrozenEpochs),
+      frozenCoverageAt(
+         atPath(concat(pathToConsumedOutputs, selfChainPredInputIndex, amountsConstraintIndex)),
+         byte(sub(
+            delegationEpochFromSlot(_selfChainID, txSlot, constDelegationEpochSlots),
+            delegationEpochFromSlot(_selfChainID, slotOfInputByIndex(selfChainPredInputIndex), constDelegationEpochSlots)
+         ), 7)
+      ),
+      u64/0
+   )
+)
+
+// Replaced, the name kept from upgrade 7 (a new name would be a new symbol): the chain predecessor
+// carries capital fields and a VRF key the ledger checked, an extension tuple of at least four
+// elements on an output of the upgrade's slot or later. Before the upgrade they were written unchecked.
+func constBranchSaltTxConstraintIndex :
+and(
+   not(lessThanUint(slotOfInputByIndex(selfChainPredInputIndex), u64/{{.UpgradeSlot}})),
+   lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(tupleLenAtPath(concat(pathToConsumedOutputs, selfChainPredInputIndex)))),
+   lessThan(u64/3, uint8Bytes(tupleLen(_predSeqExtension)))
+)
+
+// Replaced: a produced sequencer output carries the extension tuple with the capital fields of
+// kb/library_upgrade9.md: element 1 (M1), the least weight the chain held since the start of the
+// current 60-slot period; element 2 (M0), the same since the start of the previous one. Each output
+// takes m, the smaller of its own weight and its predecessor's at this transaction, into running
+// minima advanced by the number b of period boundaries since the predecessor: b = 0 keeps both,
+// b = 1 moves M1 into M0, b >= 2 restarts both at m. A chain origin carries zeros; a change of the
+// VRF key, and a predecessor without checked fields, start M1 at m and M0 at 0. Element 3 is the VRF
+// key, the 32-byte public key the chain's branches prove their VRF under (stemLock): free on an
+// origin, the signer's public key after a predecessor without checked fields, and otherwise the
+// predecessor's, except in the first slot of a period. The controller, the holder of the output's
+// lock, may change at any transition and resets nothing. Element 0, the bid commitment of
+// upgrade 7, is empty, except on the sequencer output of a branch, where it is the branch's lottery
+// capital (8 bytes): the least the chain held since the start of the period before the branch's,
+// and no more than the predecessor's weight now, 0 on a predecessor without checked fields.
+func _seqExtensionShape :
+and(
+   require(
+      lessThan(uint8Bytes(seqExtensionConstraintIndex), uint8Bytes(selfNumConstraints)),
+      !!!sequencer_output_must_carry_the_extension_element
+   ),
+   require(lessThan(u64/3, uint8Bytes(tupleLen(_selfSeqExtension))), !!!sequencer_extension_must_hold_the_capital_fields_and_the_VRF_key),
+   require(
+      and(
+         equalUint(len(atTuple8(_selfSeqExtension, 1)), u64/8),
+         equalUint(len(atTuple8(_selfSeqExtension, 2)), u64/8)
+      ),
+      !!!capital_fields_must_be_8_bytes_each
+   ),
+   require(equalUint(len(atTuple8(_selfSeqExtension, 3)), u64/32), !!!VRF_key_must_be_32_bytes),
+      // the VRF key is set only to the signer's public key, which proves the chain holds it: on an
+      // origin, after a predecessor from before the upgrade, and in the first slot of a period. A key
+      // set without that proof would let a chain name another sequencer's key and copy its branch
+      // proofs, since the VRF message does not name the chain.
+   require(
+      or(
+         and(
+            not(equal(selfChainPredInputIndex, 0x)),
+            constBranchSaltTxConstraintIndex,
+            equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3))
+         ),
+         and(
+            or(equal(selfChainPredInputIndex, 0x), not(constBranchSaltTxConstraintIndex), _isControllerChangeSlot),
+            equal(atTuple8(_selfSeqExtension, 3), signaturePublicKey(txSignatureData))
+         )
+      ),
+      !!!VRF_key_must_be_kept_or_set_to_the_signers_key_in_the_first_slot_of_a_period
+   ),
+   require(
+      if(
+         and(isBranchTransaction, equal(selfOutputIndex, txSequencerOutputIndex)),
+         and(
+            equalUint(len(atTuple8(_selfSeqExtension, 0)), u64/8),
+            equalUint(
+               atTuple8(_selfSeqExtension, 0),
+               if(
+                  not(constBranchSaltTxConstraintIndex),
+                  u64/0,
+                  if(
+                     // a branch changing its VRF key weighs nothing: its new key's draw is known
+                     // a slot ahead
+                     not(equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3))),
+                     u64/0,
+                  if(
+                     equalUint(div(txSlot, constControllerChangeSlots), div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots)),
+                     min(atTuple8(_predSeqExtension, 2), _branchSalt),
+                     if(
+                        equalUint(div(txSlot, constControllerChangeSlots), add(div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots), u64/1)),
+                        min(atTuple8(_predSeqExtension, 1), _branchSalt),
+                        _branchSalt
+                     )
+                  )
+                  )
+               )
+            )
+         ),
+         isZero(len(atTuple8(_selfSeqExtension, 0)))
+      ),
+      !!!wrong_lottery_capital
+   ),
+   require(
+      if(
+         equal(selfChainPredInputIndex, 0x),
+         and(isZero(atTuple8(_selfSeqExtension, 1)), isZero(atTuple8(_selfSeqExtension, 2))),
+         if(
+            if(not(constBranchSaltTxConstraintIndex), 0x01, not(equal(atTuple8(_selfSeqExtension, 3), atTuple8(_predSeqExtension, 3)))),
+            and(
+               equalUint(atTuple8(_selfSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+               isZero(atTuple8(_selfSeqExtension, 2))
+            ),
+            if(
+               equalUint(div(txSlot, constControllerChangeSlots), div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots)),
+               and(
+                  equalUint(atTuple8(_selfSeqExtension, 1), min(atTuple8(_predSeqExtension, 1), min(_branchSalt, _selfSeqCoverage))),
+                  equalUint(atTuple8(_selfSeqExtension, 2), min(atTuple8(_predSeqExtension, 2), min(_branchSalt, _selfSeqCoverage)))
+               ),
+               and(
+                  equalUint(atTuple8(_selfSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+                  equalUint(
+                     atTuple8(_selfSeqExtension, 2),
+                     if(
+                        equalUint(div(txSlot, constControllerChangeSlots), add(div(slotOfInputByIndex(selfChainPredInputIndex), constControllerChangeSlots), u64/1)),
+                        min(atTuple8(_predSeqExtension, 1), min(_branchSalt, _selfSeqCoverage)),
+                        min(_branchSalt, _selfSeqCoverage)
+                     )
+                  )
+               )
+            )
+         )
+      ),
+      !!!wrong_capital_fields
+   )
+)
+
+// Replaced, the name kept from upgrade 5: the key that signs a sequencer chain's transactions is
+// free. Upgrade 5 fixed it between periods because the branch VRF was verified under the signer's
+// key; from this upgrade it is verified under the chain's VRF key (element 3 of the extension tuple),
+// which is fixed between periods instead (_seqExtensionShape). A sequencer transition still extends
+// a sequencer output, so a chain cannot shed its VRF key by leaving the sequencer form, and is locked
+// by sigLock.
+// $0 chain predecessor input index
+func _sequencerKeyFixed :
+or(
+   equal($0, 0x),
+   and(
+      require(_consumedIsSequencerOutput($0), !!!sequencer_chain_predecessor_must_be_a_sequencer_output),
+      require(equal(parseBytecode(selfSiblingConstraint(lockConstraintIndex), 0x), #sigLock), !!!sequencer_output_must_be_sig_locked)
+   )
+)
+
+// Replaced: as in upgrade 8, except that a branch's VRF proof is verified under the VRF key of its
+// sequencer output (element 3 of the extension tuple, _seqExtensionShape) instead of the signer's
+// key, so that the controller can change without changing the chain's draws.
+func stemLock: and(
+	require(isBranchTransaction, !!!must_be_a_branch_transaction),
+    require(equalUint(selfNumConstraints, 4), !!!stem_output_must_contain_exactly_4_UTXO_elements),
+	require(equal(selfBlockIndex, lockConstraintIndex), !!!locks_must_be_at_lockConstraintIndex),
+	require(isZero(selfTokenBalanceValue), !!!amount_must_be_zero),
+	mustSize($0, 33),
+	_enforceGenesisStemValues($0, $1, $2, $3, $4),
+    or(
+       and(
+          selfIsConsumedOutput,
+          require(
+             equal(inputIDByIndex(selfOutputIndex), _predOutputIDOnSuccessor),
+             !!!wrong_stem_predecessor_output_ID_on_successor
+          ),
+             // ECVRF (RFC 9381) under the VRF key of the branch's sequencer output. $1 is the VRF
+             // proof of this predecessor stem.
+		  require(
+             vrfVerify(
+                atTuple8(parseInlineData(atPath(concat(pathToProducedOutputs, txSequencerOutputIndex, seqExtensionConstraintIndex))), 3),
+                branchVRFMessage($1, txSlot),
+                vrfProofOnSuccessor
+             ),
+             !!!VRF_proof_check_failed
+          ),
+            // supply recurrence: totalSupply == predTotalSupply + slotInflation - burned
+          require(
+             equalUint(_totalSupplyOnSuccessor, sub(add($2, _slotInflationOnSuccessor), _burnedOnCrossing)),
+             !!!supply_inconsistent_with_predecessor
+          ),
+            // total-coverage halving recurrence:
+            //   totalCoverage == (predTotalCoverage >> K) + coverageDelta
+          require(
+             equalUint(_totalCoverageOnSuccessor, add(rshift64($3, _kSlotsBack), _coverageDeltaOfSeqOutput)),
+             !!!total_coverage_inconsistent_with_predecessor
+          )
+       ),
+       and(
+          selfIsProducedOutput,
+          equal(selfOutputIndex, txStemOutputIndex),
+          _enforceCoverageContributionUpperBound
+       )
+    )
+)
+
+// ---- capital enters a slot early (R1, R2) and the eligibility gate ----
+
+// Replaced (R1): as in upgrade 2, and in the pre-branch zone the chain predecessor is not
+// the sequencer's own branch, so a sequencer's capital enters a slot by tick 102, where
+// the others can still take it in. The bootstrap chain is exempt.
+func checkPreBranchConsolidationTicks :
+or(
+   lessOrEqualThan(
+      uint8Bytes(txTick),
+      sub(
+         constMaxTickValuePerSlot,
+         constPreBranchConsolidationTicks
+      )
+   ),
+   require(
+      and(
+         equal(numInputs, u64/1),
+         not(equal(selfChainPredInputIndex, 0x)),
+         _inputSameSlot(selfChainPredInputIndex),
+         or(
+            equal(_selfChainID, constBootstrapChainID),
+            not(_predIsBranch(selfChainPredInputIndex))
+         )
+      ),
+      !!!sequencer_transaction_violates_pre-branch_consolidation_ticks_constraint
+   )
+)
+
+// Replaced: as in upgrade 7 (a branch consumes only its stem and its chain predecessor), and:
+// R2, the chain predecessor is a milestone, not a branch, of the parent branch's slot or later,
+// so no capital enters at the slot boundary (the bootstrap chain exempt); and, from one 60-slot
+// period after the upgrade, the eligibility gate of kb/library_upgrade9.md (Annex A): bytes 0-7 of the
+// stem's VRF output, to 24 bits, below a threshold proportional to the branch's curved lottery
+// capital (element 0 of its sequencer output's extension tuple), with C1 = supply/110 and capital in units of 2^20 motes, tau = 0.14 at a
+// participation p (the parent stem's total coverage over twice its supply) of 80% or more,
+// opening to 0.14*0.2/(p-0.6) below it, doubled per empty slot before the branch. No gate at
+// p <= 60%, after four empty slots, for the bootstrap chain{{if .GateOff}} and on this test ledger{{end}}.
+func _branchInputs :
+or(
+   not(isBranchTransaction),
+   and(
+      require(equalUint(numInputs, u64/2), !!!branch_must_consume_only_its_stem_and_chain_predecessor),
+      require(or(_consumedIsStem(0x00), _consumedIsStem(0x01)), !!!branch_must_consume_its_predecessor_stem),
+      or(
+         equal(_selfChainID, constBootstrapChainID),
+         require(
+            and(
+               not(_predIsBranch(selfChainPredInputIndex)),
+               lessOrEqualThan(
+                  uint8Bytes(slotOfInputByIndex(if(_consumedIsStem(0x00), 0x00, 0x01))),
+                  uint8Bytes(slotOfInputByIndex(selfChainPredInputIndex))
+               )
+            ),
+            !!!branch_must_extend_a_milestone_of_the_parent_slot_or_later
+         )
+      ),
+      {{if .GateOff}}0x01{{else}}or(
+         lessThanUint(txSlot, u64/{{.LotteryStartSlot}}),
+         equal(_selfChainID, constBootstrapChainID),
+         lessOrEqualThan(mul(u64/5, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 3, #stemLock)), u64/20)), mul(u64/6, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/20))),
+         lessOrEqualThan(u64/4, uint8Bytes(sub(sub(txSlot, slotOfInputByIndex(if(_consumedIsStem(0x00), 0x00, 0x01))), u64/1))),
+         require(
+            lessThan(
+               rshift64(slice(vrfProofToHash(vrfProofOnSuccessor), 0, 7), u64/40),
+               lshift64(if(
+      lessOrEqualThan(mul(u64/8, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/20)), mul(u64/5, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 3, #stemLock)), u64/20))),
+      min(
+         div(lshift64(mul(u64/14, if(
+               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
+               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(atTuple8(_selfSeqExtension, 0), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+               if(
+                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+                  rshift64(atTuple8(_selfSeqExtension, 0), u64/20),
+                  div(add(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
+               )
+            )), u64/24), mul(u64/100, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+         u64/16777216
+      ),
+      div(mul(min(
+         div(lshift64(mul(u64/14, if(
+               lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)),
+               div(add(mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20)), mul(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), rshift64(atTuple8(_selfSeqExtension, 0), u64/20))), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+               if(
+                  lessOrEqualThan(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+                  rshift64(atTuple8(_selfSeqExtension, 0), u64/20),
+                  div(add(rshift64(atTuple8(_selfSeqExtension, 0), u64/20), mul(u64/2, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))), u64/2)
+               )
+            )), u64/24), mul(u64/100, rshift64(div(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/110), u64/20))),
+         u64/16777216
+      ), mul(u64/2, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/20))), sub(mul(u64/5, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 3, #stemLock)), u64/20)), mul(u64/6, rshift64(uint8Bytes(parseInlineDataArgument(consumedConstraintByIndex(if(_consumedIsStem(0x00), 0x00, 0x01), lockConstraintIndex), 2, #stemLock)), u64/20))))
+   ), sub(sub(txSlot, slotOfInputByIndex(if(_consumedIsStem(0x00), 0x00, 0x01))), u64/1))
+            ),
+            !!!branch_not_eligible_in_this_slot
+         )
+      ){{end}}
+   )
+)
+
+// Replaced: as before, and the receipt paid to the master has exactly its four elements (amounts,
+// index values, sigLock, the input-index literal), the layout the master spends with its key alone.
+func returnToSender :
+or(
+   // -------- produce side: only valid alongside a sendWithDeadline lock --------
+   and(
+      selfIsProducedOutput,
+      require(not(isZero($0)),                 !!!returnToSender:_amount_must_be_positive),
+      require(lessOrEqualThan(len($0), u64/8), !!!returnToSender:_amount_must_be_at_most_8_bytes),
+      // selfHasLockType compares the prefix of this output's own lock
+      // (slot lockConstraintIndex) against the #sendWithDeadline call
+      // prefix — a real boolean, so the friendly label below actually
+      // fires on a mismatch (vs the 3-arg parseBytecode form, which raises).
+      require(
+         selfHasLockType(#sendWithDeadline),
+         !!!returnToSender:_lock_must_be_sendWithDeadline
+      )
+   ),
+   // -------- consume side --------
+   and(
+      selfIsConsumedOutput,
+      or(
+         // (a) master self-spend / reclaim → noop. masterID is the
+         // consumed output's index-value 0 (master-first §4.1).
+         equal(selfIndexValue(0), txHolderID(txSignatureData)),
+         // (b) anyone else (target accept, or third-party cleanup) → must
+         // produce the binding receipt to the master. K = receipt output
+         // index (1 byte of this constraint's unlock params).
+         and(
+            require(equal(receiptNumConstraints(byte(selfUnlockParameters,0)), u64/4),
+                    !!!returnToSender:_receipt_must_have_exactly_4_elements),
+            // 2-arg parseBytecode returns the receipt lock's call prefix;
+            // compare to #sigLock for a boolean (friendly label fires).
+            require(equal(parseBytecode(receiptSigLock(byte(selfUnlockParameters,0)), 0x), #sigLock),
+                    !!!returnToSender:_receipt_lock_must_be_sigLock),
+            require(equal(receiptHolderID(byte(selfUnlockParameters,0)), selfIndexValue(0)),
+                    !!!returnToSender:_receipt_must_pay_master),
+            require(receiptLiteralMatchesInputIdx(byte(selfUnlockParameters,0)),
+                    !!!returnToSender:_receipt_literal_must_equal_input_index),
+            require(
+               lessOrEqualThan(uint8Bytes($0), receiptBase(byte(selfUnlockParameters,0))),
+               !!!returnToSender:_receipt_underpaid
+            )
+         )
+      )
+   )
+)

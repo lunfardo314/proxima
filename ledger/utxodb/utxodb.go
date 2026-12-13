@@ -711,7 +711,7 @@ func (u *UTXODB) CreateSequencerChainOrigin(controllerPrivateKey ed25519.Private
 		// the sequencer's parameters (empty) and the extension element of library upgrade 7, with
 		// no bid: required on every sequencer output under the upgrade, plain data before it
 		o.MustPushConstraint(easyfl.InlineDataBytecode([]byte("{}")))
-		o.MustPushConstraint(ledger.SeqExtensionBytecode(nil))
+		o.MustPushConstraint(ledger.SeqExtensionBytecode(nil, controllerPrivateKey.Public().(ed25519.PublicKey)))
 	})
 	chainIdx, err := txb.ProduceOutput(chainOut)
 	if err != nil {

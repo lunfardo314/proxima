@@ -7,7 +7,6 @@ import (
 	"github.com/lunfardo314/proxima/api"
 	"github.com/lunfardo314/proxima/api/dag_explorer"
 	"github.com/lunfardo314/proxima/proxi/glb"
-	"github.com/lunfardo314/proxima/txstore"
 	"github.com/spf13/cobra"
 )
 
@@ -29,7 +28,7 @@ func runDagExplorerCmd(cmd *cobra.Command, _ []string) {
 
 	port, _ := cmd.Flags().GetInt("port")
 
-	store, ok := glb.TxBytesStore().(*txstore.SimpleTxBytesStore)
+	store, ok := glb.TxBytesStore().(dag_explorer.TxStore)
 	glb.Assertf(ok, "txstore does not support prefix iteration")
 
 	mux := http.NewServeMux()

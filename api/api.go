@@ -521,11 +521,17 @@ type (
 		NumDelegations int `json:"num_delegations"`
 		// Bootstrap: the output was produced by a bootstrap transaction (explicit baseline)
 		Bootstrap bool `json:"bootstrap,omitempty"`
+		// Uptime: the slots of the last 360 with an ordinary milestone in the agreed history
+		// (UptimeCounter), for the delegation rating
+		Uptime uint32 `json:"uptime"`
 	}
 
 	Sequencers struct {
 		Error
-		LRBID      string                   `json:"lrbid"`
+		LRBID string `json:"lrbid"`
+		// Supply: the total supply on the latest reliable branch, from which the delegation rating
+		// takes the lottery's range of capital
+		Supply     uint64                   `json:"supply,omitempty"`
 		OutputData map[string]SequencerData `json:"sequencers"`
 	}
 

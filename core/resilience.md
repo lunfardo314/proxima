@@ -67,8 +67,8 @@ real cost:
   not free; it must first be funded by someone who is already known.
   **Mining transactions are exempt** — a miner's holder ID is by construction
   not on the ledger yet — and pay with proof of work instead, enforced by the
-  `mineLock` covenant. Branch transactions are exempt because the check is made
-  against a possibly stale local view (§7).
+  `mineLock` covenant. A branch faces a check of its own instead: its signer
+  must control the chain it claims (§7).
 - **Transaction pace.** A holder may not issue transactions closer together than
   the ledger pace — 12 ticks normally, 3 for sequencer transactions. Buying more
   throughput means buying more funded identities, each of which had to be funded
@@ -115,7 +115,15 @@ Three bounds close that:
   directly-reachable past cone plus the transaction's own inputs and outputs. It
   is set just above the cost of a maximal transaction (256 inputs, 256 outputs),
   so honest traffic never meets it. Crossing it makes the transaction **Bad** —
-  invalid, not merely deferred.
+  invalid, not merely deferred. From `DepositExemptOutputCostFromSlot` a produced
+  tag-along or sendWithDeadline output costs 10 (`DepositExemptOutputCost`), in
+  sequencer transactions too: such an output pays no storage deposit, so the
+  budget bounds how many of them one milestone brings into the state (about 55,
+  about 35 under the sequencer's tag-along share). The stem output costs 1.
+  Sequencer transactions in the past cone cost nothing; the milestone being
+  attached counts its own cost. An unsolicited non-sequencer transaction whose own
+  cost, a lower bound of any past cone holding it, exceeds the budget is dropped
+  at ingress (counter `over_budget_drop`).
 - **Recursive pull depth cap** (50 branches with forward sync, 500 without): how
   far back the solidification walk may go. It applies to branch dependencies
   only, and applies *even when the branch is available locally*, because
@@ -123,7 +131,11 @@ Three bounds close that:
   back to genesis out of the local txstore. This was the 2026-06-14 lagging-node
   wedge.
 - **Pull patience** (30 attempts, 2 s apart): a dependency that never arrives
-  eventually fails the attacher instead of pinning it forever.
+  eventually ends the attacher instead of pinning it forever. It ends it without
+  a verdict: the milestone stays restartable, and the dependency is pulled again
+  by the next attacher that needs it. A Bad verdict there passed to every
+  milestone built on it and wedged a node that lost its peers for a few minutes
+  until it was restarted (2026-11-29).
 
 The depth cap is deliberately a **pure constant** given the configuration. The
 attacher knows nothing about forward sync, the LRB or any frontier — depth is
@@ -198,10 +210,10 @@ and the cost is stated so the sequence is auditable.
 | # | Under pressure | Node gives up | Cost |
 |---|----------------|---------------|------|
 | 1 | Sequencer milestone builds fail or run late | **Tag-along capacity.** The AIMD controller cuts the tag-along budget from 2/3 of the cost budget to 1/3 to zero | Other people's transactions wait; the sequencer keeps its own chain moving |
-| 2 | Attacher count at the cap | **Fresh sequencer gossip.** Newer sequencer transactions are dropped; older ones still pass. Branches get a small fixed headroom above the cap and are then dropped too. Outside forward sync, attachers of milestones already past the memDAG TTL do not count | Some milestones are attached late or pulled later |
+| 2 | Attacher count at the cap | **Fresh sequencer gossip.** Newer sequencer transactions are dropped; older ones still pass. Branches get a small fixed headroom above the cap and are then dropped too, except a verified branch of the current or previous slot whose chain holds the branching minimum (20,000 PROX) in the LRB, which passes. Outside forward sync, attachers of milestones already past the memDAG TTL do not count | Some milestones are attached late or pulled later |
 | 3 | Node is catching up | **Everything except branches** | Backlog and tippool go stale; catch-up is prioritised |
 | 4 | Self-attachment latency > ~1 s, or coverage delta < 7/12 | **Branch production.** The sequencer declines to submit a branch | This node stops committing state; others still can |
-| 5 | Snapshot in progress | **All unsolicited transactions** | A bounded window of relay-only behaviour |
+| 5 | Snapshot in progress | **Unsolicited non-sequencer transactions** | Other people's transactions wait or are pulled later; sequencer transactions and branches still attach, so the node stays in step for a write as long as the state is large |
 | 6 | memDAG over 50,000 vertices | **Old vertices, forcibly.** Dependency edges severed past the TTL, ignoring the active-attacher guard | Some attachers fail and their transactions must be re-attached later |
 | 7 | Memory stress ≥ 80% | Nothing yet — warnings only | — |
 | 8 | Memory stress = 100% | **The node.** Graceful shutdown | Downtime; recovery per §5 |
@@ -261,7 +273,7 @@ traded against liveness on purpose:
 | **Own sequencer milestones exempt from the attach gate** | They cannot be pulled back if dropped; the node would starve its own chain |
 | **Mining transactions exempt from the unknown-sender rule** | A fresh miner's holder ID is by definition not on the ledger yet; the `mineLock` structure and its proof of work gate that path instead |
 | **Branch transactions exempt from the pace check** | The final pre-branch consolidation milestone may legitimately land one tick before the branch; mirrors the ledger's own `scanInputs` exemption |
-| **Branch transactions exempt from the unknown-sender rule** | The rule is evaluated against this node's own LRB, which may be stale. Refusing a branch because a lagging view does not recognise its sequencer would block catch-up — the branch is what would fix the staleness (§7) |
+| **One unverified branch per slot while lagging** | A branch must come from the controller of its chain as this node sees it, but this node's view may be stale. While its LRB is at least 3 slots behind the clock it keeps and attaches one unverified branch per slot, which may be what it needs to catch up; it neither relays it nor takes its slot as the peers' (§7) |
 | **Bootstrap sequencer exempt** from the coverage upper bound, and `ForceActivity` keeps its tag-along budget off zero | Something has to keep producing for the network to have any liveness at all |
 
 ### 5.5 Uncoordinated restart: bootstrap transactions
@@ -425,7 +437,8 @@ The densest cluster in the system, in this order.
 | 3 | Prefix consistency | Gossip message prefix vs the real txid | Warning, dropped | const |
 | 4 | Time upper bound | Timestamp more than 6 slots past this node's ledger time, compared in ledger units before any clock conversion (`global.TooFarInFuture`) | Every source, gossip, pulled, API and txstore alike: dropped before persist, gossip and attach, `future_drop`; the dedup record is removed and the txid not marked invalid (the bound is this node's clock). Checked on the gossip message's ID before dedup and parse, again on the real txid, and in the solicit queue before its clock wait | const |
 | 5 | Stage-2 validation | Canonical encoding, unsolicited transactions only (every element as the builders write it, signature data of its type's exact length; a pulled one is taken in whatever encoding exists, so the node can follow milestones that nodes of other releases accept), then signature, partial context | Dropped, `rate_control` warning; the txid is not marked invalid and the dedup record is removed, so another copy can still pass; counts toward the sending peer's invalid-transaction limit, except an encoding refusal, which an older-release peer relays in good faith | ledger |
-| 6 | Unknown sender | Holder ID has no outputs in the LRB | Dropped — **except mining and branch transactions** | const |
+| 5a | Branch controller | Unsolicited branch, not the node's own: its signer controls the chain it claims, by the predecessor (a GOOD vertex, a milestone admitted here as that chain's, or the LRB state) or by the chain's output in the LRB, under the signer's sigLock. Then one per chain and slot | Not verified: dropped before persist, dagstores, gossip, peer credit and the peers' branch mark, `branch_unverified_drop`; the ID stays seen, so a later pull passes. While the node lags (LRB at least 3 slots behind the clock, or none), one unverified branch per clock slot is kept and attached under the cap, never relayed, pushed, credited or marked. A second verified branch of a chain in a slot: dropped, `branch_copy_drop`. A pulled branch skips the gate | const |
+| 6 | Unknown sender | Holder ID has no outputs in the LRB | Dropped — **except mining transactions**, and branches, decided by gate 5a | const |
 | 7 | Sender pace | Timestamp distance from this holder's recent transactions | Dropped, `rate_control` warning | ledger (pace) / config (on-off) |
 
 **Old sequencer gossip** is refused first, on the ID that comes with the gossip
@@ -481,19 +494,27 @@ and gossiped, so a miner rushing the start would have its work relayed by every
 node. The drop is logged as a warning once per slot, naming the opening time,
 so the operator sees who is rushing.
 
-*Branch transactions* bypass it because the check is made against **this node's**
-LRB, which may be stale. An unknown sender is therefore ambiguous: it may be an
-attack, or the node may simply be lagging and not yet have seen the sender
-funded. The two cases split on what a wrong guess costs. Dropping a non-branch
-transaction is cheap — it can be pulled back later if some past cone needs it.
-Dropping a branch is not: branches are how a node learns it is behind, how it
-advances committed state and what drives sync, so refusing one because a stale
-LRB does not recognise the sequencer would block the very thing that would fix
-the staleness. The exemption resolves the ambiguity in favour of catching up.
-Branches are also the least attractive thing to forge — one must carry a
-healthy coverage delta to be worth anything. The attacher cap still bounds
-them: a branch gets only a small fixed headroom above the cap, so an
-unknown-sender branch cannot spawn attachers without limit.
+*Branch transactions* are decided by the branch controller gate (5a) instead.
+Partial validation reads no input, so a branch on a fabricated chain signed by
+a throwaway key costs its sender nothing, and an unsolicited branch is stored,
+relayed, pushed to the dagstores, taken as the peers' branch slot (which holds
+back a starting sequencer that sees itself behind) and attached. So it must come
+from the controller of the chain it claims. The predecessor test is the one the
+pace record uses (`signersChain`); the second test, the chain's output in the
+LRB under the signer's key, covers a branch arriving before its predecessor
+milestone, which the LRB never holds. A key holder can still sign any number of
+distinct branches of one slot, so only the first per chain and slot is admitted.
+
+The check is against **this node's** LRB, which may be stale: right after a
+controller change, or on a node that knows none of the live controllers. A
+branch dropped there is pulled once a milestone needs it. A node that lags (its
+LRB at least 3 slots behind the clock, the same test by which it sees the network
+as stuck, or no LRB at all) keeps and attaches one unverified branch per clock
+slot, since that branch may be what it needs to catch up, but does not relay it,
+push it, credit its peer or take its slot as the peers'. A node catching up
+normally gets verified branches from the sequencers it knows, whose past cones
+bring in the new chains; one that knows none of them restarts from a newer
+snapshot (§5).
 
 **Sender pace** keeps the last 4 timestamps per holder in a ring buffer and
 refuses a transaction closer than the pace to any of them. Branches are exempt;
@@ -512,11 +533,11 @@ Solicited transactions and this node's own sequencer milestones skip it.
 
 | Condition | Applies to | Counter |
 |-----------|-----------|---------|
-| Snapshot in progress | everything unsolicited | `tx_drop` |
+| Snapshot in progress | non-sequencer, unsolicited | `tx_drop` |
 | Sync targets pending, non-branch | sequencer milestones | `sync_drop` |
 | Sync targets pending | non-sequencer | `sync_drop` |
 | Bootstrap transaction while this node's LRB is within 3 slots of the transaction's slot | sequencer transactions | `bootstrap_drop` |
-| Attacher cap reached, transaction not older than the newest attached (branches: past their fixed headroom) | sequencer transactions | `seq_drop` |
+| Attacher cap reached, transaction not older than the newest attached (branches: past their fixed headroom; a verified branch of the current or previous slot whose chain holds the branching minimum in the LRB passes) | sequencer transactions | `seq_drop` |
 | No local sequencer | non-sequencer | `nonseq_drop` |
 | Local sequencer, transaction does not target it | non-sequencer | `nonseq_drop` |
 
@@ -524,8 +545,11 @@ Solicited transactions and this node's own sequencer milestones skip it.
 timestamp is *not older* than the latest already attached, so a backlog drains
 instead of being permanently outrun by fresher gossip. Branches get a small
 fixed headroom above the cap — enough to re-pull an abandoned predecessor — and
-are dropped past that headroom regardless of age, so unknown-sender branch
-gossip cannot spawn attachers without limit. The check is repeated when a
+are dropped past that headroom regardless of age, so branch gossip cannot spawn
+attachers without limit. A verified branch of the current or previous slot whose
+chain holds the branching minimum (20,000 PROX) in the LRB passes the cap: there
+is one per such chain and slot, so their number is bounded by capital, and a
+burst of other branches cannot crowd it out. The check is repeated when a
 future-dated transaction actually attaches, so a burst released together cannot
 pass on one attacher count.
 
@@ -578,13 +602,13 @@ safe as those three.
 
 | Gate | What it measures | On trip | Tuned by | Layer |
 |------|------------------|---------|----------|-------|
-| Attachment cost budget | Past-cone cost + own inputs+outputs | `ErrAttachmentBudgetExceeded`; milestone attacher marks it **Bad** | `constAttachmentCostBudget` = 550 | ledger |
-| Concurrent attachers | Live attacher goroutines, outside forward sync without those of milestones already past the memDAG TTL at start | New sequencer transactions shed at the attach gate; branches may use a small fixed headroom above the cap | `workflow.max_concurrent_attachers`, default `max(20, 10 × GOMAXPROCS)` | config |
+| Attachment cost budget | Past-cone cost + own inputs+outputs, a tag-along or sendWithDeadline output counting 10 from `DepositExemptOutputCostFromSlot` | `ErrAttachmentBudgetExceeded`; milestone attacher marks it **Bad** | `constAttachmentCostBudget` = 550 | ledger |
+| Concurrent attachers | Live attacher goroutines, outside forward sync without those of milestones already past the memDAG TTL at start | New sequencer transactions shed at the attach gate; branches may use a small fixed headroom above the cap, and a verified branch of a chain holding the branching minimum passes | `workflow.max_concurrent_attachers`, default `max(20, 10 × GOMAXPROCS)` | config |
 | Catch-up passes | Passes of reattach and revive milestone attachers running at once. A late or resumed milestone can start thousands of them, re-validating history the node already holds | The pass waits for a token, without polling; nothing is dropped or shortened. Only a running pass holds a token, so an attacher waiting for a dependency never blocks it. Between pokes a catch-up attacher polls every 100 ms instead of 10 ms | `max(2, GOMAXPROCS)`; queued: `catchup_wait` | const |
 | Recursive pull depth | Branches walked backwards | Stop descending; register the branch as a forward-sync target | 50 with forward sync, 500 without | const |
-| Pull patience | Pull attempts per dependency | `ErrSolidificationDeadline` | 30 attempts × 2 s | config |
+| Pull patience | Pull attempts per dependency | `ErrSolidificationDeadline`; no verdict, the milestone stays restartable | 30 attempts × 2 s | config |
 | Build deadline | Wall clock inside one proposal build | Build aborts and returns what it has | proposal build budget | const |
-| Vertex TTL self-abort | Age of the attacher's own vertex, or of the attacher if it started later | Attacher aborts before the memDAG force-detaches its vertex; the vertex stays neither Good nor Bad, and the next attacher that needs it restarts its attachment, at most once per dependent | 24 slots | const |
+| Vertex TTL self-abort | Age of the attacher's own vertex, or of the attacher if it started later | Attacher aborts before the memDAG force-detaches its vertex; the vertex stays neither Good nor Bad, and the next attacher that needs it restarts its attachment, at most once per pull deadline per dependent | 24 slots | const |
 | Baseline direction | A milestone gives a direction to its baseline: explicit baseline, same-slot sequencer predecessor, branch predecessor or endorsement; chain predecessor is an input, not a chain origin. Checked before full validation | Bad | — | const |
 | Conflict detection | Double spend anywhere in the past cone | Bad | — | ledger |
 | Stage-3 validation | All UTXO constraints, full context | Bad | — | ledger |
@@ -693,7 +717,7 @@ governed entirely by the attacher handoff in §11.
 | Memory pressure GC | heap > 50% of limit | Forced GC | const |
 | Soft memory limit | `memory.limit_mb` | `debug.SetMemoryLimit` | config |
 | GOGC | `memory.gogc`, default 50 | `debug.SetGCPercent` | config |
-| Snapshot in progress | — | All unsolicited transactions dropped | — |
+| Snapshot in progress | — | Unsolicited non-sequencer transactions dropped | — |
 | txstore write-behind | 100 transactions, 500 ms, 1,000-entry cache | Batched DB write | const |
 
 Memory stress is recomputed every second as `100 × Alloc / limit`, and is 0 when
@@ -747,7 +771,7 @@ are registered as Prometheus gauges (`proxima_general_gauge_<name>`).
 |---------|---------|------|
 | Transactions vanish, node behind | `sync_drop` in the stats line | Sync mode: only branches attach (§8) |
 | A sequencer stays out of the LRB, memDAG steady | `bootstrap_drop` climbing one per slot | A stuck node is streaming bootstrap transactions; it needs a resync (§5.5, §8) |
-| Transactions vanish during a snapshot | `tx_drop` | Snapshot load shedding (§8, §15) |
+| Non-sequencer transactions vanish during a snapshot | `tx_drop` | Snapshot load shedding (§8, §15) |
 | Sequencer gossip vanishes under load | `seq_drop`; `proxima_general_gauge_att` at the cap, minus `att_past` | Attacher cap (§8, §11) |
 | Old milestones arrive by gossip | `old_seq_drop` | Old sequencer gossip, someone replaying (§7) |
 | Non-sequencer transactions vanish on an access node | `proxima_general_gauge_nonseq_drop` | Access node drops unsolicited non-seq (§8) |

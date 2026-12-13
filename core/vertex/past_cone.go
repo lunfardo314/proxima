@@ -211,6 +211,27 @@ func (pb *PastConeBase) ContainsBootstrapTransaction(slot uint32) bool {
 	return false
 }
 
+// HoldsSubstitutedBaseline reports whether a sequencer vertex not in the baseline state, in the
+// pending delta if one is open and otherwise in the whole past cone, was attached against the
+// retained-history floor substituted for its own, older baseline: such a vertex was not fully checked
+// on this node. A floor substituted by the restart rebuild, a branch above the retained-history floor,
+// does not count.
+func (pc *PastCone) HoldsSubstitutedBaseline() bool {
+	pb := pc.PastConeBase
+	if pc.delta != nil {
+		pb = pc.delta
+	}
+	for vid, flags := range pb.vertices {
+		if !vid.IsSequencerTransaction() || flags.FlagsUp(FlagPastConeVertexInTheState) || !vid.BaselineSubstituted() {
+			continue
+		}
+		if baseline, ok := vid.BaselineBranch(); ok && (pc.branches == nil || baseline.Slot() <= pc.branches.EarliestSlot()) {
+			return true
+		}
+	}
+	return false
+}
+
 // References reports whether vid is present in the past cone — a direct map lookup, cheaper
 // than building a VertexSet. Safe to call lock-free only on a Good (immutable) past cone.
 func (pb *PastConeBase) References(vid *WrappedTx) bool {
@@ -1338,7 +1359,12 @@ func (pc *PastCone) CoverageDeltaRaw(ctx context.Context, getStateReader func(br
 // descent cannot be decided from transactions and no value is returned (no partial result is kept).
 // txTs is the timestamp of the transaction being scored. Outputs handed in can be of its own slot,
 // so it must be the real one: an incremental attacher's past cone carries only the slot start.
-func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64, ok bool) {
+//
+// With reference, the coverage delta of the baseline branch, the delta is counted over the shared
+// part only (kb/dag_semantics.md, shared part of a branch's delta): the inside set keeps only shared
+// transactions and the tip is not a member, since nobody else holds what only the tip takes in.
+// counted tells whether an output's weight entered the delta: it is consumed by a member.
+func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *uint64) (delta uint64, counted func(WrappedOutput) bool, ok bool) {
 	pc.Assertf(pc.delta == nil, "pc.delta == nil")
 	pc.Assertf(pc.baselineBranchID != nil, "pc.baseline != nil")
 
@@ -1391,10 +1417,21 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64
 		return true
 	}, true)
 
+	var shared set.Set[*WrappedTx]
+	if reference != nil {
+		var walked bool
+		if shared, walked = pc.sharedPart(txTs, order, consumersOf, seqByID, descendsFromBaseline, *reference); !walked {
+			return 0, nil, false
+		}
+	}
+	member := func(vid *WrappedTx) bool {
+		return shared == nil || shared.Contains(vid)
+	}
+
 	inside := set.New[*WrappedTx]()
 	isInside := func(consumer *WrappedTx) bool {
 		// a nil consumer is the transaction being built by an incremental attacher
-		return consumer == nil || consumer == pc.tip || inside.Contains(consumer)
+		return (shared == nil && (consumer == nil || consumer == pc.tip)) || inside.Contains(consumer)
 	}
 	// Membership spreads forward, to consumers of members, and backward, to the non-sequencer
 	// producers of members: a payment a member consumes counts its own spends, as in the classical
@@ -1404,7 +1441,7 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64
 	for changed := true; changed; {
 		changed = false
 		for _, vid := range order {
-			if !inside.Contains(vid) && (vid == pc.tip || (seqByID[vid.ID()] == vid && descendsFromBaseline(vid))) {
+			if !inside.Contains(vid) && member(vid) && ((vid == pc.tip && shared == nil) || (seqByID[vid.ID()] == vid && descendsFromBaseline(vid))) {
 				inside.Insert(vid)
 				changed = true
 			}
@@ -1413,7 +1450,7 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64
 			}
 			for _, consumers := range consumersOf[vid] {
 				for _, c := range consumers {
-					if c != nil && !pc.IsInTheState(c) && !inside.Contains(c) {
+					if c != nil && !pc.IsInTheState(c) && !inside.Contains(c) && member(c) {
 						inside.Insert(c)
 						changed = true
 					}
@@ -1438,7 +1475,7 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64
 		}
 	}
 	if !ok {
-		return 0, false
+		return 0, nil, false
 	}
 
 	// count the outputs where value enters the inside set: produced by a rooted or outside
@@ -1465,7 +1502,110 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime) (delta uint64
 		}
 		delta += handedIn
 	}
-	return delta, true
+	counted = func(o WrappedOutput) bool {
+		return slices.ContainsFunc(consumersOf[o.VID][o.Index], isInside)
+	}
+	return delta, counted, true
+}
+
+// SharedContentLastTick is the last tick of a slot whose content can be shared in the next slot's
+// branches (kb/dag_semantics.md, shared part of a branch's delta).
+var SharedContentLastTick uint8 = 100
+
+// sharedPart is the set of delta transactions whose support is above half the reference: the weight
+// of the chains whose latest milestone on the baseline contains a transaction, a chain weighing what
+// the sequencer output of its latest milestone presents. A cone is conflict-free, so it holds one line
+// of each chain, and support never decreases toward the past, so the set is closed under the past
+// cone. The tip does not support anything, and neither does its chain predecessor, the branch's own
+// final: no sibling can contain another issuer's final, so counting it would weigh content with the
+// issuer's capital in its own branch only. For the tip's chain the latest milestone is the one before.
+// Content of the slot before txTs stamped after SharedContentLastTick is never shared: there it is
+// near the end of the slot, where a milestone the issuer withholds can still count with its weight
+// while honest milestones have had no time to take the content in.
+// ok is false when a milestone to read has no transaction body.
+func (pc *PastCone) sharedPart(txTs base.LedgerTime, order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
+	seqByID map[base.TransactionID]*WrappedTx, descendsFromBaseline func(*WrappedTx) bool,
+	reference uint64) (set.Set[*WrappedTx], bool) {
+
+	// the tip's chain predecessor: the milestone whose sequencer output the tip consumes (a nil consumer
+	// is the transaction an incremental attacher builds)
+	ownFinal := func(vid *WrappedTx) bool {
+		return slices.ContainsFunc(consumersOf[vid][vid.SequencerWrappedOutput().Index], func(c *WrappedTx) bool {
+			return c == nil || c == pc.tip
+		})
+	}
+	latest := make(map[base.ChainID]*WrappedTx)
+	for _, vid := range seqByID {
+		if vid == pc.tip || vid.IsBranchTransaction() || !descendsFromBaseline(vid) || ownFinal(vid) {
+			continue
+		}
+		seqID := vid.SequencerID.Load()
+		if seqID == nil {
+			continue
+		}
+		if cur := latest[*seqID]; cur == nil || vid.Timestamp().After(cur.Timestamp()) {
+			latest[*seqID] = vid
+		}
+	}
+
+	// the delta transactions each delta transaction depends on: the producers of its inputs and, for a
+	// sequencer transaction, the transactions it endorses
+	inDelta := make(map[base.TransactionID]*WrappedTx, len(order))
+	for _, vid := range order {
+		inDelta[vid.ID()] = vid
+	}
+	dependsOn := make(map[*WrappedTx][]*WrappedTx)
+	for _, vid := range order {
+		for _, consumers := range consumersOf[vid] {
+			for _, c := range consumers {
+				if c != nil {
+					dependsOn[c] = append(dependsOn[c], vid)
+				}
+			}
+		}
+	}
+
+	support := make(map[*WrappedTx]uint64)
+	for _, ms := range latest {
+		tx := ms.GetTransaction()
+		if tx == nil {
+			return nil, false
+		}
+		seqOut := tx.SequencerOutput()
+		c := ledger.Coverage(seqOut.Output, seqOut.ID, ms.Timestamp())
+		visited := set.New[*WrappedTx]()
+		for stack := []*WrappedTx{ms}; len(stack) > 0; {
+			vid := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if visited.Contains(vid) {
+				continue
+			}
+			visited.Insert(vid)
+			support[vid] += c
+			stack = append(stack, dependsOn[vid]...)
+			if vid.IsSequencerTransaction() {
+				tx := vid.GetTransaction()
+				if tx == nil {
+					return nil, false
+				}
+				tx.ForEachEndorsement(func(_ byte, txid base.TransactionID) bool {
+					if e := inDelta[txid]; e != nil {
+						stack = append(stack, e)
+					}
+					return true
+				})
+			}
+		}
+	}
+
+	ret := set.New[*WrappedTx]()
+	for vid, sup := range support {
+		// twice the support above the reference; a zero reference shares nothing
+		if reference > 0 && sup > reference/2 && (vid.Slot()+1 != txTs.Slot || vid.Timestamp().Tick <= SharedContentLastTick) {
+			ret.Insert(vid)
+		}
+	}
+	return ret, true
 }
 
 // SequencerFrozenCoverageDelta returns the signed change, over this branch's

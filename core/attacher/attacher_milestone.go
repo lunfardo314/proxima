@@ -110,15 +110,23 @@ func runMilestoneAttacher(
 			retried = true
 			startMilestoneAttacher(vid, env, "_ownbaseline", true, metadata, callback, ctx)
 			return
+		case errors.Is(err, ErrSolidificationDeadline):
+			// A dependency did not arrive in time, which says nothing about the milestone: the node may
+			// have lost its peers for a while. A Bad verdict would pass at once to every milestone built
+			// on it, a wave each new milestone renews; left without one, a dependent that needs it
+			// restarts it. Logged at the pull.
+			a.LogTx(time.Now(), err.Error(), a.vid.ID())
+		case errors.Is(err, ErrBaselineBelowFloor):
+			// This node lacks the baseline state to check the milestone, which says nothing about it:
+			// a node with a longer history may hold it. No verdict, as at a pull deadline.
+			env.IncCounter("floor_unverifiable")
+			a.LogTx(time.Now(), err.Error(), a.vid.ID())
 		default:
 			vid.SetTxStatusBad(err)
 			if vid.IsBranchTransaction() && errors.Is(err, errStemValueMismatch) {
 				env.RememberBadBranch(vid.ID(), err)
 			}
-			if !errors.Is(err, ErrSolidificationDeadline) {
-				// solidification errors with big attachment depth are too verbose
-				env.Log().Warnf(a.logErrorStatusString(err))
-			}
+			env.Log().Warnf(a.logErrorStatusString(err))
 			a.LogTx(time.Now(), err.Error(), a.vid.ID())
 		}
 	} else {
@@ -189,6 +197,7 @@ func newMilestoneAttacher(vid *vertex.WrappedTx, env Environment, metadata *txme
 		Vertex: func(v *vertex.Vertex) {
 			ret.finals.numInputs = v.NumInputs()
 			ret.finals.numOutputs = v.NumProducedOutputs()
+			ret.attacher.seqTxCost = v.AttachmentCost()
 		},
 		DetachedVertex: func(_ *vertex.DetachedVertex) {
 			detached = true
@@ -197,8 +206,6 @@ func newMilestoneAttacher(vid *vertex.WrappedTx, env Environment, metadata *txme
 			env.Log().Fatalf("unexpected virtual Tx: %s", vid.IDShortString())
 		},
 	})
-	// Set the sequencer transaction cost for budget checking during traversal
-	ret.attacher.seqTxCost = ret.finals.numInputs + ret.finals.numOutputs
 	ret.pastCone.MarkVertexNotInTheState(vid)
 
 	if detached {
