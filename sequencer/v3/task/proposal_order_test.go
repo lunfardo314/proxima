@@ -8,10 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// rankByScore stands in for the sequencer: every slot is ranked by score.
-type rankByScore struct{}
+// rankByScore stands in for the sequencer: every slot is ranked by score, and the branch policy passes
+// over passedOver, if set.
+type rankByScore struct{ passedOver *vertex.WrappedTx }
 
 func (rankByScore) RankByScore(uint32) bool { return true }
+
+func (r rankByScore) PassedOver(br *vertex.WrappedTx) bool { return br == r.passedOver }
 
 // TestBetterProposalBranchOrder checks that between proposals on different branches of the slot the
 // preferred branch wins however much heavier the other is: a proposal joining the largest chains on a
@@ -36,4 +39,10 @@ func TestBetterProposalBranchOrder(t *testing.T) {
 
 	noBranch := &finalProposal{rankValue: 400}
 	require.Same(t, noBranch, betterProposal(env, onPreferred, noBranch))
+
+	// a branch the branch policy passes over ranks below the other, whatever its score: a proposal on it
+	// loses to one on the other branch at every move, not only at the first
+	passOver := rankByScore{passedOver: preferred}
+	require.Same(t, heavierElsewhere, betterProposal(passOver, onPreferred, heavierElsewhere))
+	require.Same(t, heavierElsewhere, betterProposal(passOver, heavierElsewhere, onPreferred))
 }

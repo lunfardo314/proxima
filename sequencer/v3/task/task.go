@@ -32,7 +32,7 @@ type (
 		OwnLatestMilestoneOutput() vertex.WrappedOutput
 		OwnMilestoneOutputsInMemDAGAscending() []vertex.WrappedOutput
 		Backlog() *backlog.TagAlongBacklog
-		factory.RankByScore
+		factory.Ranking
 		// MineTransits is the node's registry of received mine transits
 		MineTransits() *mine.Registry
 		DelegationPoolSnapshot(currentSlot uint32, maxDelegatorCut uint16) ([]delegationpool.Candidate, map[uint32]uint64, map[uint32]uint64)
@@ -258,7 +258,7 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 // 2. Higher coverage wins
 // 3. On equal coverage: younger (later) predecessor wins
 // 4. On equal predecessor: smaller attachment cost wins
-func betterProposal(env factory.RankByScore, a, b *finalProposal) *finalProposal {
+func betterProposal(env factory.Ranking, a, b *finalProposal) *finalProposal {
 	switch {
 	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, a.branch, b.branch):
 		return a

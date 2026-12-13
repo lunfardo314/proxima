@@ -264,6 +264,12 @@ func (seq *Sequencer) RankByScore(slot uint32) bool {
 	return factory.ScoreActive(slot) && slot > seq.startSlot.Load()+1
 }
 
+// PassedOver tells whether the factory's branch policy passes over a branch of the target slot
+// (factory.Factory.PassedOver).
+func (seq *Sequencer) PassedOver(br *vertex.WrappedTx) bool {
+	return seq.skeletonFactory != nil && seq.skeletonFactory.PassedOver(br)
+}
+
 // VersionName is the name this version is selected by in `sequencer.version`.
 const VersionName = "v3"
 
