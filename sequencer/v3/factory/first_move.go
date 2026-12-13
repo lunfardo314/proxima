@@ -138,6 +138,7 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 	if head != nil {
 		extra = append(extra, head.VID)
 	}
+	f.updatePassOver(slot, candidates)
 	order, branchOf, rankOf, settled := f.branchOrder(slot, candidates, extra...)
 	if len(order) > 0 {
 		f.setPreferredBranch(slot, order[0], len(order), settled)
@@ -166,31 +167,13 @@ func (f *Factory) firstMovePairs(slot uint32, syntheticTs base.LedgerTime) []ext
 	if head != nil && head.VID.IsBranchTransaction() && head.Timestamp().Slot == slot {
 		add(*head, nil)
 	}
-	// the branches among the candidates, to read a milestone's baseline from
-	candidateBranches := make(map[base.TransactionID]*vertex.WrappedTx)
-	branches := make([]*vertex.WrappedTx, 0)
-	for _, c := range candidates {
-		if c.IsBranchTransaction() {
-			candidateBranches[c.ID()] = c
-			branches = append(branches, c)
-		}
-	}
-	passOver := f.passOverPolicy(branches)
 	for _, endorse := range candidates {
 		if len(ret) >= MaxFirstMovePairs {
 			break
 		}
 		// the branch policy (branch_policy.go): a branch judged built on content held back from the
 		// others is passed over, and so is a milestone built on one
-		br := endorse
-		if !endorse.IsBranchTransaction() {
-			if id, ok := endorse.BaselineBranch(); ok {
-				if v, found := candidateBranches[id]; found {
-					br = v
-				}
-			}
-		}
-		if passOver(br) {
+		if br := f.candidateBranch(endorse, slot); br != nil && f.PassedOver(br) {
 			continue
 		}
 		if head != nil {

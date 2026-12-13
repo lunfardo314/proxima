@@ -21,17 +21,19 @@ func ScoreActive(slot uint32) bool {
 	return slot >= ScoreActivationSlot || ledger.L(slot).FoldedUpgrades() >= 4
 }
 
-// RankByScore is implemented by the sequencer: whether the comparisons of a target slot rank by the
-// adjusted coverage.
-type RankByScore interface {
+// Ranking is implemented by the sequencer: whether the comparisons of a target slot rank by the
+// adjusted coverage, and whether the branch policy passes over a branch of the target slot
+// (branch_policy.go).
+type Ranking interface {
 	RankByScore(slot uint32) bool
+	PassedOver(br *vertex.WrappedTx) bool
 }
 
 // RankValue is what a v3 sequencer ranks a candidate by: the adjusted coverage in a slot ranked by
 // score, the classical coverage otherwise. A milestone's eligibility is decided by it too, against
 // the own latest milestone of the slot (task.Run). In a slot ranked by score, a candidate the node
 // cannot score ranks lowest: its baseline was not attached against its own history.
-func RankValue(env RankByScore, a *attacher.IncrementalAttacher, ts base.LedgerTime) uint64 {
+func RankValue(env Ranking, a *attacher.IncrementalAttacher, ts base.LedgerTime) uint64 {
 	if !env.RankByScore(ts.Slot) {
 		return a.RankLedgerCoverage(ts)
 	}
@@ -42,10 +44,15 @@ func RankValue(env RankByScore, a *attacher.IncrementalAttacher, ts base.LedgerT
 	return score
 }
 
-// BranchPreferred tells whether branch b1 ranks above branch b2 of the same slot: the larger score in a
-// slot ranked by score, the larger coverage otherwise, and between tied branches the lottery of library
-// upgrade 9 (upgrade 7's tie-break before it).
-func BranchPreferred(env RankByScore, b1, b2 *vertex.WrappedTx) bool {
+// BranchPreferred tells whether branch b1 ranks above branch b2 of the same slot: a branch the branch
+// policy passes over below every other, then the larger score in a slot ranked by score, the larger
+// coverage otherwise, and between tied branches the lottery of library upgrade 9 (upgrade 7's
+// tie-break before it). Every move of the slot follows this order, so the policy holds after the
+// first move too.
+func BranchPreferred(env Ranking, b1, b2 *vertex.WrappedTx) bool {
+	if p1, p2 := env.PassedOver(b1), env.PassedOver(b2); p1 != p2 {
+		return p2
+	}
 	if env.RankByScore(b1.Slot()) {
 		return vertex.IsPreferredMilestoneByScore(b1, b2)
 	}
@@ -90,7 +97,7 @@ func LookupVertex(env attacher.Environment, txid base.TransactionID) (vid *verte
 // above it by score: ranking by value would join the largest chains first, and the lottery would decide
 // only among equals in capital (kb/library_upgrade9.md). Any other two rank by value; nil stands for no
 // branch of the slot.
-func RanksAtLeast(env RankByScore, v1 uint64, b1 *vertex.WrappedTx, v2 uint64, b2 *vertex.WrappedTx) bool {
+func RanksAtLeast(env Ranking, v1 uint64, b1 *vertex.WrappedTx, v2 uint64, b2 *vertex.WrappedTx) bool {
 	if b1 != nil && b2 != nil && b1 != b2 {
 		switch {
 		case BranchPreferred(env, b1, b2):

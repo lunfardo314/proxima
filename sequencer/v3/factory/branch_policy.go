@@ -1,14 +1,15 @@
 package factory
 
-// The branch policy of the first move: which branches of a slot the sequencer refuses to build on.
+// The branch policy: which branches of a slot the sequencer refuses to build on.
 //
 // What it is. At its first move of a slot the sequencer chooses the lineage it continues: it endorses
 // a branch of the slot, or a milestone built on one (kb/sequencer_search.md). The score ranks the
 // candidates (kb/coverage_adjustment.md, kb/shared_coverage.md) and is the same on every node. This
 // file holds the one place where the sequencer departs from the score: it passes over a branch it
 // judges built on content held back from the others. Everything here is node policy, not a ledger or
-// score rule. A branch passed over stays valid, keeps counting for health and the latest reliable
-// branch, and is followed as any other once the first move is made.
+// score rule. A branch passed over stays valid and keeps counting for health and the latest reliable
+// branch; the sequencer leaves it out of its first move and ranks it below every other branch of the
+// slot at every later move, so that it builds on it only when nothing else is left.
 //
 // Why. A sequencer that withholds its milestones and publishes them only when no honest milestone can
 // take them in puts in its own branch what no sibling holds. Before the shared score (slot
@@ -29,7 +30,11 @@ package factory
 //     when its lateness sits near the bound, and then start the slot on different branches.
 //   - D9 of kb/dag_semantics.md: no scan of the ledger state. Each input is a point read on a vertex,
 //     a branch record or a milestone's own output.
-//   - Acts only at the first move, where the lineage is chosen.
+//   - Decided once per slot and set of branches (updatePassOver) and held for every move of the slot:
+//     the first move leaves the branch out, and every comparison after it ranks the branch last
+//     (BranchPreferred). From library upgrade 9 the moves after the first follow the order of the
+//     slot's branches before value, so a policy read by the first move alone would be undone by the
+//     re-anchor of the next move whenever the branch passed over ranks first by score.
 //
 // The two policies, by the slot of the branch:
 //   - before the shared score: withheldBranch, library upgrade 7's withholding check
@@ -57,8 +62,73 @@ import (
 	"github.com/lunfardo314/proxima/util/set"
 )
 
-// passOverPolicy returns the first move's decision for the candidate branches: whether to pass over a
-// branch, tracing the reason per branch and reporting chains that keep arriving late (lateLog). The
+// updatePassOver decides, over the branches among the candidates, which ones the sequencer passes over
+// in the target slot, and keeps the decision for every move of the slot (PassedOver). It is decided
+// again only when more branches are known: the decision depends on the set of branches alone, which
+// only grows within a slot. Called from the round, before the candidates are ordered.
+func (f *Factory) updatePassOver(slot uint32, candidates []*vertex.WrappedTx) {
+	branches := make([]*vertex.WrappedTx, 0)
+	seen := set.New[*vertex.WrappedTx]()
+	for _, c := range candidates {
+		if br := f.candidateBranch(c, slot); br != nil && !seen.Contains(br) {
+			seen.Insert(br)
+			branches = append(branches, br)
+		}
+	}
+	f.passOverMutex.RLock()
+	known := f.passOverOver
+	f.passOverMutex.RUnlock()
+	if len(branches) <= known {
+		return
+	}
+	passOver := f.passOverPolicy(branches)
+	decided := make(map[base.TransactionID]struct{})
+	for _, br := range branches {
+		if passOver(br) {
+			decided[br.ID()] = struct{}{}
+		}
+	}
+	f.slotMutex.RLock()
+	defer f.slotMutex.RUnlock()
+	if slot != f.targetSlot {
+		return
+	}
+	f.passOverMutex.Lock()
+	f.passedOver, f.passOverOver = decided, len(branches)
+	f.passOverMutex.Unlock()
+}
+
+// candidateBranch is the branch of the slot an endorse candidate is on: the candidate itself when it is
+// one, its baseline branch otherwise, nil when that is not a branch of the slot in the memDAG. The
+// candidates are the latest milestones of the sequencers, so a branch stays among them only until its
+// sequencer's next milestone: from then on it is reached through the milestones built on it.
+func (f *Factory) candidateBranch(c *vertex.WrappedTx, slot uint32) *vertex.WrappedTx {
+	if c.IsBranchTransaction() {
+		if c.Slot() == slot {
+			return c
+		}
+		return nil
+	}
+	id, ok := c.BaselineBranch()
+	if !ok || id.Slot() != slot {
+		return nil
+	}
+	return LookupVertex(f, id)
+}
+
+// PassedOver tells whether the branch policy passes over the branch in the target slot. Such a branch
+// ranks below every other branch of the slot (BranchPreferred) at every move, not only the first: from
+// library upgrade 9 the moves after the first follow the order of the slot's branches before value,
+// so a branch passed over at the first move and ranked first by score would be taken at the next one.
+func (f *Factory) PassedOver(br *vertex.WrappedTx) bool {
+	f.passOverMutex.RLock()
+	defer f.passOverMutex.RUnlock()
+	_, found := f.passedOver[br.ID()]
+	return found
+}
+
+// passOverPolicy returns the decision for the candidate branches: whether to pass over a branch,
+// tracing the reason per branch and reporting chains that keep arriving late (lateLog). The
 // late-arrival policy is evaluated once per slot over all its candidate branches, since a milestone's
 // lateness counts only against the branches of its slot that hold it.
 func (f *Factory) passOverPolicy(branches []*vertex.WrappedTx) func(br *vertex.WrappedTx) bool {
@@ -81,13 +151,13 @@ func (f *Factory) passOverPolicy(branches []*vertex.WrappedTx) func(br *vertex.W
 		if br.Slot() < attacher.SharedScoreActivationSlot {
 			withheld, reason := withheldBranch(br)
 			if withheld {
-				f.Tracef(TraceTagFirstMove, "first move: passing over branch %s: %s", br.IDShortString, reason)
+				f.Tracef(TraceTagFirstMove, "passing over branch %s: %s", br.IDShortString, reason)
 			}
 			return withheld
 		}
 		reason, found := late[br]
 		if found {
-			f.Tracef(TraceTagFirstMove, "[late milestone] first move passes over branch %s: %s", br.IDShortString, reason)
+			f.Tracef(TraceTagFirstMove, "[late milestone] passing over branch %s: %s", br.IDShortString, reason)
 		}
 		return found
 	}

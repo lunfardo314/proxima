@@ -45,6 +45,7 @@ func (f *Factory) seedPairs(targetSlot uint32) []*attacher.IncrementalAttacher {
 	if len(endorseCandidates) == 0 {
 		return nil
 	}
+	f.updatePassOver(targetSlot, endorseCandidates)
 	f.branchOrder(targetSlot, endorseCandidates)
 
 	// Phase 1: extend the chain head (newest own memDAG milestone). memDAGExtend is ascending, so

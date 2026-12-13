@@ -1519,6 +1519,9 @@ var SharedContentLastTick uint8 = 100
 // cone. The tip does not support anything, and neither does its chain predecessor, the branch's own
 // final: no sibling can contain another issuer's final, so counting it would weigh content with the
 // issuer's capital in its own branch only. For the tip's chain the latest milestone is the one before.
+// A milestone of any chain held back and published too late for others to take in counts the same way,
+// but in a past cone it looks exactly like a slow honest one, and who runs which chain is not on the
+// ledger: the sequencer's late-arrival policy, on arrival times, covers it (kb/shared_coverage.md).
 // Content of the slot before txTs stamped after SharedContentLastTick is never shared: there it is
 // near the end of the slot, where a milestone the issuer withholds can still count with its weight
 // while honest milestones have had no time to take the content in.

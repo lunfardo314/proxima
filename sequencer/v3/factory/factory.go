@@ -33,7 +33,7 @@ type (
 		SequencerName() string
 		GetLatestMilestone(seqID base.ChainID) *vertex.WrappedTx
 		Backlog() *backlog.TagAlongBacklog
-		RankByScore
+		Ranking
 		AddOwnMilestone(vid *vertex.WrappedTx)
 		OwnMilestoneOutputsInMemDAGAscending() []vertex.WrappedOutput
 		LatestMilestonesDescending(filter ...func(seqID base.ChainID, vid *vertex.WrappedTx) bool) []*vertex.WrappedTx
@@ -63,6 +63,12 @@ type (
 		committedOwn map[base.TransactionID]vertex.WrappedOutput
 		// the late-arrival policy's record of late sequencer chains, for its summary log line
 		lateLog *lateLog
+		// the branches the branch policy passes over in the target slot, by ID (not pinning them in the
+		// memDAG), and how many branches that decision was made over. Under their own mutex, taken after
+		// slotMutex when both are held: comparisons under slotMutex read them (raiseBestValue).
+		passOverMutex sync.RWMutex
+		passedOver    map[base.TransactionID]struct{}
+		passOverOver  int
 		// RankValue and branch of the best skeleton posted in the target slot, and whether one
 		// of them endorses another sequencer's milestone. Guarded by slotMutex together with targetSlot: a
 		// round of the previous slot, still finishing when the slot changes, must not set them for the new slot.
@@ -165,6 +171,9 @@ func (f *Factory) SetTargetSlot(slot uint32) {
 	f.bestBranch = weak.Pointer[vertex.WrappedTx]{}
 	f.endorsingPosted = false
 	f.preferredBranch, f.numBranches = weak.Pointer[vertex.WrappedTx]{}, 0
+	f.passOverMutex.Lock()
+	f.passedOver, f.passOverOver = nil, 0
+	f.passOverMutex.Unlock()
 	// slot 0 only pauses the factory within a slot (no-branch mode): keep that slot's counts
 	if slot != 0 && slot != f.countersSlot {
 		f.countersSlot = slot
