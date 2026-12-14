@@ -274,7 +274,7 @@ proxi node seq set-params --remove-oracle-value <key>
 - `proxi` refuses a key that is not 1 to 8 printable ASCII characters, an empty value or one longer than 255 bytes, and an `--until-slot` already past.
 - Each command is one set-params request, at its usual fee.
 
-This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x01 --until-slot <end of the vote>`, changes the vote by setting the key again, and withdraws it with `--remove-oracle-value vote1`. `proxi node sequencer info` shows the sequencer data JSON, including the `oracle` key, so no new display command is needed.
+This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x01 --until-slot <end of the vote>`, changes the vote by setting the key again, and withdraws it with `--remove-oracle-value vote1`. `proxi node sequencer info` lists the oracle entries of the sequencer data, each key with its value and its until slot (or "until removed"), and marks an entry of a shape the build does not know as not declared (`seqdata.OracleEntryValue`). What was declared and taken in by a branch is read from the oracle data itself, on the `/oracle_data` page or through the API; no `proxi` command reads or tallies oracle data.
 
 **Documentation.** The sequencer operator guide on the docs site gets a section on voting with oracle data, and `ARCHITECTURE.md` a mention.
 

@@ -68,3 +68,21 @@ func TestOracleDeclarationNodeConfig(t *testing.T) {
 		oracle.DeclaredSet(sd.OracleDeclaration(51, nodeCfg)))
 	require.Len(t, sd.Oracle, 1, "the node config is not written into the sequencer data")
 }
+
+// OracleEntryValue reads the three shapes an entry may have, as proxi node seq info shows them: a plain
+// string declared until removed, an object with an until slot, and a shape this build does not know.
+func TestOracleEntryValue(t *testing.T) {
+	v, until, ok := OracleEntryValue(json.RawMessage(`"y"`))
+	require.True(t, ok)
+	require.Equal(t, "y", v)
+	require.Nil(t, until)
+
+	v, until, ok = OracleEntryValue(json.RawMessage(`{"value":"0x01","until_slot":560000}`))
+	require.True(t, ok)
+	require.Equal(t, "0x01", v)
+	require.NotNil(t, until)
+	require.EqualValues(t, 560000, *until)
+
+	_, _, ok = OracleEntryValue(json.RawMessage(`{"source":"https://example.org/btcusd"}`))
+	require.False(t, ok)
+}

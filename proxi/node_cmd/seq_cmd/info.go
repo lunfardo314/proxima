@@ -187,6 +187,24 @@ func printSequencerData(seqUTXO *ledger.OutputWithChainID) {
 	} else {
 		glb.Infof("    alt_target     suggested to delegators:   none")
 	}
+	if len(sd.Oracle) == 0 {
+		glb.Infof("    oracle         declared values:           none")
+	} else {
+		glb.Infof("    oracle         declared values (kb/oracle_data.md):")
+		oracleKeys := maps.Keys(sd.Oracle)
+		sort.Strings(oracleKeys)
+		for _, k := range oracleKeys {
+			v, until, ok := seqdata.OracleEntryValue(sd.Oracle[k])
+			switch {
+			case !ok:
+				glb.Infof("        %-8s (not understood by this build, not declared): %s", k, string(sd.Oracle[k]))
+			case until != nil:
+				glb.Infof("        %-8s %q until slot %d", k, v, *until)
+			default:
+				glb.Infof("        %-8s %q until removed", k, v)
+			}
+		}
+	}
 
 	unknown := sd.UnknownKeys()
 	if len(unknown) == 0 {

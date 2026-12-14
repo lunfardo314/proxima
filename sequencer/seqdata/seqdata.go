@@ -392,6 +392,20 @@ type oracleEntry struct {
 	UntilSlot *uint32 `json:"until_slot,omitempty"`
 }
 
+// OracleEntryValue parses one oracle configuration entry: its value and, for the object form, the
+// last slot it is declared in (nil when declared until removed). ok is false for a shape this build
+// does not know.
+func OracleEntryValue(raw json.RawMessage) (value string, untilSlot *uint32, ok bool) {
+	if err := json.Unmarshal(raw, &value); err == nil {
+		return value, nil, true
+	}
+	var e oracleEntry
+	if err := json.Unmarshal(raw, &e); err != nil || e.Value == nil {
+		return "", nil, false
+	}
+	return *e.Value, e.UntilSlot, true
+}
+
 // OracleValueBytes decodes a configured oracle value: 0x followed by hex is raw bytes, anything else
 // is UTF-8.
 func OracleValueBytes(v string) ([]byte, error) {
@@ -414,13 +428,9 @@ func (sd *SequencerData) OracleDeclaration(slot uint32, nodeConfig map[string]js
 	}
 	var pairs []oracle.Pair
 	for k, raw := range entries {
-		var v string
-		if err := json.Unmarshal(raw, &v); err != nil {
-			var e oracleEntry
-			if err = json.Unmarshal(raw, &e); err != nil || e.Value == nil || (e.UntilSlot != nil && slot > *e.UntilSlot) {
-				continue
-			}
-			v = *e.Value
+		v, until, ok := OracleEntryValue(raw)
+		if !ok || (until != nil && slot > *until) {
+			continue
 		}
 		b, err := OracleValueBytes(v)
 		if err != nil || !oracle.ValidKey([]byte(k)) || !oracle.ValidValue(b) {

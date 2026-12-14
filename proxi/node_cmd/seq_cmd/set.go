@@ -51,8 +51,6 @@ func initSeqSetCmd() *cobra.Command {
 }
 
 func runSeqSetCmd(cmd *cobra.Command, _ []string) {
-	walletData := glb.GetWalletData()
-
 	seqID := sequencerInQuestion()
 	glb.Infof("sequencer id: %s", seqID.String())
 
@@ -60,13 +58,6 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	clnt := glb.GetClient()
 	seqOut, _, err := clnt.GetChainOutput(seqID)
 	glb.AssertNoError(err)
-
-	// The sequencer rejects a set-params request from anyone but its
-	// controller, so refuse to pay the fee for one that cannot take effect.
-	lib := glb.GetTxLibrary()
-	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
-	glb.Assertf(isControlledBy(lib, seqOut, walletHolderID),
-		"sequencer %s is not controlled by this wallet (%s)", seqID.String(), ledger.SigLock(walletHolderID).String())
 
 	currentSD, err := ledger.ParseSequencerData(seqOut.Output)
 	if err != nil {
@@ -197,6 +188,15 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 		glb.Infof("current sequencer data:\n%s", currentSD.Lines("  ").String())
 		return
 	}
+
+	// The key is needed only to change something: without flags the command is a read-only display,
+	// for any sequencer. The sequencer rejects a set-params request from anyone but its controller,
+	// so refuse to pay the fee for one that cannot take effect.
+	walletData := glb.GetWalletData()
+	lib := glb.GetTxLibrary()
+	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
+	glb.Assertf(isControlledBy(lib, seqOut, walletHolderID),
+		"sequencer %s is not controlled by this wallet (%s)", seqID.String(), ledger.SigLock(walletHolderID).String())
 
 	glb.Infof("current:\n%s", currentSD.Lines("  ").String())
 	glb.Infof("new:\n%s", newSD.Lines("  ").String())
