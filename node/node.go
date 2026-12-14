@@ -143,6 +143,10 @@ func (p *ProximaNode) GetTxBytes(txid *base.TransactionID) []byte {
 	return p.workflow.GetTxBytes(txid)
 }
 
+func (p *ProximaNode) GetOracleData(branch base.TransactionID) []byte {
+	return p.workflow.GetOracleData(branch)
+}
+
 // PullFromPeers broadcasts a pull, except that a transaction older than the purged txstores keep
 // is asked of the trusted dagstores, the only ones that still hold it, while one is alive.
 func (p *ProximaNode) PullFromPeers(txid base.TransactionID) int {

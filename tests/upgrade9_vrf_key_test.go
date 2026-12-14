@@ -73,7 +73,7 @@ func TestUpgrade9VRFKeySetOnlyToSignersKey(t *testing.T) {
 		_, err := q.build(base.T(window, 30), pred, func(txb *txbuilder_seq.SeqTxBuilder) {
 			o, _ := seqOutputOf(t, txb)
 			f := ledger.NextSeqCapitalFields(pred, window, o.TokenBalance(), true, 0)
-			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, f, victimPub))
+			withExtension(t, txb, ledger.SeqExtensionWithCapitalBytecode(nil, f, victimPub, nil))
 		})
 		expect(err, "a key change to a key the chain does not hold")
 	})

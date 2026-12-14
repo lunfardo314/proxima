@@ -151,7 +151,15 @@ func (p *proposal) finalize(source string) (*finalProposal, error) {
 		// tx (not yet in the past cone) is a sequencer tx of this sequencer, and
 		// the verifying attacher's cone will include it. numSeq is therefore the
 		// FINAL value; numSeqTransactions is the past-cone delta (+1 in builder).
-		numTx, numSeqTx, numSeq := p.NumNewTransactionStatsInPastCone(p.SequencerID())
+		vals, ok := p.DAGDeltaValuesInPastCone(p.SequencerID())
+		if !ok {
+			// a sequencer transaction of the past cone was detached by a concurrent reattachment: the
+			// oracle data is not defined until it is back
+			p.Close()
+			return nil, fmt.Errorf("finalize[%s]: oracle data not defined, a sequencer transaction of the past cone has no body: %w",
+				source, ErrNotGoodEnough)
+		}
+		numTx, numSeqTx, numSeq := vals.NumTx, vals.NumSeqTx, vals.NumSeq
 		p.SetStemAggregates(txbuilder_seq.StemAggregates{
 			CoverageDelta:            coverageDelta,
 			FrozenCoverageDelta:      p.SequencerFrozenCoverageDelta(),
@@ -161,6 +169,7 @@ func (p *proposal) finalize(source string) (*finalProposal, error) {
 			NumSeqTransactions:       uint32(numSeqTx),
 			NumSeq:                   uint32(numSeq),
 			BaselineRoot:             baselineRoot,
+			OracleCommitment:         vals.Oracle.Commitment(),
 		})
 	}
 

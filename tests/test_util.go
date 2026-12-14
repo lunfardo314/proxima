@@ -101,6 +101,13 @@ func (w *workflowDummyEnvironment) GetTxBytes(txid *base.TransactionID) []byte {
 	return w.txBytesStore.GetTxBytes(txid)
 }
 
+func (w *workflowDummyEnvironment) GetOracleData(branch base.TransactionID) []byte {
+	if s, ok := w.txBytesStore.(global.OracleDataStore); ok {
+		return s.GetOracleData(&branch)
+	}
+	return nil
+}
+
 func (w *workflowDummyEnvironment) PullFromPeers(txid base.TransactionID) int {
 	if w.answerPull != nil {
 		w.answerPull(txid)
@@ -914,7 +921,9 @@ func computeStemAggregates(
 	// is the final value, matching the verifying attacher (see proposer.go).
 	seqID := vidTip.SequencerID.Load()
 	require.NotNil(t, seqID, "chain tip %s has no sequencer ID", tipTxid.StringShort())
-	numTx, numSeqTx, numSeq := a.NumNewTransactionStatsInPastCone(*seqID)
+	vals, ok := a.DAGDeltaValuesInPastCone(*seqID)
+	require.True(t, ok, "a sequencer transaction of the past cone has no body")
+	numTx, numSeqTx, numSeq := vals.NumTx, vals.NumSeqTx, vals.NumSeq
 	return txbuilder_seq.StemAggregates{
 		CoverageDelta:            a.CoverageDelta(),
 		FrozenCoverageDelta:      a.SequencerFrozenCoverageDelta(),
@@ -924,6 +933,7 @@ func computeStemAggregates(
 		NumSeqTransactions:       uint32(numSeqTx),
 		NumSeq:                   uint32(numSeq),
 		BaselineRoot:             bd.Root.Bytes(),
+		OracleCommitment:         vals.Oracle.Commitment(),
 	}
 }
 

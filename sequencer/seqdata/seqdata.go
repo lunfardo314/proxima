@@ -1,11 +1,15 @@
 package seqdata
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
 	"strings"
 
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/lines"
 )
@@ -46,6 +50,11 @@ type SequencerData struct {
 	// AltTarget is the sequencer the controller suggests for delegations to this one while it is
 	// decommissioning or down. nil when none.
 	AltTarget *base.ChainID `json:"alt_target,omitempty"`
+	// Oracle is the oracle configuration (kb/oracle_data.md): per oracle key, a static value as a
+	// string, or {"value": ..., "until_slot": N} for a value declared up to slot N inclusive. A value
+	// is UTF-8, or 0x followed by hex for raw bytes. Entries are kept as raw JSON and read only when
+	// declaring, so an entry of a shape this build does not know survives and is not declared.
+	Oracle map[string]json.RawMessage `json:"oracle,omitempty"`
 
 	// extra carries keys this build does not recognise. They are parsed
 	// verbatim and re-emitted on serialization, so updating a sequencer from a
@@ -96,6 +105,12 @@ func (sd *SequencerData) Clone(modify ...func(sdUpdated *SequencerData)) *Sequen
 	if sd.AltTarget != nil {
 		v := *sd.AltTarget
 		ret.AltTarget = &v
+	}
+	if len(sd.Oracle) > 0 {
+		ret.Oracle = make(map[string]json.RawMessage, len(sd.Oracle))
+		for k, v := range sd.Oracle {
+			ret.Oracle[k] = v
+		}
 	}
 	if len(sd.extra) > 0 {
 		ret.extra = make(map[string]json.RawMessage, len(sd.extra))
@@ -336,7 +351,7 @@ func (sd *SequencerData) UnmarshalJSON(data []byte) error {
 // knownKeys lists every tag this build owns. Listed explicitly rather than
 // derived by re-marshalling, because omitempty hides zero-valued fields and an
 // explicitly zero known key would then be misfiled as unrecognised.
-var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target"}
+var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "oracle"}
 
 // Bytes returns compact JSON serialization (no extra whitespace).
 func (sd *SequencerData) Bytes() []byte {
@@ -369,4 +384,86 @@ func (sd *SequencerData) Lines(prefix ...string) *lines.Lines {
 		ln.Add("%s", l)
 	}
 	return ln
+}
+
+// oracleEntry is the object form of an oracle configuration entry.
+type oracleEntry struct {
+	Value     *string `json:"value"`
+	UntilSlot *uint32 `json:"until_slot,omitempty"`
+}
+
+// OracleValueBytes decodes a configured oracle value: 0x followed by hex is raw bytes, anything else
+// is UTF-8.
+func OracleValueBytes(v string) ([]byte, error) {
+	if strings.HasPrefix(v, "0x") {
+		return hex.DecodeString(v[2:])
+	}
+	return []byte(v), nil
+}
+
+// OracleDeclaration is the declaration the sequencer writes in a milestone of slot: every configured
+// static value still in force at that slot, already canonical; nil when there is none. Entries out of
+// bounds or of an unknown shape are left out, as the canonical rule would drop them anyway. The
+// entries of nodeConfig, in the same format, apply to the keys the sequencer data does not configure.
+func (sd *SequencerData) OracleDeclaration(slot uint32, nodeConfig map[string]json.RawMessage) []byte {
+	entries := sd.Oracle
+	if len(nodeConfig) > 0 {
+		entries = make(map[string]json.RawMessage, len(sd.Oracle)+len(nodeConfig))
+		maps.Copy(entries, nodeConfig)
+		maps.Copy(entries, sd.Oracle)
+	}
+	var pairs []oracle.Pair
+	for k, raw := range entries {
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			var e oracleEntry
+			if err = json.Unmarshal(raw, &e); err != nil || e.Value == nil || (e.UntilSlot != nil && slot > *e.UntilSlot) {
+				continue
+			}
+			v = *e.Value
+		}
+		b, err := OracleValueBytes(v)
+		if err != nil || !oracle.ValidKey([]byte(k)) || !oracle.ValidValue(b) {
+			continue
+		}
+		pairs = append(pairs, oracle.Pair{Key: []byte(k), Value: b})
+	}
+	return oracle.EncodeDeclaration(pairs)
+}
+
+// SetOracleValue sets a static oracle value for key, declared until removed or, with untilSlot, up to
+// that slot inclusive. It refuses a key or value the canonical rule would drop.
+func (sd *SequencerData) SetOracleValue(key, value string, untilSlot *uint32) error {
+	b, err := OracleValueBytes(value)
+	if err != nil {
+		return fmt.Errorf("oracle value %q: %w", value, err)
+	}
+	if !oracle.ValidKey([]byte(key)) {
+		return fmt.Errorf("oracle key %q: must be 1 to %d printable ASCII characters", key, oracle.MaxKeyLen)
+	}
+	if !oracle.ValidValue(b) {
+		return fmt.Errorf("oracle value of %q: must be 1 to %d bytes, got %d", key, oracle.MaxValueLen, len(b))
+	}
+	var raw []byte
+	if untilSlot == nil {
+		raw, err = json.Marshal(value)
+	} else {
+		raw, err = json.Marshal(oracleEntry{Value: &value, UntilSlot: untilSlot})
+	}
+	if err != nil {
+		return err
+	}
+	if sd.Oracle == nil {
+		sd.Oracle = make(map[string]json.RawMessage)
+	}
+	sd.Oracle[key] = raw
+	return nil
+}
+
+// RemoveOracleValue removes the oracle entry of key, of any shape.
+func (sd *SequencerData) RemoveOracleValue(key string) {
+	delete(sd.Oracle, key)
+	if len(sd.Oracle) == 0 {
+		sd.Oracle = nil
+	}
 }

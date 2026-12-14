@@ -55,7 +55,7 @@ back to the base EasyFL library, and since nothing consumes them, the baseline
 state of any branch holds every upgrade so far.
 
 **The branch commits to a state root.** The stem output of a branch has an
-unconstrained inline-data tuple at element 3 (`ledger.OracleData`); its fifth
+unconstrained inline-data tuple at element 3 (`ledger.DAGDeltaData`); its fifth
 element is `BaselineRoot`, the trie root of the branch's predecessor, the
 baseline the branch was built on. The attacher checks it against the local root
 of that baseline (`core/attacher/check.go`), so on the honest network every
@@ -114,7 +114,7 @@ an older library (the `slot` parameter) uses the same branch.
 
 The server (`api/server`) builds it from what it already has:
 
-1. `GetLatestReliableBranch()` gives the branch; its `Stem.Output.OracleData()`
+1. `GetLatestReliableBranch()` gives the branch; its `Stem.Output.DAGDeltaData()`
    gives `BaselineRoot`.
 2. `common.VectorCommitmentFromBytes(ledger.CommitmentModel, root)` and
    `multistate.NewReadable(StateStore(), root)` open the baseline state.
@@ -171,7 +171,7 @@ the first step that does not hold, with the step named in the error:
 Two byte-level parsers move down so the wallet can use them without importing
 `ledger`: the upgrade UTXO element parse becomes `txbuildercore.UpgradeUTXOView`
 and the stem tuple's baseline root becomes `txbuildercore.StemBaselineRoot`;
-`ledger.ParseUpgradeUTXO` and `ledger.OracleDataFromBytes` keep their typed
+`ledger.ParseUpgradeUTXO` and `ledger.DAGDeltaDataFromBytes` keep their typed
 API over them. The ledger-state partition byte and the state's commitment
 model (hexary trie, 24-byte blake2b) become `txbuildercore` definitions that
 `multistate.TriePartitionLedgerState` and `ledger.CommitmentModel` refer to,

@@ -1,6 +1,7 @@
 package sequencer
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -66,6 +67,9 @@ type (
 		// NeverLazy, when true, keeps the sequencer out of the lazy mode of library upgrade 9
 		// (kb/library_upgrade9.md): it issues all its milestones in every slot, as before the upgrade.
 		NeverLazy bool
+		// Oracle is the oracle section of the node config, in the sequencer data's format: values
+		// declared for the keys the sequencer data does not configure (kb/oracle_data.md)
+		Oracle map[string]json.RawMessage
 	}
 
 	ConfigOption func(options *ConfigOptions)
@@ -170,11 +174,29 @@ func paramsFromConfig() ([]ConfigOption, base.ChainID, error) {
 	if subViper.GetBool("never_lazy") {
 		cfg = append(cfg, WithNeverLazy)
 	}
+	if m := subViper.GetStringMap("oracle"); len(m) > 0 {
+		oracleCfg := make(map[string]json.RawMessage, len(m))
+		for k, v := range m {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return nil, base.ChainID{}, fmt.Errorf("StartFromConfig: sequencer.oracle.%s: %v", k, err)
+			}
+			oracleCfg[k] = raw
+		}
+		cfg = append(cfg, WithOracle(oracleCfg))
+	}
 	// IsSet distinguishes an explicit 0 (accept none) from an absent key (keep the default).
 	if subViper.IsSet("max_tag_along_inputs") {
 		cfg = append(cfg, WithMaxTagAlongInputs(subViper.GetInt("max_tag_along_inputs")))
 	}
 	return cfg, seqID, nil
+}
+
+// WithOracle sets the oracle values the sequencer declares for the keys its sequencer data does not configure.
+func WithOracle(m map[string]json.RawMessage) ConfigOption {
+	return func(o *ConfigOptions) {
+		o.Oracle = m
+	}
 }
 
 func WithName(name string) ConfigOption {

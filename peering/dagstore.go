@@ -3,6 +3,7 @@ package peering
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -24,6 +25,12 @@ const (
 	PullBranchList      = byte(2) // -> the branches in the feeder's txstore over a slot range
 	PullLRBReply        = byte(3)
 	PullBranchListReply = byte(4)
+	// PullOracleData asks for the oracle data of a branch (kb/oracle_data.md), as PullTransactions
+	// asks for a transaction; a node answers from its txstore only
+	PullOracleData = byte(5)
+	// OracleData carries a branch's oracle data: the reply to PullOracleData, and the push a node
+	// sends its trusted dagstores after attaching the branch
+	OracleData = byte(6)
 )
 
 const lppProtocolDAGStore = "/proxima/dagstore/%d"
@@ -244,6 +251,40 @@ func (ps *Peers) SendBranchListReply(id peer.ID, fromSlot, toSlot uint32, entrie
 	}
 }
 
+// SendPullOracleData asks a feeder for the oracle data of a branch.
+func (ps *Peers) SendPullOracleData(id peer.ID, branch base.TransactionID) bool {
+	return ps.sendMsgBytesOut(id, ps.lppProtocolPull, append([]byte{PullOracleData}, branch[:]...))
+}
+
+// SendOracleData sends a branch's oracle data to a peer, as a reply or a push.
+func (ps *Peers) SendOracleData(id peer.ID, branch base.TransactionID, data []byte) bool {
+	return ps.sendMsgBytesOut(id, ps.lppProtocolPull, slices.Concat([]byte{OracleData}, branch[:], data))
+}
+
+// PushOracleDataToDAGStores sends a branch's oracle data to every alive trusted dagstore.
+func (ps *Peers) PushOracleDataToDAGStores(branch base.TransactionID, data []byte) {
+	for id := range ps.dagStores {
+		if ps.IsAlive(id) {
+			ps.SendOracleData(id, branch, data)
+		}
+	}
+}
+
+// OnPullOracleData sets the handler of PullOracleData requests from trusted dagstores.
+func (ps *Peers) OnPullOracleData(fun func(from peer.ID, branch base.TransactionID)) {
+	ps.mutex.Lock()
+	ps.onPullOracleData = fun
+	ps.mutex.Unlock()
+}
+
+// OnOracleData sets the handler of oracle data from feeders. The data is not checked here: the
+// receiver checks it against the branch's commitment.
+func (ps *Peers) OnOracleData(fun func(from peer.ID, branch base.TransactionID, data []byte)) {
+	ps.mutex.Lock()
+	ps.onOracleData = fun
+	ps.mutex.Unlock()
+}
+
 // OnPullLRB sets the handler of PullLRB requests from trusted dagstores.
 func (ps *Peers) OnPullLRB(fun func(from peer.ID)) {
 	ps.mutex.Lock()
@@ -278,6 +319,7 @@ func (ps *Peers) OnBranchListReply(fun func(from peer.ID, r BranchListReply)) {
 func (ps *Peers) handleLineageMsg(from peer.ID, msg []byte) error {
 	ps.mutex.RLock()
 	onLRB, onBranchList, onLRBReply, onBranchListReply := ps.onPullLRB, ps.onPullBranchList, ps.onLRBReply, ps.onBranchListReply
+	onPullOracleData, onOracleData := ps.onPullOracleData, ps.onOracleData
 	ps.mutex.RUnlock()
 
 	switch msg[0] {
@@ -311,6 +353,28 @@ func (ps *Peers) handleLineageMsg(from peer.ID, msg []byte) error {
 		}
 		if onBranchListReply != nil && ps.IsFeeder(from) {
 			go onBranchListReply(from, r)
+		}
+	case PullOracleData:
+		if len(msg) != 1+base.TransactionIDLength {
+			return fmt.Errorf("wrong PullOracleData message length %d", len(msg))
+		}
+		branch, err := base.TransactionIDFromBytes(msg[1:])
+		if err != nil {
+			return err
+		}
+		if onPullOracleData != nil && ps.IsTrustedDAGStore(from) {
+			go onPullOracleData(from, branch)
+		}
+	case OracleData:
+		if len(msg) <= 1+base.TransactionIDLength {
+			return fmt.Errorf("wrong OracleData message length %d", len(msg))
+		}
+		branch, err := base.TransactionIDFromBytes(msg[1 : 1+base.TransactionIDLength])
+		if err != nil {
+			return err
+		}
+		if onOracleData != nil && ps.IsFeeder(from) {
+			go onOracleData(from, branch, slices.Clone(msg[1+base.TransactionIDLength:]))
 		}
 	default:
 		return fmt.Errorf("wrong pull message type %d", msg[0])

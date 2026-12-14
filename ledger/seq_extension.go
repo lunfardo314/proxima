@@ -35,7 +35,7 @@ func BidCommitment(bonus uint64, salt [8]byte) []byte {
 // of upgrade 7, 20 bytes, or nil for none), the capital fields of library upgrade 9, zero for an
 // origin, and its VRF key (SeqExtensionWithCapitalBytecode).
 func SeqExtensionBytecode(commitment []byte, vrfKey ed25519.PublicKey) []byte {
-	return SeqExtensionWithCapitalBytecode(commitment, SeqCapitalFields{}, vrfKey)
+	return SeqExtensionWithCapitalBytecode(commitment, SeqCapitalFields{}, vrfKey, nil)
 }
 
 // SeqCapitalFields are elements 1 and 2 of the extension tuple (library upgrade 9): M1, the least
@@ -49,8 +49,9 @@ type SeqCapitalFields struct {
 // the VRF key. Element 0 is the bid commitment before upgrade 9; from it, empty, except on the
 // sequencer output of a branch, where it is the branch's lottery capital (LotteryCapitalBytes).
 // Element 3 is the VRF key of library upgrade 9: the public key the chain's branches prove their VRF
-// under (NextSeqVRFKey).
-func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields, vrfKey ed25519.PublicKey) []byte {
+// under (NextSeqVRFKey). Element 4, written only when declaration is not empty, is the sequencer's
+// oracle declaration (kb/oracle_data.md); no ledger rule reads it.
+func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields, vrfKey ed25519.PublicKey, declaration []byte) []byte {
 	util.Assertf(len(vrfKey) == ed25519.PublicKeySize, "SeqExtensionWithCapitalBytecode: VRF key must be %d bytes", ed25519.PublicKeySize)
 	t := tuples.EmptyTupleEditable(256)
 	t.MustPush(elem0)
@@ -60,6 +61,9 @@ func SeqExtensionWithCapitalBytecode(elem0 []byte, f SeqCapitalFields, vrfKey ed
 	t.MustPush(m1[:])
 	t.MustPush(m0[:])
 	t.MustPush(vrfKey)
+	if len(declaration) > 0 {
+		t.MustPush(declaration)
+	}
 	return easyfl.InlineDataBytecode(t.Tuple().Bytes())
 }
 
@@ -123,6 +127,16 @@ func SeqVRFKeyOf(o *Output) ed25519.PublicKey {
 		return k
 	}
 	return nil
+}
+
+// SeqOracleDeclarationOf returns element 4 of the output's extension tuple, the sequencer's oracle
+// declaration, nil when the output carries none.
+func SeqOracleDeclarationOf(o *Output) []byte {
+	t, ok := seqExtensionTuple(o)
+	if !ok || t.NumElements() < 5 {
+		return nil
+	}
+	return t.MustAt(4)
 }
 
 // NextSeqVRFKey is the VRF key a sequencer output signed by signerKey in txSlot carries

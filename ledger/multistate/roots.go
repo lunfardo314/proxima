@@ -316,12 +316,12 @@ func FetchBranchDataByRoot(store common.KVReader, rootData RootRecord) BranchDat
 	if sc, idx := seqOut.Output.SequencerConstraint(); idx != 0xff {
 		bd.CoverageDelta = sc.CoverageDelta
 	}
-	if oracleData, ok := stemOut.Output.OracleData(); ok {
-		bd.FrozenCoverage = oracleData.FrozenCoverage
-		bd.NumConfirmedTransactions = oracleData.NumConfirmedTransactions
-		bd.NumSeqTransactions = oracleData.NumSeqTransactions
-		bd.NumSeq = oracleData.NumSeq
-		bd.BaselineRoot = oracleData.BaselineRoot
+	if dagDeltaData, ok := stemOut.Output.DAGDeltaData(); ok {
+		bd.FrozenCoverage = dagDeltaData.FrozenCoverage
+		bd.NumConfirmedTransactions = dagDeltaData.NumConfirmedTransactions
+		bd.NumSeqTransactions = dagDeltaData.NumSeqTransactions
+		bd.NumSeq = dagDeltaData.NumSeq
+		bd.BaselineRoot = dagDeltaData.BaselineRoot
 	}
 	return bd
 }

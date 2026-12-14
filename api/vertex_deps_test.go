@@ -28,7 +28,7 @@ func TestVertexDepsWithoutPredecessorInputs(t *testing.T) {
 	})
 	stem := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.WithAmounts(0).WithLock(&ledger.StemLock{})
-		o.PutConstraint((&ledger.OracleData{}).Bytes(), ledger.ConstraintIndexChain)
+		o.PutConstraint((&ledger.DAGDeltaData{}).Bytes(), ledger.ConstraintIndexChain)
 	})
 	tx, err := transaction.Parse(txbuildercore.SerializeRawTxBytes(&txbuildercore.TxRawData{
 		UpgradeIndex:         ledger.L(0).UpgradeIndex(),

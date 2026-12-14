@@ -59,9 +59,12 @@ type (
 		writing sync.WaitGroup
 	}
 
+	// writeBufEntry is a transaction to write, or, with oracle set and tx nil, the oracle data of a
+	// branch (kb/oracle_data.md)
 	writeBufEntry struct {
-		txid base.TransactionID
-		tx   *transaction.Transaction
+		txid   base.TransactionID
+		tx     *transaction.Transaction
+		oracle []byte
 	}
 )
 
@@ -122,6 +125,27 @@ func (w *TxStoreWriter) PersistTxBytesQueued(tx *transaction.Transaction) {
 		tx:   tx,
 	})
 
+	if len(w.writeBuf) >= maxBatchSize {
+		w.flushLocked()
+		return
+	}
+	if w.timer == nil {
+		w.timer = time.AfterFunc(maxFlushDelay, func() {
+			w.flush()
+		})
+	}
+}
+
+// PersistOracleDataQueued queues the oracle data of a branch, written with the next batch. It is not
+// cached: it is read from the store only, once written.
+func (w *TxStoreWriter) PersistOracleDataQueued(branch base.TransactionID, data []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.stopped {
+		return
+	}
+	w.writeBuf = append(w.writeBuf, writeBufEntry{txid: branch, oracle: data})
 	if len(w.writeBuf) >= maxBatchSize {
 		w.flushLocked()
 		return
@@ -214,20 +238,33 @@ func (w *TxStoreWriter) flushLocked() {
 	}
 
 	batch := make(map[base.TransactionID][]byte, len(w.writeBuf))
+	oracleBatch := make(map[base.TransactionID][]byte)
 	for _, entry := range w.writeBuf {
+		if entry.tx == nil {
+			oracleBatch[entry.txid] = entry.oracle
+			continue
+		}
 		batch[entry.txid] = entry.tx.Bytes()
 		w.inFlight[entry.txid] = batch[entry.txid]
 	}
 	w.writeBuf = w.writeBuf[:0]
 	w.writing.Add(1)
-	go w.write(batch)
+	go w.write(batch, oracleBatch)
 }
 
-// write stores one batch, then takes it out of the in-flight set.
-func (w *TxStoreWriter) write(batch map[base.TransactionID][]byte) {
+// write stores one batch, then takes it out of the in-flight set. Oracle data goes after the
+// transactions; nothing needs the two written together.
+func (w *TxStoreWriter) write(batch, oracleBatch map[base.TransactionID][]byte) {
 	defer w.writing.Done()
 	w.writeMu.Lock()
-	w.persist(batch)
+	if len(batch) > 0 {
+		w.persist(batch)
+	}
+	if s, ok := w.store.(global.OracleDataStore); ok && len(oracleBatch) > 0 {
+		if err := s.PersistOracleDataBatch(oracleBatch); err != nil {
+			w.Log().Errorf("[%s] oracle data write failed (%d branches): %v", Name, len(oracleBatch), err)
+		}
+	}
 	w.writeMu.Unlock()
 
 	w.mu.Lock()

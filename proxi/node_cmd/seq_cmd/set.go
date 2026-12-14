@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lunfardo314/proxima/ledger"
@@ -20,7 +21,7 @@ import (
 func initSeqSetCmd() *cobra.Command {
 	setCmd := &cobra.Command{
 		Use:   "set-params",
-		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus, decommissioning, alt_target), or replace them wholesale with --json`,
+		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus, decommissioning, alt_target, oracle values), or replace them wholesale with --json`,
 		Args:  cobra.NoArgs,
 		Run:   runSeqSetCmd,
 	}
@@ -40,6 +41,9 @@ func initSeqSetCmd() *cobra.Command {
 	setCmd.Flags().String("bonus", "", fmt.Sprintf("branch bonus asked from library upgrade 7, in motes (1 to %d), or 'default' (%d); the smaller, the better the chance of a tied branch", seqdata.DefaultBranchBonus, seqdata.DefaultBranchBonus))
 	setCmd.Flags().Bool("decommissioning", false, "announce that the sequencer plans to stop: wallets no longer draw it as a delegation target and move delegations off it (kb/seq_decommission.md); the sequencer itself behaves as before")
 	setCmd.Flags().String("alt_target", "", "sequencer chain ID suggested to delegators while this one is decommissioning or down, or 'none'; must be a sequencer chain in the LRB state")
+	setCmd.Flags().StringArray("set-oracle-value", nil, "set a static oracle value the sequencer declares once per slot, as key:value (the key up to the first ':'; the value UTF-8, or 0x followed by hex); may be repeated (kb/oracle_data.md)")
+	setCmd.Flags().Uint32("until-slot", 0, "with --set-oracle-value: declare the values up to this slot inclusive, then stop; without it they are declared until removed")
+	setCmd.Flags().StringArray("remove-oracle-value", nil, "remove the oracle entry of this key; may be repeated")
 	setCmd.Flags().String("json", "", "replace the whole sequencer data with this JSON object; cannot be combined with the per-field flags")
 
 	setCmd.InitDefaultHelpCmd()
@@ -77,7 +81,7 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	// recognise. It is the escape hatch for setting fields the per-field flags
 	// do not cover, so combining it with them would be ambiguous.
 	if cmd.Flags().Changed("json") {
-		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target"} {
+		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "set-oracle-value", "until-slot", "remove-oracle-value"} {
 			glb.Assertf(!cmd.Flags().Changed(f), "--json cannot be combined with --%s", f)
 		}
 		raw, _ := cmd.Flags().GetString("json")
@@ -183,6 +187,9 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	}
 	if altTargetSet {
 		assertAltTargetKnown(seqID, *newSD.AlternativeTarget())
+	}
+	if applyOracleFlags(cmd, newSD) {
+		changed = true
 	}
 
 	if !changed {
@@ -318,4 +325,30 @@ func assertAltTargetKnown(seqID, alt base.ChainID) {
 	glb.AssertNoError(err)
 	_, ok := outs[alt]
 	glb.Assertf(ok, "alt_target %s is not a sequencer chain in the LRB state", alt.String())
+}
+
+// applyOracleFlags applies --set-oracle-value, --until-slot and --remove-oracle-value to the sequencer
+// data; it reports whether anything changed.
+func applyOracleFlags(cmd *cobra.Command, sd *seqdata.SequencerData) (changed bool) {
+	glb.Assertf(!cmd.Flags().Changed("until-slot") || cmd.Flags().Changed("set-oracle-value"), "--until-slot needs --set-oracle-value")
+	var until *uint32
+	if cmd.Flags().Changed("until-slot") {
+		v, _ := cmd.Flags().GetUint32("until-slot")
+		now := glb.GetLedgerTimeNow().Slot
+		glb.Assertf(v >= now, "--until-slot %d is already past (current slot %d)", v, now)
+		until = &v
+	}
+	removes, _ := cmd.Flags().GetStringArray("remove-oracle-value")
+	for _, k := range removes {
+		sd.RemoveOracleValue(k)
+		changed = true
+	}
+	sets, _ := cmd.Flags().GetStringArray("set-oracle-value")
+	for _, kv := range sets {
+		key, value, found := strings.Cut(kv, ":")
+		glb.Assertf(found, "--set-oracle-value %q: expected key:value", kv)
+		glb.AssertNoError(sd.SetOracleValue(key, value, until))
+		changed = true
+	}
+	return
 }

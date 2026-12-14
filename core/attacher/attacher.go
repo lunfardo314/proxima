@@ -1006,6 +1006,13 @@ func (a *attacher) coverageDeltaAdjustment() uint64 {
 // tests and rehearsals can set it.
 var SharedScoreActivationSlot uint32 = 372000
 
+// OracleEnforcementSlot is the first slot whose branches are rejected when their stem commits to
+// oracle data other than the node computes (kb/oracle_data.md). Before it a mismatch is only logged:
+// a node of an earlier release ignores the commitment, so rejecting while both releases run would
+// let a sequencer split them with a wrong commitment on purpose. A constant of the node release,
+// every node switching at the same slot; a variable only so that tests and rehearsals can set it.
+var OracleEnforcementSlot uint32 = 542000
+
 // BonusTermActivationSlot is the slot from which a baseline branch of library upgrade 7 contributes
 // the tie-break term to the score instead of its bonus: 0, together with the upgrade, unless set to
 // a later slot when the upgrade is listed.
@@ -1072,11 +1079,10 @@ func (a *attacher) NumNewTransactionsInPastCone() int {
 	return a.pastCone.NumNewTransactions()
 }
 
-// NumNewTransactionStatsInPastCone returns, in a single pass, the new-tx count,
-// the new sequencer-tx count, and the distinct-sequencer count of the past
-// cone (OracleData numTransactions / numSeqTransactions / numSeq). For the
-// incremental attacher the tip is not included; the branch builder passes its
-// own sequencer ID via includeSeq so the predicted numSeq matches the verifier.
-func (a *attacher) NumNewTransactionStatsInPastCone(includeSeq ...base.ChainID) (numTx, numSeqTx, numSeq int) {
-	return a.pastCone.NumNewTransactionStats(includeSeq...)
+// DAGDeltaValuesInPastCone returns, in one pass over the delta, the values the branch stem carries
+// about it: the counts of DAGDeltaData and the oracle data. For the incremental attacher the tip is not
+// included; the branch builder passes its own sequencer ID via includeSeq so the predicted numSeq
+// matches the verifier. ok is false when a sequencer transaction of the delta has no body.
+func (a *attacher) DAGDeltaValuesInPastCone(includeSeq ...base.ChainID) (vertex.DAGDeltaValues, bool) {
+	return a.pastCone.DAGDeltaValues(includeSeq...)
 }

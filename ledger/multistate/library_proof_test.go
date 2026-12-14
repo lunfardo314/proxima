@@ -26,7 +26,7 @@ import (
 func fakeBranchBytes(root []byte, slot uint32) []byte {
 	stem := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.WithAmounts(0).WithLock(&ledger.StemLock{})
-		o.PutConstraint((&ledger.OracleData{BaselineRoot: root}).Bytes(), ledger.ConstraintIndexChain)
+		o.PutConstraint((&ledger.DAGDeltaData{BaselineRoot: root}).Bytes(), ledger.ConstraintIndexChain)
 	})
 	return txbuildercore.SerializeRawTxBytes(&txbuildercore.TxRawData{
 		Timestamp:            base.LedgerTime{Slot: slot}, // tick 0: a branch

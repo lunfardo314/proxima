@@ -35,9 +35,9 @@ func malformedAmountTx(t *testing.T, balance uint64, other int64) *transaction.T
 	return tx
 }
 
-// fakeBranch serializes a branch whose stem output carries oracle as its element 3. It parses but
+// fakeBranch serializes a branch whose stem output carries the given DAG delta data as its element 3. It parses but
 // would never pass validation, which is enough: CheckMalformed runs before validation.
-func fakeBranch(t *testing.T, oracle []byte) *transaction.Transaction {
+func fakeBranch(t *testing.T, dagDelta []byte) *transaction.Transaction {
 	_, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 	seqOut := ledger.NewOutput(func(o *ledger.OutputBuilder) {
@@ -47,7 +47,7 @@ func fakeBranch(t *testing.T, oracle []byte) *transaction.Transaction {
 	})
 	stem := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.WithAmounts(0).WithLock(&ledger.StemLock{})
-		o.PutConstraint(oracle, ledger.ConstraintIndexChain)
+		o.PutConstraint(dagDelta, ledger.ConstraintIndexChain)
 	})
 	tx, err := transaction.Parse(txbuildercore.SerializeRawTxBytes(&txbuildercore.TxRawData{
 		UpgradeIndex:         ledger.L(0).UpgradeIndex(),
@@ -64,14 +64,14 @@ func fakeBranch(t *testing.T, oracle []byte) *transaction.Transaction {
 }
 
 // TestCheckMalformed checks that CheckMalformed refuses a token balance outside int64 (offset by another
-// output so the transaction still parses) and a branch whose stem oracle element is empty or does not
+// output so the transaction still parses) and a branch whose stem DAG delta element is empty or does not
 // decode, and passes their well-formed counterparts.
 func TestCheckMalformed(t *testing.T) {
 	require.NoError(t, CheckMalformed(malformedAmountTx(t, 1_000, 2)))
 	require.Error(t, CheckMalformed(malformedAmountTx(t, math.MaxUint64, 2)))         // reads as -1
 	require.Error(t, CheckMalformed(malformedAmountTx(t, math.MaxUint64-999, 1_001))) // reads as -1000
 
-	require.NoError(t, CheckMalformed(fakeBranch(t, (&ledger.OracleData{}).Bytes())))
+	require.NoError(t, CheckMalformed(fakeBranch(t, (&ledger.DAGDeltaData{}).Bytes())))
 	require.Error(t, CheckMalformed(fakeBranch(t, []byte{})))
 	require.Error(t, CheckMalformed(fakeBranch(t, []byte{0x81, 0x01})))
 }

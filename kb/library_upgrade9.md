@@ -618,7 +618,7 @@ In short: against a linear weight the curve bounds the number of sequencers and 
 
 > The proposal is to make the branch bonus larger when few sequencer chains participate and smaller when many participate. The count is derived from the dependencies of each transaction. The lottery still decides who wins. The count determines how much the winner receives.
 
-**The count.** `numSeq` in the branch stem's oracle data is the number of distinct sequencers active in the branch's slot. Every node recomputes it from the branch's past cone and treats the branch as bad on a mismatch; the ledger itself does not check it. The bonus would be
+**The count.** `numSeq` in the branch stem's DAG delta data (formerly called oracle data) is the number of distinct sequencers active in the branch's slot. Every node recomputes it from the branch's past cone and treats the branch as bad on a mismatch; the ledger itself does not check it. The bonus would be
 
     bonus = K / numSeq,    for example K = 50 PROX
 

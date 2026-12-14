@@ -43,7 +43,7 @@ func TestLibraryCommitment(t *testing.T) {
 	// a branch at slot 1 whose baseline is the genesis state
 	stem := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 		o.WithAmounts(0).WithLock(&ledger.StemLock{})
-		o.PutConstraint((&ledger.OracleData{BaselineRoot: genesisRoot.Bytes()}).Bytes(), ledger.ConstraintIndexChain)
+		o.PutConstraint((&ledger.DAGDeltaData{BaselineRoot: genesisRoot.Bytes()}).Bytes(), ledger.ConstraintIndexChain)
 	})
 	branchBytes := txbuildercore.SerializeRawTxBytes(&txbuildercore.TxRawData{
 		Timestamp:            base.LedgerTime{Slot: 1},
@@ -109,7 +109,7 @@ func TestActiveLibrary(t *testing.T) {
 	reliableOn := func(baseline common.VCommitment) *server {
 		stem := ledger.NewOutput(func(o *ledger.OutputBuilder) {
 			o.WithAmounts(0).WithLock(&ledger.StemLock{})
-			o.PutConstraint((&ledger.OracleData{BaselineRoot: baseline.Bytes()}).Bytes(), ledger.ConstraintIndexChain)
+			o.PutConstraint((&ledger.DAGDeltaData{BaselineRoot: baseline.Bytes()}).Bytes(), ledger.ConstraintIndexChain)
 		})
 		var branchID base.TransactionID
 		return &server{environment: &commitmentEnv{
