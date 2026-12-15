@@ -11,7 +11,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/libp2p/go-libp2p v0.48.0
 	github.com/libp2p/go-libp2p-kad-dht v0.41.0
-	github.com/lunfardo314/easyfl v0.0.0-20261118074206-93f1327a29da
+	github.com/lunfardo314/easyfl v0.0.0-20261215140717-b60e8d5dc093
 	github.com/lunfardo314/unitrie v0.0.0-20261118094029-1b2fa7867ece
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/multiformats/go-multistream v0.6.1

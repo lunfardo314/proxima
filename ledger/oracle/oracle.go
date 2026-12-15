@@ -151,8 +151,23 @@ func EncodeDeclaration(pairs []Pair) []byte {
 // non-empty declared set: sequencers sharing a prefix leave only the greatest chain ID, keys are
 // ranked by declaring capital, then own capital, then key bytes, and the ranked list is cut where the
 // serialization would exceed MaxDataSize. The result is empty when nothing is declared or when the
-// top-ranked key alone does not fit.
+// top-ranked key alone does not fit. The size is that of version 1, the format nodes produce.
 func Build(decls []Declaration) *Data {
+	return build(decls, sizeV1)
+}
+
+// keyRank is one key in the ranking, with the sizes the cut needs.
+type keyRank struct {
+	key                   string
+	capital, owned        uint64
+	values                map[*Declaration][]byte
+	v1Size                int // its key tuple in version 1
+	maxValue, totalValues int // its longest value and the sum of its value lengths
+}
+
+// build ranks the keys and cuts the ranking where size, the serialized size of the kept keys with
+// m sequencers in the dictionary, would exceed MaxDataSize.
+func build(decls []Declaration, size func(kept []*keyRank, m int) int) *Data {
 	// one sequencer per prefix: the greatest full chain ID
 	byPrefix := make(map[Prefix]*Declaration)
 	for i := range decls {
@@ -164,11 +179,6 @@ func Build(decls []Declaration) *Data {
 		if cur := byPrefix[p]; cur == nil || bytes.Compare(d.SequencerID[:], cur.SequencerID[:]) > 0 {
 			byPrefix[p] = d
 		}
-	}
-	type keyRank struct {
-		key            string
-		capital, owned uint64
-		values         map[*Declaration][]byte
 	}
 	ranks := make(map[string]*keyRank)
 	for _, d := range byPrefix {
@@ -185,6 +195,11 @@ func Build(decls []Declaration) *Data {
 	}
 	ranked := make([]*keyRank, 0, len(ranks))
 	for _, r := range ranks {
+		r.v1Size = keyTupleSize(r.key, r.values)
+		for _, v := range r.values {
+			r.maxValue = max(r.maxValue, len(v))
+			r.totalValues += len(v)
+		}
 		ranked = append(ranked, r)
 	}
 	slices.SortFunc(ranked, func(a, b *keyRank) int {
@@ -200,7 +215,6 @@ func Build(decls []Declaration) *Data {
 	// the cut: keys are added in rank order while the exact serialized size stays within the bound
 	members := make(map[*Declaration]struct{})
 	var kept []*keyRank
-	var keysSize, maxElemLen int
 	for _, r := range ranked {
 		newMembers := 0
 		for d := range r.values {
@@ -208,19 +222,13 @@ func Build(decls []Declaration) *Data {
 				newMembers++
 			}
 		}
-		kLen := keyTupleSize(r.key, r.values)
-		m := len(members) + newMembers
-		dLen := dictionarySize(m)
-		size := 1 + tupleSize(1+len(kept)+1, max(maxElemLen, kLen, dLen), dLen+keysSize+kLen)
-		if size > MaxDataSize {
+		if size(append(kept[:len(kept):len(kept)], r), len(members)+newMembers) > MaxDataSize {
 			break
 		}
 		for d := range r.values {
 			members[d] = struct{}{}
 		}
 		kept = append(kept, r)
-		keysSize += kLen
-		maxElemLen = max(maxElemLen, kLen)
 	}
 	if len(kept) == 0 {
 		return &Data{}
@@ -358,6 +366,17 @@ func lenWidth(n int) int {
 // tupleSize is the encoded size of a tuple of n elements, the longest maxLen bytes, total bytes in all.
 func tupleSize(n, maxLen, total int) int {
 	return 2 + n*lenWidth(maxLen) + total
+}
+
+// sizeV1 is the size of version 1 serialized oracle data holding kept, with m sequencers.
+func sizeV1(kept []*keyRank, m int) int {
+	dLen := dictionarySize(m)
+	maxElem, total := dLen, dLen
+	for _, r := range kept {
+		maxElem = max(maxElem, r.v1Size)
+		total += r.v1Size
+	}
+	return 1 + tupleSize(1+len(kept), maxElem, total)
 }
 
 func dictionarySize(m int) int {

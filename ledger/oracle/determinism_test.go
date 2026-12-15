@@ -23,12 +23,23 @@ import (
 // refBuild is the rule written out directly: one sequencer per prefix (the greatest chain ID), keys
 // ranked by declaring capital, own capital and key bytes, and the longest leading part of the ranking
 // whose serialization is at most MaxDataSize.
-func refBuild(decls []Declaration) *Data {
-	return refBuildBound(decls, MaxDataSize)
+func refBuild(decls []Declaration, f format) *Data {
+	return refBuildBound(decls, MaxDataSize, f)
 }
 
+// format is one serialization: how Build cuts for it and how a table serializes in it.
+type format struct {
+	name  string
+	build func([]Declaration) *Data
+	bytes func(*Data) []byte
+}
+
+// formats are the serializations every determinism test runs on: version 1, produced by nodes, and
+// version 2, built and not yet produced.
+var formats = []format{{"v1", Build, (*Data).Bytes}, {"v2", BuildV2, (*Data).BytesV2}}
+
 // refBuildBound is refBuild with another size bound; math.MaxInt gives the uncut table.
-func refBuildBound(decls []Declaration, bound int) *Data {
+func refBuildBound(decls []Declaration, bound int, f format) *Data {
 	byPrefix := make(map[Prefix]Declaration)
 	for _, d := range decls {
 		if len(d.Pairs) == 0 {
@@ -99,7 +110,7 @@ func refBuildBound(decls []Declaration, bound int) *Data {
 	}
 	var kept []*rankedKey
 	for _, k := range ranking {
-		if len(table(append(slices.Clone(kept), k)).Bytes()) > bound {
+		if len(f.bytes(table(append(slices.Clone(kept), k)))) > bound {
 			break
 		}
 		kept = append(kept, k)
@@ -225,6 +236,7 @@ type scenario struct {
 	expectNoCut   bool    // the whole ranking must fit
 	expectEmpty   bool    // the top key alone exceeds the bound
 	expectNonZero bool    // the oracle data must not be empty
+	v1Only        bool    // the cut expectations hold for version 1 only, version 2 being more compact
 }
 
 // make builds the raw declarations and turns them into Build's input as a node does
@@ -323,7 +335,7 @@ func TestDeterminism(t *testing.T) {
 		{name: "many keys, long values, cut", seqs: 40, keyPool: 400, keysPerSeq: 40, maxValue: MaxValueLen, expectCut: true},
 		{name: "many keys, no cut", seqs: 20, keyPool: 300, keysPerSeq: 30, maxValue: 4, expectNoCut: true},
 		{name: "one key, many sequencers, no cut", seqs: 1500, keyPool: 1, keysPerSeq: 1, maxValue: 8, expectNoCut: true},
-		{name: "two keys, many sequencers, cut", seqs: 2400, keyPool: 2, keysPerSeq: 2, maxValue: 1, expectCut: true, expectNonZero: true},
+		{name: "two keys, many sequencers, cut", seqs: 2400, keyPool: 2, keysPerSeq: 2, maxValue: 1, expectCut: true, expectNonZero: true, v1Only: true},
 		{name: "two keys, many sequencers, no cut", seqs: 1000, keyPool: 2, keysPerSeq: 2, maxValue: 2, expectNoCut: true},
 		{name: "one key, too many sequencers: empty", seqs: 5000, keyPool: 1, keysPerSeq: 1, maxValue: 1, expectEmpty: true},
 		{name: "one key, long values", seqs: 200, keyPool: 1, keysPerSeq: 1, maxValue: MaxValueLen},
@@ -333,50 +345,57 @@ func TestDeterminism(t *testing.T) {
 		{name: "prefix collisions, many keys, cut", seqs: 400, keyPool: 1000, keysPerSeq: 60, maxValue: 32, prefixPool: 50, expectCut: true},
 		{name: "everything at once", seqs: 500, keyPool: 800, keysPerSeq: 50, maxValue: 100, prefixPool: 200, dupPerSeq: 5, junkPerSeq: 5, pBadDecl: 0.1, expectCut: true},
 	}
-	for _, sc := range scenarios {
-		t.Run(sc.name, func(t *testing.T) {
-			for seed := int64(1); seed <= 4; seed++ {
-				g := gen{rnd: rand.New(rand.NewSource(seed))}
-				decls := g.make(sc)
+	for _, f := range formats {
+		for _, sc := range scenarios {
+			t.Run(f.name+"/"+sc.name, func(t *testing.T) {
+				for seed := int64(1); seed <= 4; seed++ {
+					g := gen{rnd: rand.New(rand.NewSource(seed))}
+					decls := g.make(sc)
 
-				want := refBuild(decls)
-				got := Build(decls)
-				require.Equal(t, want.Bytes(), got.Bytes(), "seed %d: Build differs from the reference", seed)
-				checkCanonical(t, got)
-
-				// the same delta in other orders, and again under other map iteration orders
-				for run := 0; run < 6; run++ {
-					shuffled := slices.Clone(decls)
-					g.rnd.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
-					for i := range shuffled {
-						shuffled[i].Pairs = slices.Clone(shuffled[i].Pairs)
-						g.rnd.Shuffle(len(shuffled[i].Pairs), func(a, b int) {
-							shuffled[i].Pairs[a], shuffled[i].Pairs[b] = shuffled[i].Pairs[b], shuffled[i].Pairs[a]
-						})
+					want := refBuild(decls, f)
+					got := f.build(decls)
+					require.Equal(t, f.bytes(want), f.bytes(got), "seed %d: Build differs from the reference", seed)
+					if f.name == "v1" {
+						checkCanonical(t, got)
+					} else {
+						checkCanonicalV2(t, got)
 					}
-					require.Equal(t, got.Bytes(), Build(shuffled).Bytes(), "seed %d run %d: order changed the result", seed, run)
-				}
 
-				full := refBuildUnbounded(decls)
-				switch {
-				case sc.expectCut:
-					require.Less(t, len(got.Keys), len(full.Keys), "seed %d: expected the bound to cut", seed)
-				case sc.expectNoCut:
-					require.Equal(t, len(full.Keys), len(got.Keys), "seed %d: expected no cut", seed)
+					// the same delta in other orders, and again under other map iteration orders
+					for run := 0; run < 6; run++ {
+						shuffled := slices.Clone(decls)
+						g.rnd.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+						for i := range shuffled {
+							shuffled[i].Pairs = slices.Clone(shuffled[i].Pairs)
+							g.rnd.Shuffle(len(shuffled[i].Pairs), func(a, b int) {
+								shuffled[i].Pairs[a], shuffled[i].Pairs[b] = shuffled[i].Pairs[b], shuffled[i].Pairs[a]
+							})
+						}
+						require.Equal(t, f.bytes(got), f.bytes(f.build(shuffled)), "seed %d run %d: order changed the result", seed, run)
+					}
+
+					full := refBuildUnbounded(decls)
+					switch {
+					case sc.v1Only && f.name != "v1":
+					case sc.expectCut:
+						require.Less(t, len(got.Keys), len(full.Keys), "seed %d: expected the bound to cut", seed)
+					case sc.expectNoCut:
+						require.Equal(t, len(full.Keys), len(got.Keys), "seed %d: expected no cut", seed)
+					}
+					if sc.expectEmpty {
+						require.True(t, got.IsEmpty(), "seed %d: expected empty oracle data", seed)
+						require.NotEmpty(t, full.Keys)
+					}
+					if sc.expectNonZero {
+						require.False(t, got.IsEmpty(), "seed %d", seed)
+					}
+					// the kept keys are the leading part of the full ranking
+					require.Equal(t, slices.Clip(keysOf(full)[:len(got.Keys)]), slices.Clip(keysOf(got)), "seed %d: the cut is not a leading part", seed)
+					t.Logf("seed %d: %d sequencers in, %d in the table, %d of %d keys kept, %d bytes",
+						seed, len(decls), len(got.Dictionary), len(got.Keys), len(full.Keys), len(f.bytes(got)))
 				}
-				if sc.expectEmpty {
-					require.True(t, got.IsEmpty(), "seed %d: expected empty oracle data", seed)
-					require.NotEmpty(t, full.Keys)
-				}
-				if sc.expectNonZero {
-					require.False(t, got.IsEmpty(), "seed %d", seed)
-				}
-				// the kept keys are the leading part of the full ranking
-				require.Equal(t, slices.Clip(keysOf(full)[:len(got.Keys)]), slices.Clip(keysOf(got)), "seed %d: the cut is not a leading part", seed)
-				t.Logf("seed %d: %d sequencers in, %d in the table, %d of %d keys kept, %d bytes",
-					seed, len(decls), len(got.Dictionary), len(got.Keys), len(full.Keys), len(got.Bytes()))
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -489,35 +508,37 @@ func TestDeclaredSetDeterminism(t *testing.T) {
 // empty; with two keys the second is kept or cut. Build must agree with the reference at every
 // size, and both MaxDataSize and MaxDataSize+1 must occur.
 func TestBuildAtBound(t *testing.T) {
-	for _, numKeys := range []int{1, 2} {
-		hits := make(map[int]int)
-		for n := 110; n <= 135; n++ {
-			for last := 1; last <= MaxValueLen; last++ {
-				decls := make([]Declaration, n)
-				for i := range decls {
-					decls[i].SequencerID = chainID(byte(i>>8), byte(i), 0xEE)
-					decls[i].Capital, decls[i].OwnCapital = uint64(1000+i), uint64(i)
-					v := bytes.Repeat([]byte{byte(i)}, MaxValueLen)
-					if i == n-1 {
-						v = v[:last]
+	for _, f := range formats {
+		for _, numKeys := range []int{1, 2} {
+			hits := make(map[int]int)
+			for n := 110; n <= 135; n++ {
+				for last := 1; last <= MaxValueLen; last++ {
+					decls := make([]Declaration, n)
+					for i := range decls {
+						decls[i].SequencerID = chainID(byte(i>>8), byte(i), 0xEE)
+						decls[i].Capital, decls[i].OwnCapital = uint64(1000+i), uint64(i)
+						v := bytes.Repeat([]byte{byte(i)}, MaxValueLen)
+						if i == n-1 {
+							v = v[:last]
+						}
+						if numKeys == 1 || i < n/2 {
+							decls[i].Pairs = []Pair{{Key: []byte("a"), Value: v}}
+						}
+						if numKeys == 2 && i >= n/2 {
+							// the second key, declared by sequencers with less capital in all, ranks second
+							decls[i].Capital = uint64(i)
+							decls[i].Pairs = []Pair{{Key: []byte("b"), Value: v}}
+						}
 					}
-					if numKeys == 1 || i < n/2 {
-						decls[i].Pairs = []Pair{{Key: []byte("a"), Value: v}}
-					}
-					if numKeys == 2 && i >= n/2 {
-						// the second key, declared by sequencers with less capital in all, ranks second
-						decls[i].Capital = uint64(i)
-						decls[i].Pairs = []Pair{{Key: []byte("b"), Value: v}}
-					}
+					uncut := len(f.bytes(refBuildBound(decls, math.MaxInt, f)))
+					hits[uncut]++
+					want, got := refBuild(decls, f), f.build(decls)
+					require.Equal(t, f.bytes(want), f.bytes(got), "%s, %d keys, %d sequencers, last value %d bytes, uncut %d bytes", f.name, numKeys, n, last, uncut)
+					require.Equal(t, uncut <= MaxDataSize, len(got.Keys) == numKeys, "%s, %d keys, uncut %d bytes", f.name, numKeys, uncut)
 				}
-				uncut := len(refBuildBound(decls, math.MaxInt).Bytes())
-				hits[uncut]++
-				want, got := refBuild(decls), Build(decls)
-				require.Equal(t, want.Bytes(), got.Bytes(), "%d keys, %d sequencers, last value %d bytes, uncut %d bytes", numKeys, n, last, uncut)
-				require.Equal(t, uncut <= MaxDataSize, len(got.Keys) == numKeys, "%d keys, uncut %d bytes", numKeys, uncut)
 			}
+			require.Positive(t, hits[MaxDataSize], "%s, %d keys: no table of exactly MaxDataSize bytes", f.name, numKeys)
+			require.Positive(t, hits[MaxDataSize+1], "%s, %d keys: no table of MaxDataSize+1 bytes", f.name, numKeys)
 		}
-		require.Positive(t, hits[MaxDataSize], "%d keys: no table of exactly MaxDataSize bytes", numKeys)
-		require.Positive(t, hits[MaxDataSize+1], "%d keys: no table of MaxDataSize+1 bytes", numKeys)
 	}
 }
