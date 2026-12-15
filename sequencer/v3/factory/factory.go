@@ -33,7 +33,7 @@ type (
 		SequencerName() string
 		GetLatestMilestone(seqID base.ChainID) *vertex.WrappedTx
 		Backlog() *backlog.TagAlongBacklog
-		Ranking
+		RankByScore
 		AddOwnMilestone(vid *vertex.WrappedTx)
 		OwnMilestoneOutputsInMemDAGAscending() []vertex.WrappedOutput
 		LatestMilestonesDescending(filter ...func(seqID base.ChainID, vid *vertex.WrappedTx) bool) []*vertex.WrappedTx

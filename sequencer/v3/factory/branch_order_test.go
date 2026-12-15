@@ -101,36 +101,38 @@ func TestFirstMoveReady(t *testing.T) {
 	})
 }
 
-// TestPassedOverBranchByValue covers the branch policy after the first move. From library upgrade 9
-// every move ranks by the order of the slot's branches before value, so a branch the policy passes over
-// at the first move but ranked first by score, as a branch lifted by milestones held back and published
-// late can be, would be taken at the next move. A branch passed over is ordered last among the slot's
-// branches, and a candidate on it ranks by value against the others: it is not taken while the line
-// the first move took weighs more, and it is taken once it weighs more, as when the other sequencers
-// build on it. The decision lasts for the target slot only.
-func TestPassedOverBranchByValue(t *testing.T) {
-	heldBack, honest, third := branchWithScore(10, 3000), branchWithScore(10, 2000), branchWithScore(10, 1000)
-	f := &Factory{environment: scoreEnv{}, targetSlot: 10}
-	require.True(t, BranchPreferred(f, heldBack, honest), "by score the held-back branch leads")
+// TestPassOverVerdictConvergesAfterFirstMove reproduces a split of the slot between two groups of
+// sequencers that judged one milestone differently. The late-arrival policy is local: a milestone near
+// the lateness bound makes group A pass over the preferred branch P, while group B does not. Group A's
+// first move takes the other branch Q, where it joins the larger value; group B's takes P. Both must
+// meet on P at their next move: only the order of the slot's branches decides there, the same on every
+// node. A verdict that also ranked P by value after the first move kept group A on Q and group B on P
+// for the whole slot, and with the capital split neither could issue a healthy branch.
+func TestPassOverVerdictConvergesAfterFirstMove(t *testing.T) {
+	preferred, other := branchWithScore(10, 3000), branchWithScore(10, 2000)
+	groupA := &Factory{environment: scoreEnv{}, targetSlot: 10}
+	groupB := &Factory{environment: scoreEnv{}, targetSlot: 10}
 
-	f.passedOver = map[base.TransactionID]struct{}{heldBack.ID(): {}}
-	require.True(t, f.PassedOver(heldBack))
-	require.True(t, BranchPreferred(f, honest, heldBack), "the slot's order puts it last")
-	require.False(t, BranchPreferred(f, heldBack, honest))
-	require.True(t, BranchPreferred(f, honest, third), "among the others the score decides")
-	require.False(t, ByBranchOrder(f, heldBack, honest))
-	require.True(t, ByBranchOrder(f, honest, third))
+	// only group A passes over the preferred branch; its first move leaves the branch out
+	groupA.passedOver = map[base.TransactionID]struct{}{preferred.ID(): {}}
+	require.True(t, groupA.PassedOver(preferred))
+	require.False(t, groupB.PassedOver(preferred))
 
-	// the first move took the honest branch; a re-anchor onto the held-back branch weighing less is not
-	// posted, one weighing more is
-	require.True(t, f.raiseBestValue(10, 310, honest))
-	require.False(t, f.raiseBestValue(10, 300, heldBack))
-	require.True(t, RanksAtLeast(f, 310, honest, 300, heldBack))
-	require.True(t, f.raiseBestValue(10, 900, heldBack))
-	require.False(t, RanksAtLeast(f, 310, honest, 900, heldBack))
-	// between branches neither passed over, the order still decides
-	require.False(t, RanksAtLeast(f, 900, third, 310, honest))
+	// first moves: A on the other branch with the larger value, B on the preferred one
+	require.True(t, groupA.raiseBestValue(10, 900, other))
+	require.True(t, groupB.raiseBestValue(10, 300, preferred))
 
-	f.SetTargetSlot(11)
-	require.False(t, f.PassedOver(heldBack))
+	// later moves: both groups rank the branches alike, the verdict does not enter the order
+	for _, f := range []*Factory{groupA, groupB} {
+		require.True(t, BranchPreferred(f, preferred, other))
+		require.True(t, RanksAtLeast(f, 300, preferred, 900, other))
+		require.False(t, RanksAtLeast(f, 900, other, 300, preferred))
+	}
+	// group A moves onto the preferred branch although its line on the other weighs more; group B stays
+	require.True(t, groupA.raiseBestValue(10, 300, preferred), "group A joins the preferred branch")
+	require.False(t, groupB.raiseBestValue(10, 900, other), "group B stays on the preferred branch")
+
+	// the verdict lasts for the target slot only
+	groupA.SetTargetSlot(11)
+	require.False(t, groupA.PassedOver(preferred))
 }

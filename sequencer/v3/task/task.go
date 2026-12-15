@@ -35,7 +35,7 @@ type (
 		OwnLatestMilestoneOutput() vertex.WrappedOutput
 		OwnMilestoneOutputsInMemDAGAscending() []vertex.WrappedOutput
 		Backlog() *backlog.TagAlongBacklog
-		factory.Ranking
+		factory.RankByScore
 		// MineTransits is the node's registry of received mine transits
 		MineTransits() *mine.Registry
 		DelegationPoolSnapshot(currentSlot uint32, maxDelegatorCut uint16) ([]delegationpool.Candidate, map[uint32]uint64, map[uint32]uint64)
@@ -173,7 +173,7 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 		switch {
 		case ownLatest.IsBranchTransaction() || ownLatest.Slot() != targetTs.Slot:
 			return true
-		case factory.ByBranchOrder(env, fp.branch, ownBranch):
+		case fp.branch != nil && ownBranch != nil && fp.branch != ownBranch:
 			return factory.BranchPreferred(env, fp.branch, ownBranch)
 		case ownRanked:
 			return fp.rankValue > ownRank
@@ -257,15 +257,15 @@ func Run(env environment, targetTs base.LedgerTime, slotData *SlotData, deadline
 }
 
 // betterProposal picks the better of two non-nil proposals.
-// 1. On different branches of the slot, neither passed over: the preferred branch wins (factory.ByBranchOrder)
+// 1. On different branches of the slot: the preferred branch wins (factory.BranchPreferred)
 // 2. Higher coverage wins
 // 3. On equal coverage: younger (later) predecessor wins
 // 4. On equal predecessor: smaller attachment cost wins
-func betterProposal(env factory.Ranking, a, b *finalProposal) *finalProposal {
+func betterProposal(env factory.RankByScore, a, b *finalProposal) *finalProposal {
 	switch {
-	case factory.ByBranchOrder(env, a.branch, b.branch) && factory.BranchPreferred(env, a.branch, b.branch):
+	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, a.branch, b.branch):
 		return a
-	case factory.ByBranchOrder(env, a.branch, b.branch) && factory.BranchPreferred(env, b.branch, a.branch):
+	case a.branch != nil && b.branch != nil && a.branch != b.branch && factory.BranchPreferred(env, b.branch, a.branch):
 		return b
 	case a.rankValue > b.rankValue:
 		return a
