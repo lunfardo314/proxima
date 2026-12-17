@@ -247,6 +247,7 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	// data now on the chain.
 	params := smallkv.New()
 	params.Set(txbuilder_seq.FieldSetSequencerDataBinary, newSD.Bytes())
+	fee += glb.DustChange(amountInWallet, fee, walletHolderID, "the request's fee")
 	reqOut, err := lib.NewSequencerRequestOutput(
 		fee,
 		seqID,

@@ -134,6 +134,7 @@ func runFoundryRetireCmd(_ *cobra.Command, args []string) {
 	txb.ProduceOutput(retiredOut.Bytes())
 
 	// --- Tag-along output.
+	feeAmount += glb.DustChange(fundingSum, feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

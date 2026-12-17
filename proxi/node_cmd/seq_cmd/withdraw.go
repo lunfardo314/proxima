@@ -115,6 +115,7 @@ func runSeqWithdrawCmd(_ *cobra.Command, args []string) {
 	params := smallkv.New()
 	params.Set(txbuilder_seq.FieldWithdrawAmount, easyfl_util.TrimmedLeadingZeroUint64(amount))
 	params.Set(txbuilder_seq.FieldWithdrawTarget, []byte(targetLock.Source()))
+	fee += glb.DustChange(amountInWallet, fee, walletHolderID, "the request's fee")
 	reqOut, err := lib.NewSequencerRequestOutput(
 		fee,
 		seqID,

@@ -177,6 +177,10 @@ func runRevokeDelegationCmd(_ *cobra.Command, args []string) {
 		}
 	}
 
+	dust := glb.DustChange(amountInWallet, totalFee, walletHolderID, "the tag-along fee")
+	requests[len(requests)-1].fee += dust
+	totalFee += dust
+
 	txb := txbuildercore.New(0)
 	consumedBytes := make([][]byte, 0, len(walletOutputs))
 	for i, in := range walletOutputs {

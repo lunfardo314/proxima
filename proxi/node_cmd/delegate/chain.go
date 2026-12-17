@@ -164,7 +164,9 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 				break
 			}
 		}
-		remainder = sumIn - need
+		dust := glb.DustChange(sumIn, need, walletHolderID, "the delegation")
+		addAmount += dust
+		remainder = sumIn - need - dust
 	}
 
 	// Compose the new delegation chain transition output.

@@ -219,6 +219,8 @@ func makeSequencerChainOrigin(
 		}
 		return false
 	})
+	// once here, not in the compose loop below, which may run once per tick
+	onChainAmount += glb.DustChange(picked, onChainAmount+feeAmount, base.HolderIDFromED25519PrivateKey(walletData.PrivateKey), "the sequencer chain")
 
 	// Wallet-derived "now" — pace-enforced against the latest input.
 	ts := glb.GetLedgerTimeNow()

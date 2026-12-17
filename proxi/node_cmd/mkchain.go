@@ -146,6 +146,9 @@ func makeChainOriginTransaction(
 		}
 	}
 
+	// change under the storage deposit of an output of its own goes into the chain
+	onChainAmount += glb.DustChange(consumedTotal, onChainAmount+tagAlongFee, walletHolderID, "the new chain")
+
 	// Chain-origin output: target lock + chainOrigin at slot 3. Built by
 	// extending a base sigLock output.
 	baseChainOut, err := glb.BuildLockOutput(lib, onChainAmount, target)

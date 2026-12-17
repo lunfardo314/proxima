@@ -181,15 +181,18 @@ func runSendTaggedCmd(amount uint64, tagHex string, targetCtrl ledger.Controller
 	}
 
 	// Tag-along.
+	totalProducedFixed := recipientBaseTokens + feeAmount
+	if tokenRemainder > 0 {
+		totalProducedFixed += remainderBaseTokens
+	}
+	dust := glb.DustChange(totalConsumed, totalProducedFixed, walletHolderID, "the tag-along fee")
+	feeAmount += dust
+	totalProducedFixed += dust
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())
 
 	// base-token remainder back to the wallet (sigLock).
-	totalProducedFixed := recipientBaseTokens + feeAmount
-	if tokenRemainder > 0 {
-		totalProducedFixed += remainderBaseTokens
-	}
 	if totalConsumed > totalProducedFixed {
 		baseTokenRemainderOut, err := txbuildercore.NewSigLockOutput(lib, totalConsumed-totalProducedFixed, walletHolderID)
 		glb.AssertNoError(err)

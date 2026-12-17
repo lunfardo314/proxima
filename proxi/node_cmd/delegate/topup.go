@@ -184,6 +184,7 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 			break
 		}
 	}
+	amount += glb.DustChange(sumIn, amount, walletHolderID, "the top-up")
 	// The top-up request (code 4, sequencer/txbuilder_seq/commands.md) is a tag-along to
 	// the delegation's target whose whole balance is the amount added; there is no fee.
 	// Element 3 holds only the request code; element 4 is the guarantor

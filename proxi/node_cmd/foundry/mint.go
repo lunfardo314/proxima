@@ -188,6 +188,7 @@ func runFoundryMintCmd(_ *cobra.Command, args []string) {
 	mintedIdx := txb.ProduceOutput(mb.Output().Bytes())
 
 	// --- Tag-along output.
+	feeAmount += glb.DustChange(availableBaseTokens, mintedOutputAmount+feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

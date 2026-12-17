@@ -238,6 +238,7 @@ func runFoundryCreateCmd(cmd *cobra.Command, _ []string) {
 
 	foundryIdx := txb.ProduceOutput(buildFoundryOriginOutput(onChainAmount, ts.Slot).Bytes())
 
+	feeAmount += glb.DustChange(consumedTotal, onChainAmount+feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

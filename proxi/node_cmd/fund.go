@@ -149,6 +149,7 @@ func runFundCmd(_ *cobra.Command, _ []string) {
 	}
 
 	// Tag-along.
+	feeAmount += glb.DustChange(inTotal, totalAmount+feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

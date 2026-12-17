@@ -115,6 +115,7 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 	for _, o := range walletOutputs {
 		sumIn += o.Output.TokenBalance()
 	}
+	amount += glb.DustChange(sumIn, needed, walletHolderID, "the delegation")
 
 	// Precompute the input timestamp floor (pure data, no clock).
 	var maxInputTs base.LedgerTime

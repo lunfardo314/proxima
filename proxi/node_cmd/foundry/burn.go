@@ -221,16 +221,19 @@ func runFoundryBurnCmd(_ *cobra.Command, args []string) {
 	}
 
 	// --- Tag-along.
-	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
-	glb.AssertNoError(err)
-	txb.ProduceOutput(tagAlongOut.Bytes())
-
-	// --- base-token remainder back to wallet.
 	totalConsumedBaseTokens := foundryIn.Output.TokenBalance() + consumedBaseFromTokenIns + baseTokenSum
 	totalProducedFixed := foundryIn.Output.TokenBalance() + feeAmount
 	if tokenRemainder > 0 {
 		totalProducedFixed += remainderBaseTokens
 	}
+	dust := glb.DustChange(totalConsumedBaseTokens, totalProducedFixed, walletHolderID, "the tag-along fee")
+	feeAmount += dust
+	totalProducedFixed += dust
+	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
+	glb.AssertNoError(err)
+	txb.ProduceOutput(tagAlongOut.Bytes())
+
+	// --- base-token remainder back to wallet.
 	if totalConsumedBaseTokens > totalProducedFixed {
 		remainderOut, err := txbuildercore.NewSigLockOutput(lib, totalConsumedBaseTokens-totalProducedFixed, walletHolderID)
 		glb.AssertNoError(err)
