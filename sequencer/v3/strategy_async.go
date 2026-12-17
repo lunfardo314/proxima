@@ -445,6 +445,15 @@ func firstMoveHeld(tick, postBranchTicks uint8, ownBranchOnly, ready bool) bool 
 	return ownBranchOnly && !ready && tick < postBranchTicks+firstMoveGraceTicks
 }
 
+// coverageSafeAt is the no-branch mode's decision to stop seeking coverage: once an own milestone of
+// the slot is healthy and a peer holds it, and only while the own latest milestone is on the branch
+// this node prefers. A first move on the own branch inherits the branch's coverage and is soon held by
+// a peer; when a better branch arrives and the own one loses, a latched decision would leave the chain
+// on the losing branch for the rest of the slot, absent from the next branch.
+func coverageSafeAt(safe, onPreferredBranch bool, healthyAndReferenced func() bool) bool {
+	return onPreferredBranch && (safe || healthyAndReferenced())
+}
+
 // tryBuildAndSubmit builds a milestone via task.Run (which inserts tag-alongs and freezes
 // on top of the skeleton) and submits it. Returns true on successful submission.
 //
@@ -464,10 +473,21 @@ func (seq *Sequencer) tryBuildAndSubmit(earliestTs, latestTs base.LedgerTime) bo
 	// sequencer's milestone — it has done its consolidation job and will be committed with high
 	// probability. Until then keep building coverage-seeking (factory) milestones, which also
 	// keeps the chain fresh and keeps endorsing peers (raising the odds of being picked up).
-	// Evaluated at pulse cadence; consumed by task.Run via SuppressCoverageSeeking.
-	if seq.noBranchMode() && !seq.coverageSafe && seq.ownMilestoneHealthyAndReferenced(nowTs.Slot) {
-		seq.coverageSafe = true
-		seq.Tracef(TraceTagSeqPolicy, "coverage-safe: own milestone reached coverage target and is referenced by a peer in slot %d", nowTs.Slot)
+	// Evaluated at pulse cadence; consumed by task.Run via SuppressCoverageSeeking. Dropped again
+	// when the own latest milestone leaves the preferred branch (coverageSafeAt).
+	if seq.noBranchMode() {
+		wasSafe := seq.coverageSafe
+		seq.coverageSafe = coverageSafeAt(wasSafe, seq.entryOnPreferredBranch(), func() bool {
+			return seq.ownMilestoneHealthyAndReferenced(nowTs.Slot)
+		})
+		switch {
+		case !wasSafe && seq.coverageSafe:
+			seq.slotData.Count("coverageSafe")
+			seq.Tracef(TraceTagSeqPolicy, "coverage-safe: own milestone reached coverage target and is referenced by a peer in slot %d", nowTs.Slot)
+		case wasSafe && !seq.coverageSafe:
+			seq.slotData.Count("coverageSafeLost")
+			seq.Log().Infof("coverage seeking resumed in slot %d: own latest milestone is no longer on the preferred branch", nowTs.Slot)
+		}
 	}
 
 	paceMin := seq.lastSubmittedTs.AddTicks(int(lib.TransactionPaceSequencer))
@@ -665,7 +685,11 @@ func (seq *Sequencer) rollSlotWithoutBranch(boundaryTs base.LedgerTime) bool {
 	seq.slotData = nil
 	seq.loopMu.Unlock()
 	if sd != nil {
-		seq.Log().Infof("SLOT STATS (no branch): %s, budget: %d/%d", sd.Lines().Join(", "), seq.budgetLevel, maxBudgetLevel)
+		factoryCounters := "none"
+		if seq.skeletonFactory != nil {
+			factoryCounters = seq.skeletonFactory.CountersString()
+		}
+		seq.Log().Infof("SLOT STATS (no branch): %s, factory: %s, budget: %d/%d", sd.Lines().Join(", "), factoryCounters, seq.budgetLevel, maxBudgetLevel)
 	}
 	seq.coverageSafe = false
 	if boundaryTs.After(seq.lastSubmittedTs) {

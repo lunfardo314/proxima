@@ -99,7 +99,8 @@ type (
 		// coverageSafe is no-branch-mode state (see noBranchMode): set once the sequencer's own
 		// milestone in the current slot reaches the coverage target AND is referenced by another
 		// sequencer (see ownMilestoneHealthyAndReferenced), after which coverage-seeking
-		// (endorsement consolidation) stops for that slot.
+		// (endorsement consolidation) stops while the own latest milestone stays on the
+		// preferred branch of the slot (coverageSafeAt).
 		// Owned exclusively by the sequencerLoop goroutine (set in submitMilestone, reset
 		// per slot in doSequencerSlot, read via SuppressCoverageSeeking in task.Run) — no
 		// locking needed.
