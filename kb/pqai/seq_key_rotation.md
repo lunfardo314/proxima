@@ -12,49 +12,7 @@ Rotation reduces exposure; it does not make Ed25519 post-quantum. A later signat
 
 ## 2. The derivation
 
-### 2.1 The function
-
-Keys are derived with **SLIP-0010 for Ed25519** (SatoshiLabs; the hierarchical derivation of BIP-32 adapted to Ed25519): deterministic, published with test vectors, and implemented by wallet libraries in Go, Rust and JavaScript and by hardware wallets, so the derivation is proven code shared with other projects rather than Proxima's own. A key is the root seed plus a path of indexes:
-
-```
-master:  I = HMAC-SHA512(key = "ed25519 seed", data = root seed)
-         k = I[0:32], c = I[32:64]
-child i: I = HMAC-SHA512(key = c, data = 0x00 || k || ser32(i + 2^31))
-         k = I[0:32], c = I[32:64]
-key:     ed25519.NewKeyFromSeed(k) at the end of the path
-```
-
-Ed25519 under SLIP-0010 has hardened children only, so every index is hardened (written i') and lies below 2^31. The root seed is the 32-byte seed of an existing Ed25519 key file, the first half of the 64-byte private key the keystore holds. The root holder ID R is the holder ID of the root key itself, `blake2b(signature type || root public key)`. The implementation is checked against the test vectors of SLIP-0010 (the formula above reproduces its ed25519 test vector 1).
-
-### 2.2 The paths
-
-The data of a key (a chain ID, a timestamp, an output index) is cut into indexes below 2^31:
-
-- **chain ID:** its first 7 bytes, as c1 = bytes 0-3 read big-endian with the top bit cleared (31 bits) and c2 = bytes 4-6 (24 bits);
-- **timestamp:** the 5 bytes at the head of the transaction ID, a 4-byte slot and a tick below 128, 39 bits in all (2^39 ticks of 80 ms, about 1,394 years). A path index holds 31 bits, so it is cut into the slot (31 bits, 2^31 slots of 10.24 s, about 697 years) and the tick (7 bits);
-- **output index:** as it is (8 bits).
-
-| Key | Path | Used for |
-|-----|------|----------|
-| output key K(o) | m / P' / 0' / c1' / c2' / slot' / tick' / idx' | locks chain output o: o is spent by K(o) |
-| command key C(t) | m / P' / 1' / c1' / c2' / slot' / tick' | signs one controller command whose request transaction has timestamp t (section 6.1); c1, c2 of the sequencer's chain ID |
-| landing key | m / P' / 2' / c1' / c2' | the first key of a new controller under succession (section 6.4) |
-
-P is Proxima's purpose index, a constant fixed in the code (proposed: 5263951, "PRO" in ASCII). For K(o):
-
-- **c1, c2** come from the chain-ID field, argument 0 of the output's chain constraint: the chain ID, or 24 zero bytes on a chain origin (so c1 = c2 = 0), where the chain ID does not exist yet (it is a hash of the origin output's ID, which covers the lock the key determines).
-- **slot, tick** are the timestamp of the transaction producing o.
-- **The output index** is o's index in that transaction.
-
-The producer knows all three before it signs, since none depends on the transaction ID; a spender reads all three off the output and its ID. So the key of any output is one derivation away, with no search and no stored state: a node that restarts reads its chain output and computes the key that spends it.
-
-**Why the timestamp, not the transition counter.** A sequencer often extends the same chain output several times in a slot, so outputs of one height appear at several ticks. Keyed by the counter they would all be locked to the same key, and spending one would publish the key of the others. Keyed by the timestamp each gets its own. Two outputs of one chain at the same tick (two transactions extending the same predecessor at the same tick, at most one of which survives) share a key; the survivor is spent by the next transition shortly after.
-
-**Why the chain ID.** One root may control several sequencers and many other chains, and is often the operator's wallet key too. With the chain ID in the path no two chains share a key. The path takes 55 bits of it; two chains of one root share a key only if those bits are equal and they also have outputs at the same tick and index. Chain IDs are hashes, so for a root with 1,000 chains the chance of equal 55-bit prefixes is about 10^-11, before the tick and index must also coincide; chains of different roots never matter, since their paths start from different seeds. Chain origins have no chain ID; two origins of one root share a key only if created at the same tick at the same output index, which a wallet never does: it stamps its transactions at distinct ticks.
-
-**Why the existing key can be the root.** An Ed25519 private key is a seed; the signing scalar is the clamped first half of SHA-512 of the seed. Recovering the private key from the public key yields the scalar, never the seed, which only a SHA-512 preimage would give, and SLIP-0010 starts from the seed through HMAC-SHA512. The root's public key has been published for months by every existing sequencer, and that remains harmless for the derived keys. No new key file is needed, and an operator keeps the keystore, passphrase and backups they already have. A classical theft of the key file gives everything, as today.
-
-**Only private (hardened) derivation.** Nobody can compute a derived public key without the root seed, so the scheme publishes nothing beyond each key at its single use.
+Moved to `kb/pqai/pqai.md`, section 3 (the function, the paths of the output keys K(o), the command keys C(t) and the landing keys, and why the timestamp, the chain ID and the existing key as root), which now holds it for every chained account.
 
 ## 3. The ledger: the VRF key split of upgrade 9
 
@@ -67,7 +25,7 @@ Library upgrade 9 removes the obstacle (`kb/library_upgrade9.md`, section 3.9):
 - the controller, the holder of the output's `sigLock`, may change at any transition and resets nothing; the output stays a `sigLock` and the predecessor a sequencer output;
 - at migration, the successor of a predecessor from before the upgrade's slot carries the signer's public key as its VRF key; a chain origin chooses its VRF key freely, and `proxi node seq init` writes the controller's public key.
 
-Every existing chain's VRF key will therefore be its current controller key, which is the root of section 2. **The VRF key stays the root key**, not a derived one: moving to another would be a VRF key change, resetting the capital fields for a period and gaining nothing, since the root's public key is published already. A new chain does the same, so one key file still holds everything.
+Every existing chain's VRF key will therefore be its current controller key, which is the root of `pqai.md`, section 3. **The VRF key stays the root key**, not a derived one: moving to another would be a VRF key change, resetting the capital fields for a period and gaining nothing, since the root's public key is published already. A new chain does the same, so one key file still holds everything.
 
 **The VRF key is long-lived and published.** That is acceptable. A recovered VRF key signs nothing on a rotating chain, and it cannot grind, since an ECVRF output is unique per key and message. It only lets the attacker compute that chain's draws before its branches appear (upgrade 9, section 3.9). A recovered root key does sign as R, so no output should stay locked to R itself once its owner rotates (section 10); it reveals nothing about the derived keys.
 
@@ -160,7 +118,7 @@ Nothing beyond the master's holder ID: it reads the master from the lock to auth
 
 ### 6.4 Succession (not built)
 
-`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, the holder of the new root's landing key for the chain (section 2.2), and the new root's holder ID R'; the handoff milestone locks to `rootLock(L)` under R'; the new node accepts an output locked to its landing key at start-up (5.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
+`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, the holder of the new root's landing key for the chain (`pqai.md`, section 3.2), and the new root's holder ID R'; the handoff milestone locks to `rootLock(L)` under R'; the new node accepts an output locked to its landing key at start-up (5.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
 
 ## 7. The ingate
 
@@ -210,7 +168,7 @@ Rotation could start after step 2 with `sigLock`, before the upgrade of step 3, 
 | Ledger | after upgrade 9 (section 3): one library upgrade with `rootLock` (one new symbol) and the bodies of `delegateLock` and `_sequencerKeyFixed` replaced (section 4.2) |
 | Ingate | sequencer transactions keyed by sequencer chain ID; controllers read from `rootLock` and delegation locks (section 7) |
 | `ledger` (Go) | the `rootLock` constraint; the delegate lock's master from its argument; wallet classifiers and `AddSimpleInput` accept `rootLock` |
-| `ledger/txbuildercore` | SLIP-0010 for Ed25519 from a proven library (or the standard library's HMAC-SHA512) with its test vectors and the paths of section 2.2, shared by node and wallet; `rootLock` and the new delegation lock in the compose recipes |
+| `ledger/txbuildercore` | SLIP-0010 for Ed25519 from a proven library (or the standard library's HMAC-SHA512) with its test vectors and the paths of `pqai.md`, section 3.2, shared by node and wallet; `rootLock` and the new delegation lock in the compose recipes |
 | `sequencer/txbuilder_seq` | signing with K(o), successor under `rootLock`, VRF with the root key; commands 1 and 2 checked against C(t); askstop reads the master from the lock |
 | `sequencer/v3` | start-up check (5.2), `rotate_keys` |
 | `proxi node seq` | `withdraw`, `set`: two-step funding with C(t); `init`: the origin under `rootLock` when rotating; `info`: the rotating controller |

@@ -32,16 +32,59 @@ The chain constraint does not care about the lock: it guarantees the account's i
 | indexing under a stable ID | the holder ID changes at every transition; the owner must still list all its accounts with one query | 5 |
 | key changes for chains others may move | a delegation is moved by its target sequencer, which must not be able to choose or change the owner's key | 6 |
 
-## 3. Key derivation conventions
+## 3. Key derivation
 
-The derivation is that of `seq_key_rotation.md`, section 2, unchanged: **SLIP-0010 for Ed25519**, hardened indexes only, from the 32-byte seed of the existing key file. In short:
+The derivation is a deterministic, well-known, platform-independent function of the root seed (decided 2026-12-04), its data the chain ID and the timestamp of the transaction (decided 2026-12-05). It was first written for sequencers in `seq_key_rotation.md` and applies unchanged to every chained account.
 
-- **The root seed** is the seed of an existing Ed25519 key file. Recovering a private key from a public key yields the signing scalar, never the seed, so the root's published public key reveals nothing about derived keys. No new key file is needed.
-- **The key index** of a chain output is its **timestamp**: the 5 bytes at the head of the producing transaction's ID, a 4-byte slot and a tick, about 1,394 years of ticks. Every output has one, the producer knows it before signing and anyone reads it off the output ID. Two outputs of one chain with the same timestamp are conflicting transitions of one predecessor, at most one of which survives, and the survivor is spent soon after.
-- **The chain ID** enters the path too, as integers: its first 7 bytes cut into a 31-bit and a 24-bit index. Without it, two chains of one root with outputs at the same tick would share a key, and spending one would publish the other's. On a chain origin the chain ID does not exist yet (it hashes the origin's output ID, which covers the lock), so the path uses zeros and adds the output index.
-- **Path:** `m / P' / 0' / c1' / c2' / slot' / tick' / idx'`, P a Proxima purpose constant. The sequencer's command keys and landing keys use paths 1 and 2 (`seq_key_rotation.md`, sections 6.1 and 6.4).
+### 3.1 The function
 
-Warnings the wallet and the node must give:
+Keys are derived with **SLIP-0010 for Ed25519** (SatoshiLabs; the hierarchical derivation of BIP-32 adapted to Ed25519): deterministic, published with test vectors, and implemented by wallet libraries in Go, Rust and JavaScript and by hardware wallets, so the derivation is proven code shared with other projects rather than Proxima's own. A key is the root seed plus a path of indexes:
+
+```
+master:  I = HMAC-SHA512(key = "ed25519 seed", data = root seed)
+         k = I[0:32], c = I[32:64]
+child i: I = HMAC-SHA512(key = c, data = 0x00 || k || ser32(i + 2^31))
+         k = I[0:32], c = I[32:64]
+key:     ed25519.NewKeyFromSeed(k) at the end of the path
+```
+
+Ed25519 under SLIP-0010 has hardened children only, so every index is hardened (written i') and lies below 2^31. The root seed is the 32-byte seed of an existing Ed25519 key file, the first half of the 64-byte private key the keystore holds. The root holder ID R is the holder ID of the root key itself, `blake2b(signature type || root public key)`. The implementation is checked against the test vectors of SLIP-0010 (the formula above reproduces its ed25519 test vector 1).
+
+### 3.2 The paths
+
+The data of a key (a chain ID, a timestamp, an output index) is cut into indexes below 2^31:
+
+- **chain ID:** its first 7 bytes, as c1 = bytes 0-3 read big-endian with the top bit cleared (31 bits) and c2 = bytes 4-6 (24 bits);
+- **timestamp:** the 5 bytes at the head of the transaction ID, a 4-byte slot and a tick below 128, 39 bits in all (2^39 ticks of 80 ms, about 1,394 years). A path index holds 31 bits, so it is cut into the slot (31 bits, 2^31 slots of 10.24 s, about 697 years) and the tick (7 bits);
+- **output index:** as it is (8 bits).
+
+| Key | Path | Used for |
+|-----|------|----------|
+| output key K(o) | m / P' / 0' / c1' / c2' / slot' / tick' / idx' | locks chain output o: o is spent by K(o) |
+| command key C(t) | m / P' / 1' / c1' / c2' / slot' / tick' | signs one controller command whose request transaction has timestamp t (`seq_key_rotation.md`, section 6.1); c1, c2 of the sequencer's chain ID |
+| landing key | m / P' / 2' / c1' / c2' | the first key of a new controller under succession (`seq_key_rotation.md`, section 6.4) |
+
+P is Proxima's purpose index, a constant fixed in the code (proposed: 5263951, "PRO" in ASCII). For K(o):
+
+- **c1, c2** come from the chain-ID field, argument 0 of the output's chain constraint: the chain ID, or 24 zero bytes on a chain origin (so c1 = c2 = 0), where the chain ID does not exist yet (it is a hash of the origin output's ID, which covers the lock the key determines).
+- **slot, tick** are the timestamp of the transaction producing o.
+- **The output index** is o's index in that transaction.
+
+The producer knows all three before it signs, since none depends on the transaction ID; a spender reads all three off the output and its ID. So the key of any output is one derivation away, with no search and no stored state: a node that restarts reads its chain output and computes the key that spends it.
+
+**Why the timestamp, not the transition counter.** A sequencer often extends the same chain output several times in a slot, so outputs of one height appear at several ticks. Keyed by the counter they would all be locked to the same key, and spending one would publish the key of the others. Keyed by the timestamp each gets its own. Two outputs of one chain at the same tick (two transactions extending the same predecessor at the same tick, at most one of which survives) share a key; the survivor is spent by the next transition shortly after.
+
+**Why the chain ID.** One root may control several sequencers and many other chains, and is often the operator's wallet key too. With the chain ID in the path no two chains share a key. The path takes 55 bits of it; two chains of one root share a key only if those bits are equal and they also have outputs at the same tick and index. Chain IDs are hashes, so for a root with 1,000 chains the chance of equal 55-bit prefixes is about 10^-11, before the tick and index must also coincide; chains of different roots never matter, since their paths start from different seeds. Chain origins have no chain ID; two origins of one root share a key only if created at the same tick at the same output index, which a wallet never does: it stamps its transactions at distinct ticks.
+
+**Why the existing key can be the root.** An Ed25519 private key is a seed; the signing scalar is the clamped first half of SHA-512 of the seed. Recovering the private key from the public key yields the scalar, never the seed, which only a SHA-512 preimage would give, and SLIP-0010 starts from the seed through HMAC-SHA512. The root's public key has been published for months by every existing sequencer, and that remains harmless for the derived keys. No new key file is needed, and an operator keeps the keystore, passphrase and backups they already have. A classical theft of the key file gives everything, as today.
+
+**A stored key index.** On a chain others move (section 6) the current output was not produced by the owner, so its own timestamp and index say nothing about the owner's key. The key field then stores the timestamp t and output index i of the output the owner produced to set the key (the chain origin, or an owner command request), and the key is derived with them in place of the output's own. The chain-ID part is the chain ID, or zeros when that output was the chain origin; a reader that cannot tell tries the chain ID first, then zeros: at most two derivations, and a holder comparison decides.
+
+**Only private (hardened) derivation.** Nobody can compute a derived public key without the root seed, so the scheme publishes nothing beyond each key at its single use.
+
+### 3.3 Warnings
+
+The wallet and the node must warn about:
 
 - **Reusing a key across accounts.** A key derived for one chain and used to lock an output of another, or the root key used to lock a rotating chain's output, makes one publication expose both. The wallet never does it, and `proxi` refuses a lock it did not derive for that output.
 - **The root as an everyday key.** The root may also be the wallet's ordinary `sigLock` key, and then its public key is published at its first spend. That is harmless for the derived keys, but funds left under the root's own `sigLock` stay exposed. A wallet that opts in moves them into a chained account (section 8.3).
@@ -78,7 +121,7 @@ Three options for the new `$6`, the **key field**:
 | Option | Content | For | Against |
 |--------|---------|-----|---------|
 | A. bit field | a 4-byte number, bit 0 = rotating | fixed size, trivial to check | no room for the 5-byte key index of section 6 |
-| B. prefix byte | empty, or a mode byte, optionally followed by a 5-byte timestamp | short, cheap to parse with `slice`, carries the key index | a new mode needs a new body |
+| B. prefix byte | empty, or a mode byte, optionally followed by a 5-byte timestamp and an output index | short, cheap to parse with `slice`, carries the key index | a new mode needs a new body |
 | C. tuple | a serialized tuple, element 0 the mode, further elements free | extensible without a rule change | longer, and a free element is a free field on every chain (see below) |
 
 **Recommended: B**, with these values:
@@ -87,7 +130,7 @@ Three options for the new `$6`, the **key field**:
 |------|---------|-----------------|
 | empty | fixed key, today's behaviour | the root key, or whatever key the lock names |
 | `0x01` | rotating, key index implicit | K(chain ID, timestamp of o) |
-| `0x02` ‖ t (5 bytes) | rotating, key index explicit | K(chain ID, t); for chains others move (section 6) |
+| `0x02` ‖ t (5 bytes) ‖ i (1 byte) | rotating, key index stored | the key of 3.2 with slot, tick and index from t and i, the chain ID or zeros; for chains others move (section 6) |
 
 Option C is rejected for the reason of library upgrade 5: a free element on an output others may produce is a free field others may fill. Any value the rule does not interpret is a value an attacker can push onto someone else's chain.
 
@@ -157,16 +200,16 @@ A delegation is a chain whose master is the owner, but its outputs are produced 
 
 | Option | How | Verdict |
 |--------|-----|---------|
-| A. stored key index, changed only by the owner | the key field holds `0x02 ‖ t`; the lock pins it on every transition the owner did not authorise; an owner command rotates it | **recommended** |
+| A. stored key index, changed only by the owner | the key field holds `0x02 ‖ t ‖ i`; the lock pins it on every transition the owner did not authorise; an owner command rotates it | **recommended** |
 | B. search | the wallet derives K(chain ID, t) for t going back from the current timestamp until a holder matches | rejected: up to 2^39 candidates, no bound, and a sequencer could make it slow on purpose |
 | C. counter of owner actions | the key field holds n; the key is K(chain ID, n) | works, slightly shorter; the timestamp is preferred so that one derivation serves all chains |
 | D. master key fixed for the delegation's life | the master writes the key index once, at delegation; it never changes | the starting point of A: enough while the master never acts before the delegation ends |
 
 ### 6.3 Option A for delegations
 
-- **At delegation** (the origin, signed by the owner's wallet): the master is holder(K) with K the origin's key, `$6 = 0x02 ‖ t0` with t0 the origin's timestamp; index values `(R, target)`; the master's holder in `delegateLock`'s argument after the cut (the 2-byte argument of today keeps today's meaning).
+- **At delegation** (the origin, signed by the owner's wallet): the master is holder(K) with K the origin's key, `$6 = 0x02 ‖ t0 ‖ i0` with t0 and i0 the origin's timestamp and output index; index values `(R, target)`; the master's holder in `delegateLock`'s argument after the cut (the 2-byte argument of today keeps today's meaning).
 - **Target transitions**: `delegateLock`'s target path already pins the lock and the index values byte for byte; it also pins `$6`. The sequencer can change neither.
-- **Owner commands that keep the delegation alive** (the partial withdrawal of 6.4, and an askstop if the delegation is not ended at once): the request is signed by the current master K(chain ID, t), whose key it publishes. Its guarantor (the ensure constraint on the request) requires the delegation's successor to carry the new master holder(K(chain ID, t_r)) and `$6 = 0x02 ‖ t_r`, t_r the request's own timestamp, which the guarantor reads from its own output ID, so the request needs to carry only the new holder. `delegateLock`'s target path lets the master and `$6` change only when such a request is consumed in the same transaction. The published key is worthless as soon as the transition is final.
+- **Owner commands that keep the delegation alive** (the partial withdrawal of 6.4, and an askstop if the delegation is not ended at once): the request is signed by the current master, the key of the stored t and i, whose key it publishes. Its guarantor (the ensure constraint on the request) requires the delegation's successor to carry the new master, holder of the key of the request output itself (its timestamp t_r and index i_r, with the chain ID), and `$6 = 0x02 ‖ t_r ‖ i_r`, which the guarantor reads from its own output ID, so the request needs to carry only the new holder. `delegateLock`'s target path lets the master and `$6` change only when such a request is consumed in the same transaction. The published key is worthless as soon as the transition is final.
 - **Top-ups** need no master since upgrade 7 and must never be sent from the master key. They do not rotate anything.
 - **The master unlock** (ending or re-delegating) is signed by the current master and ends that master's role: a re-delegation writes a new master and t.
 
@@ -261,7 +304,7 @@ That document stays the detailed sequencer design (commands, ingate, exposure wi
 | Topic | `seq_key_rotation.md` | This document |
 |-------|-----------------------|---------------|
 | knowing that a chain rotates | the lock type (`rootLock`) | the key field in `chain()`'s `$6` (4), plus the lock |
-| a delegation master's key index | timestamp and output index of the master's output, in `delegateLock`'s argument | `0x02 ‖ t` in the key field, pinned by the target path, rotated by the guarantor (6) |
+| a delegation master's key index | timestamp and output index of the master's output, in `delegateLock`'s argument | `0x02 ‖ t ‖ i` in the key field, pinned by the target path, rotated by the guarantor (6) |
 | a master acting on a live delegation | the key stays published until the delegation ends | rotated by the command's guarantor |
 | the lock's name | `rootLock` | `sigLockRotating` (open) |
 | switching on | node config key, `rotate_keys` | node config or sequencer data (open, 8.1) |
