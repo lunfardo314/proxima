@@ -432,7 +432,7 @@ frozen after the 2026-11-17 exploit at slot 357000. The next,
 [`kb/library_upgrade9.md`](kb/library_upgrade9.md) (the branch lottery: an
 eligibility gate, a fixed bonus on top of chain inflation and a capital-weighted
 lottery among eligible branches), is a spec out for feedback, not built.
-[`kb/seq_key_rotation.md`](kb/seq_key_rotation.md) specifies key rotation for
+[`kb/pqai/seq_key_rotation.md`](kb/pqai/seq_key_rotation.md) specifies key rotation for
 chain accounts (every chain output locked to its own SLIP-0010 key, `rootLock`),
 for a library upgrade after 9; not built.
 [`kb/oracle_data.md`](kb/oracle_data.md) specifies oracle data, a node release
