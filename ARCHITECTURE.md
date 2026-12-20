@@ -432,9 +432,12 @@ frozen after the 2026-11-17 exploit at slot 357000. The next,
 [`kb/library_upgrade9.md`](kb/library_upgrade9.md) (the branch lottery: an
 eligibility gate, a fixed bonus on top of chain inflation and a capital-weighted
 lottery among eligible branches), is a spec out for feedback, not built.
-[`kb/pqai/seq_key_rotation.md`](kb/pqai/seq_key_rotation.md) specifies key rotation for
-chain accounts (every chain output locked to its own SLIP-0010 key, `rootLock`),
-for a library upgrade after 9; not built.
+[`kb/pqai/pqai.md`](kb/pqai/pqai.md) is the master spec for quantum-resistant accounts:
+chained accounts whose key rotates at every transition (SLIP-0010 keys, a key field
+in the chain constraint, indexing under the root holder ID), applied to sequencers,
+delegations, wallets and foundries over several releases; a draft, not built. The
+sequencer sub-spec, [`kb/pqai/seq_key_rotation.md`](kb/pqai/seq_key_rotation.md), is to
+be rewritten from it.
 [`kb/oracle_data.md`](kb/oracle_data.md) specifies oracle data, a node release
 with no activation slot: sequencers declare key/value pairs (votes, for now) in
 their outputs, every branch may commit on its stem to the table its delta
