@@ -113,6 +113,7 @@ func TestTxBuilder_SignED25519(t *testing.T) {
 func TestTxBuilder_UnlockReference(t *testing.T) {
 	txb := txbuildercore.New(0)
 	var txid base.TransactionID
+	txid[base.LedgerTimeByteLength] = 1 // two outputs
 	oid0 := base.MustNewOutputID(txid, 0)
 	oid1 := base.MustNewOutputID(txid, 1)
 	txb.ConsumeOutput([]byte{0x80}, oid0)

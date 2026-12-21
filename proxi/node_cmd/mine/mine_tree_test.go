@@ -26,6 +26,7 @@ func treeTip(height uint64, who byte, slot ...uint32) *mineTip {
 	}
 	var txid base.TransactionID
 	copy(txid[:base.LedgerTimeByteLength], base.T(s, 1).Bytes())
+	txid[base.LedgerTimeByteLength] = 1 // a transit has two outputs or more
 	txid[len(txid)-1] = who
 	txid[len(txid)-2] = byte(height)
 	return &mineTip{

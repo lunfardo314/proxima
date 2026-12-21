@@ -245,8 +245,10 @@ func (sd *SequencerData) SetAlternativeTarget(id *base.ChainID) *SequencerData {
 	return sd
 }
 
+// InflationProfitMarginPromille is the sequencer's cut, at most 1000: the data on the chain is
+// free JSON, and callers subtract the cut from 1000.
 func (sd *SequencerData) InflationProfitMarginPromille() uint16 {
-	return sd.ProfitPromille
+	return min(sd.ProfitPromille, 1000)
 }
 
 func (sd *SequencerData) SetSeqProfitMarginPromille(margin uint16) *SequencerData {

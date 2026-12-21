@@ -78,6 +78,7 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 		raw, _ := cmd.Flags().GetString("json")
 		parsed, err := seqdata.FromBytes([]byte(raw))
 		glb.AssertNoError(err)
+		glb.Assertf(parsed.ProfitPromille <= 1000, "sequencer cut must be 0-1000 promille")
 		newSD = &parsed
 		changed = true
 	}

@@ -409,7 +409,7 @@ func StartupForkReachable(store global.StoreReader, localCommittedSlot uint32, l
 				}
 			}
 			oldest := branches[0]
-			if currentSlot-oldest.Slot() > maxSyncSlotsBehind() {
+			if saturatingSub(currentSlot, oldest.Slot()) > maxSyncSlotsBehind() {
 				log.Log().Warnf("[%s] startup fork check: no committed branch on the canonical lineage within %d slots — DB is on an UNREACHABLE fork",
 					Name, maxSyncSlotsBehind())
 				return false
@@ -508,8 +508,8 @@ func (s *Sync) findCommonStartSlot(target base.TransactionID, lrbSlot, currentSl
 		for i := len(branches) - 1; i >= 0; i-- {
 			if _, committed := multistate.FetchRootRecord(s.StateStore(), branches[i]); committed {
 				common := branches[i].Slot()
-				if currentSlot-common > maxSyncSlotsBehind() {
-					s.refuseSync(currentSlot-common, "latest common branch")
+				if saturatingSub(currentSlot, common) > maxSyncSlotsBehind() {
+					s.refuseSync(saturatingSub(currentSlot, common), "latest common branch")
 					return 0, false
 				}
 				return common, true
@@ -517,8 +517,8 @@ func (s *Sync) findCommonStartSlot(target base.TransactionID, lrbSlot, currentSl
 		}
 		// no common branch in this window — step to an older, overlapping one
 		oldest := branches[0]
-		if currentSlot-oldest.Slot() > maxSyncSlotsBehind() {
-			s.refuseSync(currentSlot-oldest.Slot(), "no common branch within the sync horizon")
+		if saturatingSub(currentSlot, oldest.Slot()) > maxSyncSlotsBehind() {
+			s.refuseSync(saturatingSub(currentSlot, oldest.Slot()), "no common branch within the sync horizon")
 			return 0, false
 		}
 		if oldest == toBranch {
@@ -559,6 +559,7 @@ func (s *Sync) refuseSync(slotsBehind uint32, what string) {
 		"too old to forward-sync onto the live lineage; restore from a younger snapshot.", Name, what, slotsBehind, maxSyncSlotsBehind())
 }
 
+// saturatingSub is a - b, 0 when b is ahead: the local clock may lag the committed slots.
 func saturatingSub(a, b uint32) uint32 {
 	if a < b {
 		return 0
@@ -706,8 +707,8 @@ func (s *Sync) syncTick() {
 		s.branchList = nil
 		s.refused = false
 		currentSlot := ledger.TimeNow().Slot
-		if currentSlot-healthySlot > maxSyncSlotsBehind() {
-			s.refuseSync(currentSlot-healthySlot, "latest committed branch")
+		if saturatingSub(currentSlot, healthySlot) > maxSyncSlotsBehind() {
+			s.refuseSync(saturatingSub(currentSlot, healthySlot), "latest committed branch")
 			return
 		}
 		common, ok := s.findCommonStartSlot(target, healthySlot, currentSlot)

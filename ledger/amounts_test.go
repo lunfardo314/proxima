@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -153,4 +154,23 @@ func TestAmountsAddToVector(t *testing.T) {
 		}
 		require.EqualValues(t, want, sum[int(AmountIndexFrozenCoverage)+i], "frozen coverage at %d", i)
 	}
+}
+
+// Negative amounts, as frozen coverage taken off a sequencer, may bring a sum down to exactly
+// MinInt64, and any amount below it is an overflow, one below included.
+func TestAmountsAddToVectorNegative(t *testing.T) {
+	const cell = int(AmountIndexFrozenCoverage)
+	minusOne := make([]int64, cell+1)
+	minusOne[cell] = -1
+	a := NewAmounts(minusOne...)
+
+	sum := make([]int64, cell+1)
+	sum[cell] = math.MinInt64 + 1
+	require.False(t, a.AddToVector(sum))
+	require.EqualValues(t, math.MinInt64, sum[cell])
+	require.True(t, a.AddToVector(sum))
+
+	sum[cell] = 5
+	require.False(t, a.AddToVector(sum))
+	require.EqualValues(t, 4, sum[cell])
 }

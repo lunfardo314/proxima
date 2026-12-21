@@ -81,6 +81,7 @@ func TestMineRewardWatch(t *testing.T) {
 	target[0] = 0x77
 	var txid base.TransactionID
 	txid[0] = 1
+	txid[base.LedgerTimeByteLength] = 1 // the transit has two outputs
 	oid := base.MustNewOutputID(txid, 1)
 	present := true
 	f.m.outputData = func(id *base.OutputID) ([]byte, error) {

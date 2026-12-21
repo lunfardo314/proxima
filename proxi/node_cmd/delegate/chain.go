@@ -56,6 +56,32 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	client := glb.GetClient()
 	oIn, _, err := client.GetChainOutput(chainID)
 	glb.AssertNoError(err)
+	tagAlongSeqID := glb.GetTagAlongSequencerID()
+	glb.Assertf(tagAlongSeqID != nil, "tag-along sequencer not specified")
+	feeAmount, err := glb.GetRequiredTagAlongFee(*tagAlongSeqID)
+	if err != nil {
+		glb.Infof("error getting tag-along fee: %s", err)
+		return
+	}
+	glb.Verbosef("tag-along fee: %s", util.Prox(feeAmount))
+
+	// the wallet outputs --add takes, selected first: change too small for an output of its
+	// own joins the amount added, which the checks and the estimate below are made on
+	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
+	var walletOutputs []*ledger.OutputWithID
+	remainder := uint64(0)
+	if addAmount > 0 {
+		var inWallet, sumIn uint64
+		walletOutputs, _, inWallet, err = client.GetTransferableOutputs(walletData.Account, 254)
+		glb.AssertNoError(err)
+		glb.Assertf(inWallet >= feeAmount && addAmount <= inWallet-feeAmount, "wallet holds %s, not enough to add %s and pay the tag-along fee %s",
+			util.Prox(inWallet), util.Prox(addAmount), util.Prox(feeAmount))
+		need := addAmount + feeAmount
+		walletOutputs, sumIn = glb.TakeOutputs(walletOutputs, need)
+		dust := glb.DustChange(sumIn, need, walletHolderID, "the delegation")
+		addAmount += dust
+		remainder = sumIn - need - dust
+	}
 	// what the target will freeze: the chain's balance plus what --add brings
 	delegatedAmount := oIn.Output.TokenBalance() + addAmount
 
@@ -73,15 +99,6 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 		glb.Assertf(err == nil, "failed parsing target chainID: %v", err)
 		warnIfDecommissioning(targetSeqID)
 	}
-
-	tagAlongSeqID := glb.GetTagAlongSequencerID()
-	glb.Assertf(tagAlongSeqID != nil, "tag-along sequencer not specified")
-	feeAmount, err := glb.GetRequiredTagAlongFee(*tagAlongSeqID)
-	if err != nil {
-		glb.Infof("error getting tag-along fee: %s", err)
-		return
-	}
-	glb.Verbosef("tag-along fee: %s", util.Prox(feeAmount))
 
 	lib := glb.GetTxLibrary()
 	consts := glb.GetLedgerConstants()
@@ -114,7 +131,6 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	inflation := evalChainInflationMultiStep(client, oIn.Output.TokenBalance(), oIn.ID.Slot(), 1)
 
 	// Wasm-style build via txbuildercore + helpers.
-	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
 	txb := txbuildercore.New(0)
 
 	// Consume the predecessor chain output as input 0.
@@ -139,34 +155,18 @@ func runDelegationSubmitCmd(cmd *cobra.Command, args []string) {
 	// wallet input carries its own signature unlock rather than referencing
 	// input 0, which it could not do when input 0 is a delegateLock (reference
 	// unlock holds only within one lock kind).
-	remainder := uint64(0)
-	if addAmount > 0 {
-		walletOutputs, _, inWallet, err := client.GetTransferableOutputs(walletData.Account, 254)
-		glb.AssertNoError(err)
-		need := addAmount + feeAmount
-		glb.Assertf(inWallet >= need, "wallet holds %s, need %s to add %s plus the tag-along fee",
-			util.Prox(inWallet), util.Prox(need), util.Prox(addAmount))
-		sumIn := uint64(0)
-		for i, in := range walletOutputs {
-			b := in.Output.Bytes()
-			txb.ConsumeOutput(b, in.ID)
-			consumedBytes = append(consumedBytes, b)
-			sumIn += in.Output.TokenBalance()
-			// input 0 is the delegation, so wallet inputs start at 1 and
-			// reference the signature unlock already placed there
-			if i == 0 {
-				txb.PutSignatureUnlock(1)
-			} else {
-				err = txb.PutUnlockReference(byte(i+1), ledger.ConstraintIndexLock, 1)
-				glb.AssertNoError(err)
-			}
-			if sumIn >= need {
-				break
-			}
+	for i, in := range walletOutputs {
+		b := in.Output.Bytes()
+		txb.ConsumeOutput(b, in.ID)
+		consumedBytes = append(consumedBytes, b)
+		// input 0 is the delegation, so wallet inputs start at 1 and
+		// reference the signature unlock already placed there
+		if i == 0 {
+			txb.PutSignatureUnlock(1)
+		} else {
+			err = txb.PutUnlockReference(byte(i+1), ledger.ConstraintIndexLock, 1)
+			glb.AssertNoError(err)
 		}
-		dust := glb.DustChange(sumIn, need, walletHolderID, "the delegation")
-		addAmount += dust
-		remainder = sumIn - need - dust
 	}
 
 	// Compose the new delegation chain transition output.

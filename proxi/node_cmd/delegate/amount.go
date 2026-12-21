@@ -49,31 +49,12 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 	var err error
 	var targetSeqID base.ChainID
 
-	amountInt, err := strconv.Atoi(args[0])
+	// 63 bits: the ledger's amounts are non-negative int64
+	amount, err := strconv.ParseUint(args[0], 10, 63)
 	glb.AssertNoError(err)
-	amount := uint64(amountInt)
 
-	requiredCut := delegatorCut(cmd)
-	if targetChainIDStr == "" {
-		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, amount, nil)
-		glb.AssertNoError(err)
-	} else {
-		targetSeqID, err = base.ChainIDFromHexString(targetChainIDStr)
-		glb.Assertf(err == nil, "failed parsing target chainID: %v", err)
-		warnIfDecommissioning(targetSeqID)
-	}
-
-	consts := glb.GetLedgerConstants()
 	client := glb.GetClient()
-
-	ti, err := client.GetSequencerTargetInfo(targetSeqID)
-	glb.Assertf(err == nil, "cannot retrieve target info for %s: %v", targetSeqID.StringShort(), err)
-	assertRoomFor(targetSeqID, ti, amount)
-
-	nowSlot := glb.GetLedgerTimeNow().Slot
-	est := estimateDelegation(consts, client, ti, amount, byte(consts.DelegationMaxFrozenEpochs), requiredCut, targetSeqID, nowSlot)
-	effCut := confirmDelegationEstimate(est, amount, requiredCut, targetSeqID)
-
+	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
 	tagAlongSeqID := glb.GetTagAlongSequencerID()
 	glb.Assertf(tagAlongSeqID != nil, "tag-along sequencer not specified")
 	feeAmount, err := glb.GetRequiredTagAlongFee(*tagAlongSeqID)
@@ -82,22 +63,6 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 		return
 	}
 	glb.Verbosef("tag-along fee: %s", util.Prox(feeAmount))
-
-	ts := glb.GetLedgerTimeNow()
-	if ts.IsSlotBoundary() {
-		ts = ts.AddTicks(10)
-	}
-	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
-	minimumAmount, err := consolidator.MinDelegationAmount(client, glb.GetTxLibrary(), consts, txbuildercore.DelegationInitOutputParams{
-		Amount:               amount,
-		MasterID:             walletHolderID,
-		Target:               targetSeqID,
-		RequiredInflationCut: effCut,
-		StartSlot:            ts.Slot,
-	})
-	glb.AssertNoError(err)
-	glb.Assertf(amount >= minimumAmount, "amount %s is too small: a new delegation must hold at least %s (the minimum inflatable amount or the storage deposit of the delegation output, whichever is larger)",
-		util.Prox(amount), glb.ProxAndMotes(minimumAmount))
 
 	needed := amount + feeAmount
 	res, err := client.GetOutputsForControllerID(walletData.Account.ControllerID(), apiclient.GetOutputsParams{
@@ -111,11 +76,43 @@ func runDelegateAmountCmd(cmd *cobra.Command, args []string) {
 	glb.PrintLRB(&res.LRBID)
 	walletOutputs := res.Outputs
 	glb.Assertf(res.AvailableAmount >= needed, "not enough tokens. Needed %s, got %s", util.Prox(needed), util.Prox(res.AvailableAmount))
-	sumIn := uint64(0)
-	for _, o := range walletOutputs {
-		sumIn += o.Output.TokenBalance()
-	}
+	sumIn := glb.SumBalances(walletOutputs)
 	amount += glb.DustChange(sumIn, needed, walletHolderID, "the delegation")
+
+	requiredCut := delegatorCut(cmd)
+	if targetChainIDStr == "" {
+		targetSeqID, err = chooseRandomSequencerForDelegation(requiredCut, amount, nil)
+		glb.AssertNoError(err)
+	} else {
+		targetSeqID, err = base.ChainIDFromHexString(targetChainIDStr)
+		glb.Assertf(err == nil, "failed parsing target chainID: %v", err)
+		warnIfDecommissioning(targetSeqID)
+	}
+
+	consts := glb.GetLedgerConstants()
+
+	ti, err := client.GetSequencerTargetInfo(targetSeqID)
+	glb.Assertf(err == nil, "cannot retrieve target info for %s: %v", targetSeqID.StringShort(), err)
+	assertRoomFor(targetSeqID, ti, amount)
+
+	nowSlot := glb.GetLedgerTimeNow().Slot
+	est := estimateDelegation(consts, client, ti, amount, byte(consts.DelegationMaxFrozenEpochs), requiredCut, targetSeqID, nowSlot)
+	effCut := confirmDelegationEstimate(est, amount, requiredCut, targetSeqID)
+
+	ts := glb.GetLedgerTimeNow()
+	if ts.IsSlotBoundary() {
+		ts = ts.AddTicks(10)
+	}
+	minimumAmount, err := consolidator.MinDelegationAmount(client, glb.GetTxLibrary(), consts, txbuildercore.DelegationInitOutputParams{
+		Amount:               amount,
+		MasterID:             walletHolderID,
+		Target:               targetSeqID,
+		RequiredInflationCut: effCut,
+		StartSlot:            ts.Slot,
+	})
+	glb.AssertNoError(err)
+	glb.Assertf(amount >= minimumAmount, "amount %s is too small: a new delegation must hold at least %s (the minimum inflatable amount or the storage deposit of the delegation output, whichever is larger)",
+		util.Prox(amount), glb.ProxAndMotes(minimumAmount))
 
 	// Precompute the input timestamp floor (pure data, no clock).
 	var maxInputTs base.LedgerTime

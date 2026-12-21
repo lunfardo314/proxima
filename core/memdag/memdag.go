@@ -307,6 +307,12 @@ func ledgerTTLExpired(txSlot, slotWhenAdded, slotNow, latestBranch uint32) bool 
 	return latestBranch > 0 && txSlot+vertexLedgerTTLSlots < latestBranch && inMemDAGLongEnough(slotWhenAdded, slotNow)
 }
 
+// wallClockTTLExpired reports whether a vertex has been in the memDAG longer than the TTL. The TTL is
+// added, not the slots subtracted: after the clock steps back slotNow may be below slotWhenAdded.
+func wallClockTTLExpired(slotWhenAdded, slotNow uint32) bool {
+	return slotWhenAdded+vertexTTLSlots < slotNow
+}
+
 // Pattern: collect expired under global lock → ConvertToDetached outside lock → nullify under lock.
 func (d *MemDAG) doGC() (s gcStats) {
 	type expiredEntry struct {
@@ -342,7 +348,7 @@ func (d *MemDAG) doGC() (s gcStats) {
 			if slotWhenAdded < s.oldestSlotInMap {
 				s.oldestSlotInMap = slotWhenAdded
 			}
-			pastTTL := slotNow-slotWhenAdded > vertexTTLSlots
+			pastTTL := wallClockTTLExpired(slotWhenAdded, slotNow)
 			if rec.WrappedTx == nil {
 				// already detached, waiting for weak pointer to go nil. These are the leak
 				// signature when they pile up: detached but the object is still pinned elsewhere.

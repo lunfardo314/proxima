@@ -111,7 +111,7 @@ func TestActiveLibrary(t *testing.T) {
 			o.WithAmounts(0).WithLock(&ledger.StemLock{})
 			o.PutConstraint((&ledger.DAGDeltaData{BaselineRoot: baseline.Bytes()}).Bytes(), ledger.ConstraintIndexChain)
 		})
-		var branchID base.TransactionID
+		branchID := base.RandomTransactionID(true, 1, base.T(1, 0)) // two outputs, the stem at 1
 		return &server{environment: &commitmentEnv{
 			lrb:   &multistate.BranchData{Stem: &ledger.OutputWithID{ID: base.MustNewOutputID(branchID, 1), Output: stem}},
 			store: store,

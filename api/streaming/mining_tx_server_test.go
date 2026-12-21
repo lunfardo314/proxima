@@ -395,6 +395,7 @@ func TestMiningStreamAnnouncesInclusion(t *testing.T) {
 	requireEventually(t, func() bool { return numConns(srv) == 1 }, "subscriber registered")
 
 	transit := testEventData(7)
+	transit.TxID[base.LedgerTimeByteLength] = 1 // two outputs
 	env.fire(transit)
 	var got miningTxMessage
 	require.NoError(t, c.SetReadDeadline(time.Now().Add(3*time.Second)))

@@ -46,10 +46,9 @@ type topUpCandidate struct {
 }
 
 func runDelegationTopUpCmd(cmd *cobra.Command, args []string) {
-	amountInt, err := strconv.Atoi(args[0])
+	amount, err := strconv.ParseUint(args[0], 10, 63)
 	glb.AssertNoError(err)
-	glb.Assertf(amountInt > 0, "amount must be > 0")
-	amount := uint64(amountInt)
+	glb.Assertf(amount > 0, "amount must be > 0")
 
 	walletData := glb.GetWalletData()
 	lib := glb.GetTxLibrary()
@@ -146,6 +145,12 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 	clnt := glb.GetClient()
 	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
 
+	walletOutputs, _, amountInWallet, err := clnt.GetTransferableOutputs(walletData.Account, 255)
+	glb.AssertNoError(err)
+	glb.Assertf(amountInWallet >= amount, "wallet holds %s, less than the %s to add", util.Prox(amountInWallet), util.Prox(amount))
+	walletOutputs, sumIn := glb.TakeOutputs(walletOutputs, amount)
+	amount += glb.DustChange(sumIn, amount, walletHolderID, "the top-up")
+
 	// what the target will check before taking the request
 	seqOut, _, err := clnt.GetChainOutput(d.view.Target)
 	glb.AssertNoError(err)
@@ -161,14 +166,9 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 		"the delegation's pinned share %d is above what sequencer %s now leaves (%d): the request would be refused",
 		d.view.AdvanceShare, target.ID.StringShort(), target.ShareLeft)
 
-	walletOutputs, _, amountInWallet, err := clnt.GetTransferableOutputs(walletData.Account, 255)
-	glb.AssertNoError(err)
-	glb.Assertf(amountInWallet >= amount, "wallet holds %s, less than the %s to add", util.Prox(amountInWallet), util.Prox(amount))
-
 	txb := txbuildercore.New(0)
 	consumedBytes := make([][]byte, 0, len(walletOutputs))
 	ts := askStopTimestamp()
-	sumIn := uint64(0)
 	for i, in := range walletOutputs {
 		b := in.Output.Bytes()
 		txb.ConsumeOutput(b, in.ID)
@@ -179,12 +179,7 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 		} else {
 			glb.AssertNoError(txb.PutUnlockReference(byte(i), ledger.ConstraintIndexLock, 0))
 		}
-		sumIn += in.Output.TokenBalance()
-		if sumIn >= amount {
-			break
-		}
 	}
-	amount += glb.DustChange(sumIn, amount, walletHolderID, "the top-up")
 	// The top-up request (code 4, sequencer/txbuilder_seq/commands.md) is a tag-along to
 	// the delegation's target whose whole balance is the amount added; there is no fee.
 	// Element 3 holds only the request code; element 4 is the guarantor

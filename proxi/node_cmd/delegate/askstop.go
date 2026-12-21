@@ -158,6 +158,10 @@ func runRevokeDelegationCmd(_ *cobra.Command, args []string) {
 		"wallet holds %s, less than the %s in tag-along fees required by the target sequencer(s) — fund the wallet before stopping",
 		util.Prox(amountInWallet), util.Prox(totalFee))
 
+	dust := glb.DustChange(amountInWallet, totalFee, walletHolderID, "the tag-along fee")
+	requests[len(requests)-1].fee += dust
+	totalFee += dust
+
 	if len(requests) > 1 {
 		glb.Infof("%d stop requests in one transaction: %s in tag-along fees from the wallet, %s in allowances from the delegations",
 			len(requests), util.Prox(totalFee), util.Prox(totalAllowance))
@@ -176,10 +180,6 @@ func runRevokeDelegationCmd(_ *cobra.Command, args []string) {
 			os.Exit(0)
 		}
 	}
-
-	dust := glb.DustChange(amountInWallet, totalFee, walletHolderID, "the tag-along fee")
-	requests[len(requests)-1].fee += dust
-	totalFee += dust
 
 	txb := txbuildercore.New(0)
 	consumedBytes := make([][]byte, 0, len(walletOutputs))

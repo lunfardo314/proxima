@@ -47,6 +47,8 @@ func MakeChain(onChainAmount uint64) (txBytes []byte, chainID base.ChainID, txid
 	feeAmount, err := glb.GetRequiredTagAlongFee(*tagAlongSeqID)
 	glb.AssertNoError(err)
 
+	inps, onChainAmount, feeAmount := glb.FundChainOrigin(walletData, target, onChainAmount, feeAmount)
+
 	glb.Infof("Creating new chain origin:")
 	glb.Infof("   on-chain balance: %s", util.Prox(onChainAmount))
 	glb.Infof("   tag-along fee %s to the sequencer %s", util.Prox(feeAmount), tagAlongSeqID.String())
@@ -58,27 +60,6 @@ func MakeChain(onChainAmount uint64) (txBytes []byte, chainID base.ChainID, txid
 		glb.Infof("exit")
 		os.Exit(0)
 	}
-
-	// Fetch the wallet's sigLock outputs and trim to the minimum set
-	// that covers (onChainAmount + feeAmount). Server returns them
-	// sorted; we take the head.
-	inps, lrbid, totalInputs, err := glb.GetClient().GetTransferableOutputs(walletData.Account)
-	glb.AssertNoError(err)
-	if onChainAmount == 0 {
-		// special case: transfer the maximum possible amount on chain
-		onChainAmount = totalInputs - feeAmount
-	}
-	glb.Assertf(totalInputs >= onChainAmount+feeAmount, "not enough source balance %s", util.Prox(totalInputs))
-	glb.PrintLRB(lrbid)
-
-	picked := uint64(0)
-	inps = util.PurgeSlice(inps, func(o *ledger.OutputWithID) bool {
-		if picked < onChainAmount+feeAmount {
-			picked += o.Output.TokenBalance()
-			return true
-		}
-		return false
-	})
 
 	// Wallet-derived "now" — wall-clock mapped through genesis +
 	// tick-duration; pace-enforced against each input timestamp.
@@ -145,9 +126,6 @@ func makeChainOriginTransaction(
 			}
 		}
 	}
-
-	// change under the storage deposit of an output of its own goes into the chain
-	onChainAmount += glb.DustChange(consumedTotal, onChainAmount+tagAlongFee, walletHolderID, "the new chain")
 
 	// Chain-origin output: target lock + chainOrigin at slot 3. Built by
 	// extending a base sigLock output.

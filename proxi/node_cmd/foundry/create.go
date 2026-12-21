@@ -174,6 +174,8 @@ func runFoundryCreateCmd(cmd *cobra.Command, _ []string) {
 	glb.Assertf(res.AvailableAmount >= needed, "not enough tokens. Need %s, have %s",
 		util.Prox(needed), util.Prox(res.AvailableAmount))
 	walletOutputs := res.Outputs
+	consumedTotal := glb.SumBalances(walletOutputs)
+	feeAmount += glb.DustChange(consumedTotal, needed, walletHolderID, "the tag-along fee")
 
 	// Precompute the timestamp floor from the inputs (pure data, no clock).
 	var maxInputTs base.LedgerTime
@@ -222,12 +224,10 @@ func runFoundryCreateCmd(cmd *cobra.Command, _ []string) {
 
 	txb := txbuildercore.New(0)
 	consumedBytes := make([][]byte, 0, len(walletOutputs))
-	consumedTotal := uint64(0)
 	for i, in := range walletOutputs {
 		b := in.Output.Bytes()
 		txb.ConsumeOutput(b, in.ID)
 		consumedBytes = append(consumedBytes, b)
-		consumedTotal += in.Output.TokenBalance()
 		if i == 0 {
 			txb.PutSignatureUnlock(0)
 		} else {
@@ -238,7 +238,6 @@ func runFoundryCreateCmd(cmd *cobra.Command, _ []string) {
 
 	foundryIdx := txb.ProduceOutput(buildFoundryOriginOutput(onChainAmount, ts.Slot).Bytes())
 
-	feeAmount += glb.DustChange(consumedTotal, onChainAmount+feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

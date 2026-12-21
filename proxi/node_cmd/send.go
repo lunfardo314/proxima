@@ -244,6 +244,9 @@ func runSend(cmd *cobra.Command, amount uint64, targetCtrl ledger.Controller) {
 	glb.Assertf(res.AvailableAmount >= needed,
 		"not enough tokens: have %s, need %s", util.Prox(res.AvailableAmount), util.Prox(needed))
 
+	inTotal := glb.SumBalances(res.Outputs)
+	feeAmount += glb.DustChange(inTotal, needed, walletHolderID, "the tag-along fee")
+
 	glb.Infof("amount: %s", glb.ProxAndMotes(amount))
 	prompt := fmt.Sprintf("send will cost %s of fees paid to tag-along sequencer %s. Proceed?",
 		util.Prox(feeAmount), tagAlongSeqID.StringShort())
@@ -358,7 +361,6 @@ func makeSendTransaction(
 	// The fee is a tag-along with no request (code 0, sequencer/txbuilder_seq/commands.md):
 	// by consuming it the sequencer pulls this transaction into its past cone. Its sender
 	// must be the holder ID of the key that signs below, which the tagAlong lock checks.
-	tagAlongFee += glb.DustChange(inTotal, targetAmount+tagAlongFee, walletHolderID, "the tag-along fee")
 	taOut, err := txbuildercore.NewTagAlongOutput(lib, tagAlongFee, tagAlongSeqID, walletHolderID)
 	if err != nil {
 		return nil, base.TransactionID{}, nil, err

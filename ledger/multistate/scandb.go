@@ -126,11 +126,10 @@ func FetchSummarySupply(stateStore global.Store, nBack int) *SummarySupplyAndInf
 		rdr := MustNewSugaredReadableState(stateStore, branchData[0].Root) // heaviest
 		o, err := rdr.GetChainOutputWithID(seqID)
 		if err == nil {
+			// absent when the sequencer chain was ended since its last branch
 			seqInfo.EndBalance = o.Output.TokenBalance()
+			seqInfo.StemInTheHeaviest = o.ID
 		}
-		stem, err := rdr.GetChainOutputWithID(seqID)
-		util.AssertNoError(err)
-		seqInfo.StemInTheHeaviest = stem.ID
 
 		rdr = MustNewSugaredReadableState(stateStore, branchData[len(branchData)-1].Root)
 		o, err = rdr.GetChainOutputWithID(seqID)
@@ -221,9 +220,6 @@ func (r *Readable) ScanState() *ScannedState {
 					ret.Stem.LinesSource("   ").String(),
 					o.LinesSource("   ").String())
 			}
-			if _, stemBytes := r.GetStem(); !bytes.Equal(stemBytes, o.Output.Bytes()) {
-				ret.AddInconsistency("stem output %s inconsistent with the stem index", o.ID.String())
-			}
 			ret.Stem = util.Ref(o)
 		}
 		for _, value := range o.Output.IndexValues() {
@@ -242,12 +238,20 @@ func (r *Readable) ScanState() *ScannedState {
 					o.LinesSource("   ").String())
 			}
 			ret.Chains[chainID] = util.Ref(o)
-			if _, err := r.GetUTXOForChainID(chainID); err != nil {
-				ret.AddInconsistency("chain record %s is not in the UTXO index: %v", chainID.String(), err)
-			}
 			ret.TotalOnChains += o.Output.TokenBalance()
 		}
 		return true
 	})
+	// the index lookups take the reader's lock, which the iteration above holds
+	if ret.Stem != nil {
+		if _, stemBytes := r.GetStem(); !bytes.Equal(stemBytes, ret.Stem.Output.Bytes()) {
+			ret.AddInconsistency("stem output %s inconsistent with the stem index", ret.Stem.ID.String())
+		}
+	}
+	for chainID := range ret.Chains {
+		if _, err := r.GetUTXOForChainID(chainID); err != nil {
+			ret.AddInconsistency("chain record %s is not in the UTXO index: %v", chainID.String(), err)
+		}
+	}
 	return ret
 }

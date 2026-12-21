@@ -175,7 +175,6 @@ func makeSequencerChainOrigin(
 	// the VRF key of a new chain is the key that signs its origin (library upgrade 9): a chain made for
 	// another controller proves under the controller's key from its first first slot of a period
 	vrfKey := walletData.PrivateKey.Public().(ed25519.PublicKey)
-	clnt := glb.GetClient()
 	consts := glb.GetLedgerConstants()
 
 	tagAlongSeqID := glb.GetTagAlongSequencerID()
@@ -183,6 +182,8 @@ func makeSequencerChainOrigin(
 
 	feeAmount, err := glb.GetRequiredTagAlongFee(*tagAlongSeqID)
 	glb.AssertNoError(err)
+
+	inps, onChainAmount, feeAmount := glb.FundChainOrigin(walletData, target, onChainAmount, feeAmount)
 
 	glb.Infof("Creating new sequencer chain origin:")
 	glb.Infof("   on-chain balance: %s", util.Prox(onChainAmount))
@@ -202,25 +203,6 @@ func makeSequencerChainOrigin(
 		glb.Infof("exit")
 		os.Exit(0)
 	}
-
-	inps, lrbid, totalInputs, err := clnt.GetTransferableOutputs(walletData.Account)
-	glb.AssertNoError(err)
-	if onChainAmount == 0 {
-		onChainAmount = totalInputs - feeAmount
-	}
-	glb.Assertf(totalInputs >= onChainAmount+feeAmount, "not enough source balance %s", util.Prox(totalInputs))
-	glb.PrintLRB(lrbid)
-
-	picked := uint64(0)
-	inps = util.PurgeSlice(inps, func(o *ledger.OutputWithID) bool {
-		if picked < onChainAmount+feeAmount {
-			picked += o.Output.TokenBalance()
-			return true
-		}
-		return false
-	})
-	// once here, not in the compose loop below, which may run once per tick
-	onChainAmount += glb.DustChange(picked, onChainAmount+feeAmount, base.HolderIDFromED25519PrivateKey(walletData.PrivateKey), "the sequencer chain")
 
 	// Wallet-derived "now" — pace-enforced against the latest input.
 	ts := glb.GetLedgerTimeNow()

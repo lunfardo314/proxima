@@ -84,18 +84,6 @@ func runFundCmd(_ *cobra.Command, _ []string) {
 	walletData := glb.GetWalletData()
 	walletAccount := walletData.Account
 
-	glb.Infof("source: %s", walletAccount.String())
-	glb.Infof("targets file: %s (%d targets)", targetsFile, len(parsed))
-	glb.Infof("total to distribute: %s", util.Prox(totalAmount))
-	glb.Infof("tag-along fee: %s to %s", util.Prox(feeAmount), tagAlongSeqID.StringShort())
-	for i, t := range parsed {
-		glb.Infof("  #%d: %s -> %s", i, util.Prox(t.amount), t.lock.String())
-	}
-
-	if !glb.YesNoPrompt("Proceed?", true, glb.BypassYesNoPrompt()) {
-		os.Exit(0)
-	}
-
 	// Fetch inputs
 	needed := totalAmount + feeAmount
 	res, err := glb.GetClient().GetOutputsForControllerID(walletAccount.ControllerID(), client.GetOutputsParams{
@@ -109,10 +97,25 @@ func runFundCmd(_ *cobra.Command, _ []string) {
 	glb.Assertf(res.AvailableAmount >= needed, "not enough tokens: have %s, need %s", util.Prox(res.AvailableAmount), util.Prox(needed))
 	walletOutputs := res.Outputs
 
+	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
+	inTotal := glb.SumBalances(walletOutputs)
+	feeAmount += glb.DustChange(inTotal, needed, walletHolderID, "the tag-along fee")
+
+	glb.Infof("source: %s", walletAccount.String())
+	glb.Infof("targets file: %s (%d targets)", targetsFile, len(parsed))
+	glb.Infof("total to distribute: %s", util.Prox(totalAmount))
+	glb.Infof("tag-along fee: %s to %s", util.Prox(feeAmount), tagAlongSeqID.StringShort())
+	for i, t := range parsed {
+		glb.Infof("  #%d: %s -> %s", i, util.Prox(t.amount), t.lock.String())
+	}
+
+	if !glb.YesNoPrompt("Proceed?", true, glb.BypassYesNoPrompt()) {
+		os.Exit(0)
+	}
+
 	// Wasm-style build via txbuildercore + helpers.
 	lib := glb.GetTxLibrary()
 	consts := glb.GetLedgerConstants()
-	walletHolderID := base.HolderIDFromED25519PrivateKey(walletData.PrivateKey)
 
 	// Track max input timestamp for pace validation. ledger.ValidTransactionPace
 	// inlines as: tx_ts - max(in_ts) ≥ TransactionPace ticks.
@@ -126,12 +129,10 @@ func runFundCmd(_ *cobra.Command, _ []string) {
 	txb := txbuildercore.New(0)
 
 	consumedBytes := make([][]byte, 0, len(walletOutputs))
-	inTotal := uint64(0)
 	for i, in := range walletOutputs {
 		b := in.Output.Bytes()
 		txb.ConsumeOutput(b, in.ID)
 		consumedBytes = append(consumedBytes, b)
-		inTotal += in.Output.TokenBalance()
 		if i == 0 {
 			txb.PutSignatureUnlock(0)
 		} else {
@@ -149,7 +150,6 @@ func runFundCmd(_ *cobra.Command, _ []string) {
 	}
 
 	// Tag-along.
-	feeAmount += glb.DustChange(inTotal, totalAmount+feeAmount, walletHolderID, "the tag-along fee")
 	tagAlongOut, err := txbuildercore.NewTagAlongOutput(lib, feeAmount, *tagAlongSeqID, walletHolderID)
 	glb.AssertNoError(err)
 	txb.ProduceOutput(tagAlongOut.Bytes())

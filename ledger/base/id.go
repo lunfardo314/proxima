@@ -105,7 +105,7 @@ func (txid *TransactionID) NumProducedOutputs() int {
 }
 
 func (txid *TransactionID) TransactionHash() (ret TransactionHash) {
-	copy(ret[:], txid[TransactionIDLength-TransactionHashLength:TransactionHashLength])
+	copy(ret[:], txid[TransactionIDLength-TransactionHashLength:])
 	return
 }
 
@@ -289,7 +289,7 @@ func LessTxID(txid1, txid2 TransactionID) bool {
 }
 
 func NewOutputID(id TransactionID, idx byte) (ret OutputID, err error) {
-	if int(idx) > id.NumProducedOutputs() {
+	if int(idx) >= id.NumProducedOutputs() {
 		return OutputID{}, fmt.Errorf("wrong output index")
 	}
 	copy(ret[:TransactionIDLength], id[:])
@@ -597,5 +597,5 @@ func OutputIDFromStringDashed(s string) (ret OutputID, err error) {
 	if e != nil {
 		return ret, fmt.Errorf("OutputIDFromStringDashed: bad output index: %w", e)
 	}
-	return MustNewOutputID(txid, byte(idx)), nil
+	return NewOutputID(txid, byte(idx))
 }

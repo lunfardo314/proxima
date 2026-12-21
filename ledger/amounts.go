@@ -193,12 +193,13 @@ func (a Amounts) AddToVector(vect []int64) (overflow bool) {
 			return
 		}
 		v := a.VectorElement(byte(i))
-		if overflowThreshold := math.MaxInt64 - v; v >= 0 {
-			if vect[i] >= overflowThreshold {
+		if v >= 0 {
+			// conservative: a sum of exactly MaxInt64 counts as overflow
+			if vect[i] >= math.MaxInt64-v {
 				overflow = true
 			}
 		} else {
-			if vect[i] < overflowThreshold {
+			if vect[i] < math.MinInt64-v {
 				overflow = true
 			}
 		}

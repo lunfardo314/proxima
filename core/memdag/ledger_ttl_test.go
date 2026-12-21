@@ -23,3 +23,13 @@ func TestLedgerTTLWaitsForMinimumAge(t *testing.T) {
 	// without a latest branch there is no ledger time to measure against
 	require.False(t, ledgerTTLExpired(old, now-20, now, 0))
 }
+
+// When the clock steps back, vertices added just before are ahead of the current slot. They are the
+// youngest in the memDAG, not past their TTL: above the vertex cap all of them would be force-detached.
+func TestWallClockTTLAfterClockStepsBack(t *testing.T) {
+	const added = 194486
+	require.False(t, wallClockTTLExpired(added, added-1), "the clock stepped back")
+	require.False(t, wallClockTTLExpired(added, added))
+	require.False(t, wallClockTTLExpired(added, added+vertexTTLSlots), "exactly the TTL")
+	require.True(t, wallClockTTLExpired(added, added+vertexTTLSlots+1))
+}

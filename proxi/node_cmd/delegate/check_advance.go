@@ -49,7 +49,7 @@ func estimateDelegation(consts *txbuildercore.Constants, clnt *client.APIClient,
 		greedy:          ti.Greedy,
 	}
 
-	seqTolerance := uint16(1000) - ti.ProfitMarginPml
+	seqTolerance := maxDelegatorCut(ti.ProfitMarginPml)
 	if seqTolerance < requiredCut {
 		est.cutRejected = true
 		if seqTolerance > 0 {
@@ -107,6 +107,12 @@ func evalChainInflationMultiStep(clnt *client.APIClient, amount uint64, slot, fo
 	return ret
 }
 
+// maxDelegatorCut is what a sequencer keeping profitMarginPml leaves a delegator, in promille.
+// The margin comes from the node and may be above 1000.
+func maxDelegatorCut(profitMarginPml uint16) uint16 {
+	return 1000 - min(profitMarginPml, 1000)
+}
+
 // calcAdvanceEstimate mirrors the sequencer's calcAdvance logic.
 // Greedy: advance = inflation * delegator cut / 1000
 // Not greedy: advance = inflation * seqTolerance / 1000
@@ -114,7 +120,7 @@ func calcAdvanceEstimate(projectedInflation uint64, profitMarginPml uint16, gree
 	if greedy {
 		return (projectedInflation * uint64(requiredCut)) / 1000
 	}
-	seqTolerance := uint16(1000) - profitMarginPml
+	seqTolerance := maxDelegatorCut(profitMarginPml)
 	return (projectedInflation * uint64(seqTolerance)) / 1000
 }
 
@@ -153,7 +159,7 @@ func (est *delegationEstimate) displayLines(delegatedAmount uint64, requiredCut 
 	ln.Add("  Delegator cut:            %d promille (%.1f%%)", requiredCut, float64(requiredCut)/10)
 
 	if est.cutRejected {
-		seqTolerance := uint16(1000) - est.profitMarginPml
+		seqTolerance := maxDelegatorCut(est.profitMarginPml)
 		ln.Add("")
 		ln.Add("  REJECTED: sequencer tolerance %d promille < delegator cut %d promille", seqTolerance, requiredCut)
 		ln.Add("  (sequencer (inflation) cut is %d promille)", est.profitMarginPml)

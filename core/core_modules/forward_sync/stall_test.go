@@ -165,3 +165,21 @@ func TestFailedProbeIsRetried(t *testing.T) {
 	require.False(t, src.sawRequest(target.StringShort()+"@2"), "chain requested from the stale floor")
 	require.NotEmpty(t, s.branchList)
 }
+
+// TestCommonStartWithClockBehind: the local clock lags the committed branches by a slot. The node is
+// not behind at all, so the probe must find the common branch; the distance taken modulo 2^32 would
+// make it refuse to sync and ask the operator for a younger snapshot.
+func TestCommonStartWithClockBehind(t *testing.T) {
+	s, env, src, target := newStallTest(t, 0)
+	// b2, at slot 2, is committed locally; the clock says slot 1
+	b2 := src.chain[2]
+	root := multistate.FetchLatestBranches(env.stateStore)[0].RootRecord
+	batch := env.stateStore.BatchedWriter()
+	multistate.WriteRootRecord(batch, b2, root)
+	require.NoError(t, batch.Commit())
+
+	common, ok := s.findCommonStartSlot(target, 2, 1)
+	require.True(t, ok)
+	require.False(t, s.refused)
+	require.EqualValues(t, 2, common)
+}
