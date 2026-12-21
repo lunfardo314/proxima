@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/transaction"
@@ -21,6 +22,7 @@ func init() {
 	// slot 0, every honest transaction the tests produce goes through them
 	transaction.StemIndexValuesFromSlot = 0
 	transaction.FrozenCoverageBoundRangeFromSlot = 0
+	vertex.SpentMilestoneSlot = 0
 }
 
 // extraLedgerOptions are added to the test ledger's parameters by a test that needs other

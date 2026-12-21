@@ -91,6 +91,8 @@ Let `B` be a branch and `S(B)` the non-branch sequencer transactions of `B`'s de
 
 A transaction with an empty declared set is skipped, not taken as a withdrawal. That is what lets a sequencer declare once per slot (section 6): its later milestones in the slot carry nothing and leave the declaration standing. A sequencer whose line in `S(B)` declares nothing has no declaration and does not appear in the oracle data.
 
+**Capital moved within the slot** (from slot 601000, `vertex.SpentMilestoneSlot`). A sequencer declares early in the slot, and its balance can move into another chain which declares after it. So a declaration ranks with the capital of the latest transaction of `q`'s line, declaring or not, and `q` is left out when its chain ended in the delta: when that transaction's sequencer output is spent by a transaction other than `B` that is not a milestone of `q`. Before the slot the capital is that of the declaring transaction. The ranking orders the keys in the serialization, so the commitment depends on this rule in ordinary slots too: a node must run a release that has it from the slot on.
+
 **Branches declare nothing.** Element 4 of a branch's sequencer output is not read. A branch is in no later branch's delta (it is the next one's baseline, or it lost its slot), so a declaration on it would only ever count in its own oracle data, beside the claims of the slot before. Leaving branches out keeps the table of the branch of slot `s` to what was declared in the history it adds, essentially slot `s − 1`.
 
 Nothing is carried from one branch to the next. A sequencer appears in `B`'s oracle data only if one of its declaring transactions is in `B`'s delta: a sequencer that declares nothing in a slot has no values in that slot. Oracle data records what was declared in the new history, not a standing register. A sequencer's latest standing claim is in its chain output in the state, when its latest milestone declared.
@@ -107,7 +109,7 @@ The oracle data of `B` is the map key → (sequencer ID → value) built from th
 
 The map of section 3.2 is unbounded: any number of sequencers may declare any number of keys. It is made bounded, still deterministically, by ranking the keys and cutting the ranked list.
 
-**The capital of a declaring sequencer.** For a sequencer `q` with a declaration, let `o` be the sequencer output of the transaction its declaration comes from (its latest declaring transaction, section 3.1), and `t` that transaction's timestamp:
+**The capital of a declaring sequencer.** For a sequencer `q` with a declaration, let `o` be the sequencer output of the transaction its declaration comes from (its latest declaring transaction, section 3.1; from slot 601000 its latest transaction in the delta, declaring or not), and `t` that transaction's timestamp:
 
 - its **capital** is `o`'s balance plus its frozen coverage at `t`, `ledger.Coverage(o, t)`, the weight the shared part of the score gives a chain (`kb/dag_semantics.md` §1.7);
 - its **own capital** is `o`'s balance alone, without the delegations frozen to it.

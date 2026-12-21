@@ -1513,6 +1513,27 @@ func (pc *PastCone) AdjustedCoverageDeltaRaw(txTs base.LedgerTime, reference *ui
 // branches (kb/dag_semantics.md, shared part of a branch's delta).
 var SharedContentLastTick uint8 = 100
 
+// SpentMilestoneSlot is the first slot whose branches leave out the chains that ended inside their
+// delta: capital moved from an ended chain into another one within the slot would count with both, in
+// the shared part of the score and in the ranking of the oracle data. Both the score and the oracle
+// commitment depend on it, so it is a constant of the node release, every node switching at the same
+// slot (12:02:58 UTC 2026-12-28); a variable only so that tests and rehearsals can set it.
+var SpentMilestoneSlot uint32 = 601000
+
+// chainEnded tells if the chain of the milestone, the latest counted of its chain in the delta, ended
+// there: its sequencer output is spent by a transaction which is not a milestone of the same chain. What
+// the branch itself spends does not count: while the branch is being built its consumer is nil, and the
+// builder and the verifier must agree.
+func chainEnded(ms *WrappedTx, consumers map[byte][]*WrappedTx) bool {
+	return slices.ContainsFunc(consumers[ms.SequencerWrappedOutput().Index], func(c *WrappedTx) bool {
+		if c == nil || c.IsBranchTransaction() {
+			return false
+		}
+		id := c.SequencerID.Load()
+		return !c.IsSequencerTransaction() || id == nil || *id != *ms.SequencerID.Load()
+	})
+}
+
 // sharedPart is the set of delta transactions whose support is above half the reference: the weight
 // of the chains whose latest milestone on the baseline contains a transaction, a chain weighing what
 // the sequencer output of its latest milestone presents. A cone is conflict-free, so it holds one line
@@ -1526,6 +1547,7 @@ var SharedContentLastTick uint8 = 100
 // Content of the slot before txTs stamped after SharedContentLastTick is never shared: there it is
 // near the end of the slot, where a milestone the issuer withholds can still count with its weight
 // while honest milestones have had no time to take the content in.
+// From SpentMilestoneSlot a chain which ended in the delta supports nothing: its capital is elsewhere.
 // ok is false when a milestone to read has no transaction body.
 func (pc *PastCone) sharedPart(txTs base.LedgerTime, order []*WrappedTx, consumersOf map[*WrappedTx]map[byte][]*WrappedTx,
 	seqByID map[base.TransactionID]*WrappedTx, descendsFromBaseline func(*WrappedTx) bool,
@@ -1571,6 +1593,9 @@ func (pc *PastCone) sharedPart(txTs base.LedgerTime, order []*WrappedTx, consume
 
 	support := make(map[*WrappedTx]uint64)
 	for _, ms := range latest {
+		if txTs.Slot >= SpentMilestoneSlot && chainEnded(ms, consumersOf[ms]) {
+			continue
+		}
 		tx := ms.GetTransaction()
 		if tx == nil {
 			return nil, false
@@ -1730,7 +1755,9 @@ type DAGDeltaValues struct {
 // transaction itself (and thus its sequencer). It affects numSeq only.
 //
 // The oracle data reads the declaration of every non-branch sequencer transaction of the delta, the
-// latest declaring one of each sequencer counting with the capital of its sequencer output. A
+// latest declaring one of each sequencer counting with the capital of its sequencer output; from
+// SpentMilestoneSlot with the capital of the sequencer's latest milestone, declaring or not, and not at
+// all when the chain ended in the delta. A
 // declaration exists only in a transaction's bytes, so ok is false when a sequencer transaction of
 // the delta has no body, as in a vertex briefly detached by a concurrent reattachment: the values are
 // then not defined and the caller retries.
@@ -1744,6 +1771,7 @@ func (pc *PastCone) DAGDeltaValues(includeSeq ...base.ChainID) (ret DAGDeltaValu
 	}
 	seen := set.New[base.ChainID](includeSeq...)
 	latest := make(map[base.ChainID]declaring)
+	latestMs := make(map[base.ChainID]*WrappedTx)
 	for vid := range pc.vertices {
 		if !pc.isNotInTheState(vid) {
 			continue
@@ -1764,6 +1792,9 @@ func (pc *PastCone) DAGDeltaValues(includeSeq ...base.ChainID) (ret DAGDeltaValu
 		if tx == nil || p == nil {
 			return ret, false
 		}
+		if cur := latestMs[*p]; cur == nil || vid.Timestamp().After(cur.Timestamp()) {
+			latestMs[*p] = vid
+		}
 		seqOut := tx.SequencerOutput()
 		pairs := oracle.DeclaredSet(ledger.SeqOracleDeclarationOf(seqOut.Output))
 		if len(pairs) == 0 {
@@ -1776,6 +1807,17 @@ func (pc *PastCone) DAGDeltaValues(includeSeq ...base.ChainID) (ret DAGDeltaValu
 	ret.NumSeq = len(seen)
 	decls := make([]oracle.Declaration, 0, len(latest))
 	for _, d := range latest {
+		if pc.txTs.Slot >= SpentMilestoneSlot {
+			ms := latestMs[d.seqID]
+			if chainEnded(ms, pc.consumersByOutputIndex(ms)) {
+				continue
+			}
+			tx := ms.GetTransaction()
+			if tx == nil {
+				return ret, false
+			}
+			d.vid, d.out = ms, tx.SequencerOutput()
+		}
 		decls = append(decls, oracle.Declaration{
 			SequencerID: d.seqID,
 			Pairs:       d.pairs,

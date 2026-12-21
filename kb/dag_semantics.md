@@ -328,7 +328,10 @@ Definitions, all read from transactions:
   (no milestone after tick 119, and one tick between an endorsement and what it
   endorses), so counting it would weigh content with the issuer's capital in its own
   branch only. A past cone is conflict-free, so it holds one line of each chain and
-  the latest milestone is unique. The **weight** of a chain is the weight (as in §1.5) of the
+  the latest milestone is unique. From slot 601000 a chain whose latest milestone has
+  its sequencer output spent in the delta by anything other than a milestone of the
+  same chain has **ended** and has no latest milestone: its capital is held elsewhere
+  in the delta and would count twice. The **weight** of a chain is the weight (as in §1.5) of the
   sequencer output its latest milestone produces, at that milestone's timestamp. The
   **support** of a transaction of the delta is the sum of the weights of the chains
   whose latest milestone's past cone contains it; it may exceed `D`. The **shared
