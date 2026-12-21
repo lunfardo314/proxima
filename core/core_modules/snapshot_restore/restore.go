@@ -91,6 +91,40 @@ func DeleteDatabase(dbPath string) error {
 	return os.RemoveAll(dbPath)
 }
 
+// restoreKeepingOld restores the multistate database from the snapshot with the existing database, if
+// any, set aside: it is deleted only once the restored state is verified, and put back if the restore
+// fails. Both take disk space meanwhile.
+func restoreKeepingOld(snapshotFile string, opts RestoreOptions) (*RestoreStats, error) {
+	aside := global.MultiStateDBName + ".old"
+	hasOld := false
+	if _, err := os.Stat(global.MultiStateDBName); err == nil {
+		// one left by a restore the process did not survive
+		if err = os.RemoveAll(aside); err != nil {
+			return nil, fmt.Errorf("failed to delete %s: %w", aside, err)
+		}
+		if err = os.Rename(global.MultiStateDBName, aside); err != nil {
+			return nil, fmt.Errorf("failed to set the database aside: %w", err)
+		}
+		hasOld = true
+	}
+	stats, err := RestoreFromSnapshot(snapshotFile, opts)
+	if err != nil && hasOld {
+		if errBack := DeleteDatabase(global.MultiStateDBName); errBack != nil {
+			return nil, fmt.Errorf("%w; the previous database is kept in %s: %v", err, aside, errBack)
+		}
+		if errBack := os.Rename(aside, global.MultiStateDBName); errBack != nil {
+			return nil, fmt.Errorf("%w; the previous database is kept in %s: %v", err, aside, errBack)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = os.RemoveAll(aside); err != nil {
+		return nil, fmt.Errorf("failed to delete %s: %w", aside, err)
+	}
+	return stats, nil
+}
+
 // GetDirectorySize returns the total size of a directory in bytes
 func GetDirectorySize(path string) (int64, error) {
 	var size int64

@@ -437,6 +437,7 @@ The densest cluster in the system, in this order.
 | 3 | Prefix consistency | Gossip message prefix vs the real txid | Warning, dropped | const |
 | 4 | Time upper bound | Timestamp more than 6 slots past this node's ledger time, compared in ledger units before any clock conversion (`global.TooFarInFuture`) | Every source, gossip, pulled, API and txstore alike: dropped before persist, gossip and attach, `future_drop`; the dedup record is removed and the txid not marked invalid (the bound is this node's clock). Checked on the gossip message's ID before dedup and parse, again on the real txid, and in the solicit queue before its clock wait | const |
 | 5 | Stage-2 validation | Canonical encoding, unsolicited transactions only (every element as the builders write it, signature data of its type's exact length; a pulled one is taken in whatever encoding exists, so the node can follow milestones that nodes of other releases accept), then signature, partial context | Dropped, `rate_control` warning; the txid is not marked invalid and the dedup record is removed, so another copy can still pass; counts toward the sending peer's invalid-transaction limit, except an encoding refusal, which an older-release peer relays in good faith | ledger |
+| 4a | Old non-sequencer | Unsolicited non-sequencer transaction, from a peer or the API, older than about a day (8740 slots) | Dropped before the signature check, persist and gossip; `old_nonseq_drop` | const |
 | 5a | Branch controller | Unsolicited branch, not the node's own: its signer controls the chain it claims, by the predecessor (a GOOD vertex, a milestone admitted here as that chain's, or the LRB state) or by the chain's output in the LRB, under the signer's sigLock. Then one per chain and slot | Not verified: dropped before persist, dagstores, gossip, peer credit and the peers' branch mark, `branch_unverified_drop`; the ID stays seen, so a later pull passes. While the node lags (LRB at least 3 slots behind the clock, or none), one unverified branch per clock slot is kept and attached under the cap, never relayed, pushed, credited or marked. A second verified branch of a chain in a slot: dropped, `branch_copy_drop`. A pulled branch skips the gate | const |
 | 6 | Unknown sender | Holder ID has no outputs in the LRB | Dropped — **except mining transactions**, and branches, decided by gate 5a | const |
 | 7 | Sender pace | Timestamp distance from this holder's recent transactions | Dropped, `rate_control` warning | ledger (pace) / config (on-off) |
@@ -453,6 +454,11 @@ own attacher (`kb/archive/incidents/attacher_cap_starvation.md`). Dropping it
 before gossip stops a replay at the first node. A node whose clock runs more than
 12 slots fast refuses all sequencer gossip here; such a node already fails the
 time upper bound everywhere else.
+
+**An old non-sequencer transaction** is refused because any past timestamp is valid and the
+txstore keeps one store per day of slots: transactions stamped across the history would
+make the node open a store for each of those days. One that a past cone needs is pulled,
+and passes.
 
 **Dedup** is an exact map keyed by transaction ID with a 60-slot (~10 min) TTL.
 Expired entries are removed only when the map exceeds 10,000 entries, so a quiet
@@ -521,7 +527,9 @@ refuses a transaction closer than the pace to any of them. Branches are exempt;
 solicited transactions skip it entirely; the check can be switched off per class
 (`checkSeq`, `checkNonSeq`). The sender map is swept every 10 s against a
 `360 × 127`-tick horizon and cloned every 5 minutes, so a burst of one-off
-senders cannot pin memory.
+senders cannot pin memory. A mining transaction is exempt from the pace and leaves no
+record: a sender on record is not looked up in the LRB again, so one would admit the other
+transactions of a key the ledger does not know.
 
 ## 8. The attach gate
 

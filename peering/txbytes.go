@@ -48,9 +48,9 @@ func (ps *Peers) gossipStreamHandler(stream network.Stream) {
 	var msg, txBytes []byte
 	var txIDPrefix base.TransactionID
 
-	// per-stream pace: backpressure a peer that outruns the single input-queue
+	// per-peer pace: backpressure a peer that outruns the single input-queue
 	// consumer, so the unbounded queue cannot grow without bound under a flood.
-	limiter := rate.NewLimiter(rate.Limit(gossipFramesPerSecond), gossipFramesBurst)
+	limiter := ps.streamLimiter(id, func(p *Peer) **rate.Limiter { return &p.gossipLimiter }, gossipFramesPerSecond, gossipFramesBurst)
 
 	for {
 		if err = limiter.Wait(ps.Ctx()); err != nil {

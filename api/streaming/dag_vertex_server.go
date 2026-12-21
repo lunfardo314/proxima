@@ -205,8 +205,20 @@ func (srv *wsServer) dagVertexStreamHandler(w http.ResponseWriter, r *http.Reque
 	txSlots := make(map[uint32]set.Set[string]) // Slot -> Set of transaction IDs
 	var latestSlot uint32
 
-	// Goroutine to handle closing message from the client
+	// TTL watchdog: close connection after configured timeout
+	ttlTimer := time.AfterFunc(srv.connTTL, func() {
+		if !wsc.closed.Load() {
+			srv.Log().Infof("[%s] connection TTL expired, disconnecting %s", TraceTag, r.RemoteAddr)
+			wsc.closed.Store(true)
+			_ = conn.Close()
+			srv.removeConnection(wsc)
+		}
+	})
+
+	// Goroutine to handle closing message from the client, which sends nothing else
+	conn.SetReadLimit(miningReadLimit)
 	go func() {
+		defer ttlTimer.Stop()
 		for {
 			_, _, err := conn.ReadMessage()
 			if err != nil {
@@ -216,19 +228,6 @@ func (srv *wsServer) dagVertexStreamHandler(w http.ResponseWriter, r *http.Reque
 				srv.removeConnection(wsc)
 				return
 			}
-		}
-	}()
-
-	// TTL watchdog: close connection after configured timeout
-	go func() {
-		timer := time.NewTimer(srv.connTTL)
-		defer timer.Stop()
-		<-timer.C
-		if !wsc.closed.Load() {
-			srv.Log().Infof("[%s] connection TTL expired, disconnecting %s", TraceTag, r.RemoteAddr)
-			wsc.closed.Store(true)
-			_ = conn.Close()
-			srv.removeConnection(wsc)
 		}
 	}()
 

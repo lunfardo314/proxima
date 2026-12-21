@@ -120,7 +120,8 @@ by wallets for values they cannot compute locally.
 
 `slot` optional (0/omitted = latest). Response: `error`, `results` — an array of
 `{ "value": "<hex result bytes>", "error": "<per-formula error>" }`. Each formula is
-evaluated independently; a single formula failing does not fail the batch.
+evaluated independently; a single formula failing does not fail the batch. The whole request is
+refused with more than 1024 sources, or when the results together exceed 1 MiB.
 
 ---
 
@@ -248,7 +249,7 @@ Response (always HTTP 200): `ok` (bool), `tx_id` (hex, on success), `stage` (`pa
 
 Checks whether a transaction is included in the LRB (or up to `max_depth` branches back).
 
-`/api/v1/check_txid_in_lrb?txid=<hex>&max_depth=<n>` — `max_depth` optional (default 1).
+`/api/v1/check_txid_in_lrb?txid=<hex>&max_depth=<n>` — `max_depth` optional (default 1, at most 1000).
 
 Response: `error`, `txid`, `lrbid`, `found_at_depth` (the branch depth it was found at).
 
@@ -268,7 +269,7 @@ Response: `error`, `branch_id` (hex), `branch_data` ([`BranchDataJSONAble`](#com
 
 A run of branches back along the main chain.
 
-`/api/v1/get_mainchain?max=<n>` — `max` optional (default 20).
+`/api/v1/get_mainchain?max=<n>` — `max` optional (default 20, at most 1000).
 
 Response: `error`, `branches` — array of `{ "id": <hex>, "data": `[`BranchDataJSONAble`](#common-response-shapes)` }`.
 

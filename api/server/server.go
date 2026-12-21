@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lunfardo314/proxima/api"
@@ -359,6 +360,10 @@ func (srv *server) getLedgerTime(w http.ResponseWriter, _ *http.Request) {
 const (
 	maxSourceSize    = 16 * 1024
 	maxSourceNesting = 64
+	// an /eval request is also bounded by the number of its sources and the size of its results
+	// together: a short formula can evaluate to 64 KiB
+	maxEvalSources    = 1024
+	maxEvalResultSize = 1024 * 1024
 )
 
 // checkSourceShape refuses source above the size or parenthesis nesting limit,
@@ -370,12 +375,23 @@ func checkSourceShape(src string) error {
 	depth := 0
 	for i := 0; i < len(src); i++ {
 		switch src[i] {
+		case '/':
+			// the compiler drops a comment to the end of its line: parentheses in it nest nothing
+			if strings.HasPrefix(src[i:], "//") {
+				eol := strings.IndexByte(src[i:], '\n')
+				if eol < 0 {
+					return nil
+				}
+				i += eol
+			}
 		case '(':
 			if depth++; depth > maxSourceNesting {
 				return fmt.Errorf("source nesting exceeds limit %d", maxSourceNesting)
 			}
 		case ')':
-			depth--
+			if depth--; depth < 0 {
+				return fmt.Errorf("unbalanced parentheses")
+			}
 		}
 	}
 	return nil
@@ -414,6 +430,10 @@ func (srv *server) eval(w http.ResponseWriter, r *http.Request) {
 
 	// the batch as a whole stays within the per-source limit, so one request cannot multiply the
 	// evaluation work by the number of sources it carries
+	if len(req.Sources) > maxEvalSources {
+		api.WriteErr(w, fmt.Sprintf("number of sources %d exceeds limit %d", len(req.Sources), maxEvalSources))
+		return
+	}
 	totalSource := 0
 	for _, src := range req.Sources {
 		totalSource += len(src)
@@ -424,6 +444,7 @@ func (srv *server) eval(w http.ResponseWriter, r *http.Request) {
 	}
 
 	results := make([]api.EvalResult, len(req.Sources))
+	totalResult := 0
 	for i, src := range req.Sources {
 		if r.Context().Err() != nil {
 			return
@@ -445,6 +466,10 @@ func (srv *server) eval(w http.ResponseWriter, r *http.Request) {
 		if evalErr != nil {
 			results[i].Error = evalErr.Error()
 			continue
+		}
+		if totalResult += len(bin); totalResult > maxEvalResultSize {
+			api.WriteErr(w, fmt.Sprintf("total result size exceeds limit %d", maxEvalResultSize))
+			return
 		}
 		results[i].Value = hex.EncodeToString(bin)
 	}
@@ -813,7 +838,11 @@ func (srv *server) getMilestoneList(w http.ResponseWriter, _ *http.Request) {
 	srv.writeResponse(w, respBin)
 }
 
-const defaultMaxMainChainDepth = 20
+const (
+	defaultMaxMainChainDepth = 20
+	// maxLineageDepth bounds how many branches back a request may walk: each costs database reads
+	maxLineageDepth = 1000
+)
 
 func (srv *server) getMainChain(w http.ResponseWriter, r *http.Request) {
 	api.SetHeader(w)
@@ -827,9 +856,7 @@ func (srv *server) getMainChain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if maxDepth <= 0 {
-		maxDepth = 1
-	}
+	maxDepth = min(max(maxDepth, 1), maxLineageDepth)
 	main, err := multistate.GetMainChain(srv.StateStore(), maxDepth)
 	if err != nil {
 		api.WriteErr(w, err.Error())
@@ -1174,6 +1201,7 @@ func (srv *server) checkTxIDIncludedInLRB(w http.ResponseWriter, r *http.Request
 			// wrong value reset to default
 			maxDepth = 1
 		}
+		maxDepth = min(maxDepth, maxLineageDepth)
 	}
 
 	lrbid, foundAtDepth := srv.CheckTransactionInLRB(txid, maxDepth)
@@ -1435,8 +1463,8 @@ func (srv *server) getOutputs(w http.ResponseWriter, r *http.Request) {
 	var lrbDepth int
 	if v, ok := q["lrb_depth"]; ok && len(v) == 1 && v[0] != "" {
 		n, err := strconv.Atoi(v[0])
-		if err != nil || n < 0 {
-			writeErr(fmt.Sprintf("get_outputs: invalid 'lrb_depth': %s", v[0]))
+		if err != nil || n < 0 || n > maxLineageDepth {
+			writeErr(fmt.Sprintf("get_outputs: 'lrb_depth' must be 0..%d, got %s", maxLineageDepth, v[0]))
 			return
 		}
 		lrbDepth = n

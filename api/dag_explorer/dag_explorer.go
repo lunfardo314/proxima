@@ -309,8 +309,9 @@ func serveSlot(w http.ResponseWriter, r *http.Request, store TxStore) {
 	} else {
 		firstSlot = 0
 	}
-	for s := firstSlot; s <= slot && !l.truncated; s++ {
-		prefix := base.Slot2Bytes(s)
+	// counted in uint64: at the largest slot a uint32 counter would wrap and never end
+	for s := uint64(firstSlot); s <= slot64 && !l.truncated && r.Context().Err() == nil; s++ {
+		prefix := base.Slot2Bytes(uint32(s))
 		store.Iterator(prefix).IterateKeys(func(k []byte) bool {
 			txid, err := base.TransactionIDFromBytes(k)
 			if err != nil {

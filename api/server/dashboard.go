@@ -2,33 +2,11 @@ package server
 
 import (
 	"net/http"
-	"text/template"
-
-	"github.com/lunfardo314/proxima/api"
 )
 
-func (srv *server) getDashboard(w http.ResponseWriter, r *http.Request) {
-	type HtmlData struct {
-		Host string
-		// Message string
-	}
-
-	// http.ServeFile(w, r, "./config/dashboard.html")
-	//host := strings.Replace(r.Host, "localhost", "127.0.0.1", 1)
-
-	// Parse the template string
-	tmpl := template.Must(template.New("webpage").Parse(dashboardHTML))
-
-	// Data to pass into the template
-	data := HtmlData{
-		Host: r.Host,
-	}
-
-	// Execute the template
-	err := tmpl.Execute(w, data)
-	if err != nil {
-		api.WriteErr(w, err.Error())
-	}
+func (srv *server) getDashboard(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(dashboardHTML))
 }
 
 const dashboardHTML = `
@@ -42,7 +20,10 @@ const dashboardHTML = `
     <title>Dashboard for Proxima node</title>
 	<link rel="icon" href="data:,">
     <script>
-        const host = '{{.Host}}'
+        const host = window.location.host
+        function escapeHTML(s) {
+            return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
         const pollingPeriod = 5000  // in ms
         function convertTimestamp(ts) {
             const date = new Date(ts / 1e6); // Convert nanoseconds to milliseconds
@@ -157,7 +138,7 @@ const dashboardHTML = `
 
             data.peers.forEach(peer => {
                 htmlContent += "<li><div class='info-row'><span class='label'>Peer id:</span><span>" + peer.id + "</span></div>" +
-                    "<div class='info-row'><span class='label'>Multi Addresses:</span><span>" + peer.multiAddresses.join(', ') + "</span></div>" +
+                    "<div class='info-row'><span class='label'>Multi Addresses:</span><span>" + escapeHTML(peer.multiAddresses.join(', ')) + "</span></div>" +
                     "<div class='info-row'><span class='label'>Is Alive:</span><span>" + peer.is_alive + "</span></div>" +
                     "<div class='info-row'><span class='label'>Is Static:</span><span>" + peer.is_static + "</span></div>" +
                     "<div class='info-row'><span class='label'>Added:</span><span>" + convertTimestamp(peer.when_added) + "</span></div>" +

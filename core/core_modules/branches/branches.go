@@ -404,6 +404,9 @@ func (b *Branches) _cleanupBranches() (int, int, []orphanedBranch) {
 	var orphaned []orphanedBranch
 
 	for txid, br := range b.m {
+		if _, committing := b.committing[txid]; committing {
+			continue // the commit writes its result into the entry
+		}
 		if time.Since(br.lastActive) > ttl {
 			// if pending, discard the uncommitted state
 			if pb, isPending := b.pending[txid]; isPending {

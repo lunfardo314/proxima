@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/lunfardo314/easyfl"
 )
@@ -141,7 +142,7 @@ func FoldedUpgrades(lib *easyfl.Library[*EvalContext]) int {
 	if err != nil {
 		return 0
 	}
-	return int(n)
+	return int(min(n, math.MaxInt32)) // the callers compare it with the number of upgrades listed
 }
 
 // FoldedUpgrades is the number of the first upgrades of Upgrades the ledger carries from genesis.

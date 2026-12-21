@@ -97,7 +97,7 @@ func runDelegationTopUpCmd(cmd *cobra.Command, args []string) {
 	}
 	glb.Infof("topping up %s (%s, %s)", chosen.view.ChainID.StringShort(), util.Prox(chosen.balance), accessLabel(chosen, slot, consts))
 	if !chosen.view.IsInFrozenSlot(slot, consts) {
-		delegateChainWithAdd(chosen.view.ChainID, amount)
+		delegateChainWithAdd(cmd, chosen.view.ChainID, amount)
 		return
 	}
 	requestTopUp(chosen, amount)
@@ -222,7 +222,8 @@ func requestTopUp(d *topUpCandidate, amount uint64) {
 
 // delegateChainWithAdd runs the `delegate chain` builder with --add set, so
 // there is exactly one place that composes a master-side delegation transition.
-func delegateChainWithAdd(chainID base.ChainID, amount uint64) {
+// cmd has no cut flags of its own, so the cut is the wallet profile's.
+func delegateChainWithAdd(cmd *cobra.Command, chainID base.ChainID, amount uint64) {
 	addAmount = amount
-	runDelegationSubmitCmd(nil, []string{chainID.StringHex()})
+	runDelegationSubmitCmd(cmd, []string{chainID.StringHex()})
 }

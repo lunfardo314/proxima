@@ -494,6 +494,12 @@ func TestStoredUpgrade_Unlisted(t *testing.T) {
 	store, _, upgradedJSON = upgradeTestStore(t, 5)
 	require.NoError(t, WriteUpgradeLibrary(store, 1000, upgradedJSON))
 	require.NoError(t, checkStoredUpgrades(store, ledger.Upgrades, noWarn))
+
+	// the state is past slot 1000 and holds no upgrade output of it: no network applied that library
+	batch := store.BatchedWriter()
+	WriteLatestSlotRecord(batch, 1000)
+	require.NoError(t, batch.Commit())
+	require.ErrorContains(t, checkStoredUpgrades(store, ledger.Upgrades, noWarn), "nor the state of slot 1000 commits to")
 }
 
 // A state that already holds branches at or after the upgrade slot committed them under

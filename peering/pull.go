@@ -54,10 +54,10 @@ func (ps *Peers) pullStreamHandler(stream network.Stream) {
 	}
 	var msgData []byte
 
-	// per-stream pace: throttle the reader so a peer cannot outpace the DB reads
+	// per-peer pace: throttle the reader so a peer cannot outpace the DB reads
 	// and replies its pulls trigger. Blocking here applies backpressure to the
 	// wire (QUIC flow control) rather than dropping requests.
-	limiter := rate.NewLimiter(rate.Limit(pullRequestsPerSecond), pullRequestsBurst)
+	limiter := ps.streamLimiter(id, func(p *Peer) **rate.Limiter { return &p.pullLimiter }, pullRequestsPerSecond, pullRequestsBurst)
 
 	for {
 		if err = limiter.Wait(ps.Ctx()); err != nil {

@@ -1398,3 +1398,36 @@ func TestNotConsumedOutputIndices(t *testing.T) {
 	notConsumed = vid.NotConsumedOutputIndices(consumerSet)
 	require.NotContains(t, notConsumed, byte(0)) // 0 should not be in the list
 }
+
+// TestStringOfVirtualTxWithWriters prints a virtual transaction while others take its write lock.
+// String holds the read lock, and taking it a second time blocks forever once a writer waits between
+// the two.
+func TestStringOfVirtualTxWithWriters(t *testing.T) {
+	vid := WrapTxID(base.RandomTransactionID(true, 1, base.T(1, 1)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				for range 20_000 {
+					vid.Unwrap(UnwrapOptions{})
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				for range 20_000 {
+					_ = vid.String()
+				}
+			}()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("deadlock")
+	}
+}

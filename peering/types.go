@@ -25,6 +25,7 @@ import (
 	"github.com/lunfardo314/proxima/util/set"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/spf13/viper"
+	"golang.org/x/time/rate"
 )
 
 type (
@@ -226,6 +227,10 @@ type (
 		// lastRTTNs is the most recent ping RTT in nanoseconds; 0 = no measurement yet.
 		// Updated by the peer_rtt_loop, read by GetPeersInfo. Atomic for lock-free reads.
 		lastRTTNs atomic.Int64
+		// the pace of incoming gossip and pull frames, one per peer: a peer opening several streams
+		// shares it among them. Set at the first stream, guarded by ps.mutex.
+		gossipLimiter *rate.Limiter
+		pullLimiter   *rate.Limiter
 	}
 )
 

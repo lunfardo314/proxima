@@ -88,3 +88,26 @@ func TestServeSlotSlotsBackClamp(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.LessOrEqual(t, store.iterCalls, maxSlotsBack+1, "slots_back must be clamped")
 }
+
+// emptyStore holds nothing and counts the slot prefixes scanned. It panics past the bound, so that a
+// scan which never ends fails the test instead of hanging it.
+type emptyStore struct{ iterCalls int }
+
+func (s *emptyStore) GetTxBytes(_ *base.TransactionID) []byte { return nil }
+func (s *emptyStore) HasTxBytes(_ *base.TransactionID) bool   { return false }
+func (s *emptyStore) Iterator(_ []byte) common.KVIterator {
+	if s.iterCalls++; s.iterCalls > 10*maxSlotsBack {
+		panic("the slot scan does not end")
+	}
+	return &keyIterator{}
+}
+
+// TestServeSlotLargestSlot asks for the largest slot number: the slot counter must not wrap around
+// to 0 and scan forever.
+func TestServeSlotLargestSlot(t *testing.T) {
+	store := &emptyStore{}
+	w := httptest.NewRecorder()
+	serveSlot(w, httptest.NewRequest(http.MethodGet, "/api/slot?slot=4294967295&slots_back=3", nil), store)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.LessOrEqual(t, store.iterCalls, 5, "four slots, and the search for the earliest one")
+}

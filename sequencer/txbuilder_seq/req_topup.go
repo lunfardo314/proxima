@@ -128,9 +128,10 @@ func (r *TopUpDelegationRequest) Apply(txb *SeqTxBuilder) (valid bool, err error
 	// the request passes straight through to the delegation; what the
 	// sequencer pays is the advance on the newly frozen amount
 	advance := succ.TokenBalance() - r.delegation.Output.TokenBalance() - succ.Inflation() - amount
-	if txb.chainOutAmounts[ledger.AmountIndexTokenBalance] < int64(advance) {
-		return true, fmt.Errorf("TopUpDelegationRequest: not enough token balance for advance (%s < %s)",
-			util.Th(uint64(txb.chainOutAmounts[ledger.AmountIndexTokenBalance])), util.Th(advance))
+	// short of the balance the sequencer output must keep, the milestone would fail as a whole
+	if available := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(txb.ownBalanceReserve(succ)); available < int64(advance) {
+		return true, fmt.Errorf("TopUpDelegationRequest: not enough token balance for advance (%s available above the balance the sequencer output must keep < %s)",
+			util.Th(available), util.Th(advance))
 	}
 	var admittedOnCoverage bool
 	if !r.delegation.IsInFrozenSlot(txb.Slot()) {

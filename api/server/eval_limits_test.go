@@ -88,3 +88,47 @@ func TestEvalRequestCostBounded(t *testing.T) {
 		}
 	}
 }
+
+// evalRequest posts the sources to the /eval handler and returns the response body.
+func evalRequest(t *testing.T, sources []string) []byte {
+	body, err := json.Marshal(api.EvalRequest{Sources: sources})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	(&server{}).eval(w, httptest.NewRequest(http.MethodPost, api.PathEval, bytes.NewReader(body)))
+	return w.Body.Bytes()
+}
+
+// A short formula can evaluate to 64 KiB, so the results of one request are bounded together, and so
+// is the number of its sources, empty ones included. A few large results still pass.
+func TestEvalResponseBounded(t *testing.T) {
+	const large = "repeat(repeat(0xaa,255),255)"
+	many := func(src string, n int) []string {
+		ret := make([]string, n)
+		for i := range ret {
+			ret[i] = src
+		}
+		return ret
+	}
+	var out api.EvalResponse
+	require.NoError(t, json.Unmarshal(evalRequest(t, many(large, 10)), &out))
+	require.Len(t, out.Results, 10)
+	require.Len(t, out.Results[9].Value, 2*255*255)
+
+	resp := evalRequest(t, many(large, 500))
+	require.Contains(t, string(resp), "total result size exceeds limit")
+	require.Less(t, len(resp), 1000)
+
+	require.Contains(t, string(evalRequest(t, many("", maxEvalSources+1))), "number of sources")
+}
+
+// Parentheses in a comment nest nothing for the compiler, so they must not lower the nesting counted:
+// a closing one in the comment of every line would hide any depth. Balanced commented source passes.
+func TestCheckSourceShapeComments(t *testing.T) {
+	n := maxSourceNesting + 1
+	deep := strings.Repeat("not( // )\n", n) + "0x01" + strings.Repeat(")", n)
+	require.ErrorContains(t, checkSourceShape(deep), "nesting")
+	require.ErrorContains(t, checkSourceShape("// "+strings.Repeat(")", n)+"\n"+strings.Repeat("not(", n)+"0x01"+strings.Repeat(")", n)), "nesting")
+	require.ErrorContains(t, checkSourceShape(")not(0x01"), "unbalanced")
+
+	require.NoError(t, checkSourceShape("not( // first (of two\n0x01) // done )"))
+}

@@ -947,7 +947,7 @@ func (vid *WrappedTx) String() (ret string) {
 			)
 		},
 		VirtualTx: func(v *VirtualTransaction) {
-			t := "virtualTx (" + vid.GetTxStatus().String() + ")"
+			t := "virtualTx (" + vid.GetTxStatusNoLock().String() + ")"
 
 			v.mutex.RLock()
 			defer v.mutex.RUnlock()

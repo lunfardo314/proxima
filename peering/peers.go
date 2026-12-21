@@ -29,6 +29,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multistream"
 	"golang.org/x/exp/maps"
+	"golang.org/x/time/rate"
 )
 
 func NewPeersDummy() *Peers {
@@ -735,6 +736,20 @@ func (ps *Peers) knownPeer(id peer.ID, ifExists func(p *Peer)) (known, static bo
 		}
 	}
 	return
+}
+
+// streamLimiter returns the peer's limiter in the given field, set at first use. A peer not
+// registered yet, whose dial from here is in flight, gets one for the stream alone.
+func (ps *Peers) streamLimiter(id peer.ID, field func(p *Peer) **rate.Limiter, perSecond, burst int) *rate.Limiter {
+	ret := rate.NewLimiter(rate.Limit(perSecond), burst)
+	ps.knownPeer(id, func(p *Peer) {
+		if l := field(p); *l == nil {
+			*l = ret
+		} else {
+			ret = *l
+		}
+	})
+	return ret
 }
 
 // admitStream decides whether a gossip, pull or connectivity stream from id is

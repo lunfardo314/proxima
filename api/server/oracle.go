@@ -171,8 +171,12 @@ func (srv *server) oracleDataOf(bd *multistate.BranchData) (*api.OracleData, err
 	for i, p := range od.Dictionary {
 		chainID, err := oraclePrefixes.resolve(p, rdr)
 		if err != nil {
-			srv.Log().Errorf("[oracle] branch %s: %v", branchID.StringShort(), err)
-			return nil, fmt.Errorf("oracle data of branch %s is not available: %w", branchID.StringShort(), err)
+			// a sequencer may declare a value and end its chain within the slot, so no state has it:
+			// it goes by its prefix, and the values of the others are served
+			srv.Log().Warnf("[oracle] branch %s: %v", branchID.StringShort(), err)
+			ids[i] = hex.EncodeToString(p[:])
+			ret.Sequencers[ids[i]] = api.OracleSequencer{}
+			continue
 		}
 		ids[i] = chainID.StringHex()
 		var info api.OracleSequencer

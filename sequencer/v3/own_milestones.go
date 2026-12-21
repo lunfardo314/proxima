@@ -128,7 +128,10 @@ func (seq *Sequencer) IsConsumedInThePastPath(oid base.OutputID, ms *vertex.Wrap
 	// phase 3: brief write lock to update cache on hit
 	if ret {
 		seq.ownMilestonesMutex.Lock()
-		seq.ownMilestones[ms].consumed.Insert(oid)
+		// ms may be absent: a tip which is not an own milestone, or one purged meanwhile
+		if entry, ok := seq.ownMilestones[ms]; ok {
+			entry.consumed.Insert(oid)
+		}
 		seq.ownMilestonesMutex.Unlock()
 	}
 	return ret

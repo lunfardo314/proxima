@@ -479,6 +479,25 @@ func (txb *SeqTxBuilder) MaxDelegatorCut() uint16 {
 	return 1000 - txb.origSeqData.InflationProfitMarginPromille()
 }
 
+// ownBalanceReserve is the balance the ledger requires the sequencer output to keep when the
+// milestone produces the frozen delegation output delegationOut: its storage deposit, measured on
+// the predecessor's layout with the delegation's frozen coverage added, and the minimum own balance.
+func (txb *SeqTxBuilder) ownBalanceReserve(delegationOut *ledger.Output) uint64 {
+	projected := slices.Clone(txb.chainOutAmounts)
+	for i, c := range delegationOut.Amounts().FrozenCoverageVector(txb.chainMaxFrozenEpochs) {
+		projected[ledger.AmountIndexFrozenCoverage+byte(i)] += c
+	}
+	ret := txb.Library.MinimumStorageDeposit(txb.chainInput.Output.Clone(func(o *ledger.OutputBuilder) {
+		o.PutAmounts(projected...)
+	}))
+	minOwnSrc := fmt.Sprintf("if(lessThan(uint8Bytes(u64/%d), uint8Bytes(constMinSequencerOriginBalanceSlot)), u64/0, _prox(constMinSequencerOriginBalanceProx))",
+		txb.chainInput.Output.ChainConstraint().OriginSlot)
+	if minOwn, errEval := txb.Library.EvalFromSource(nil, minOwnSrc); errEval == nil {
+		ret = max(ret, binary.BigEndian.Uint64(minOwn))
+	}
+	return ret
+}
+
 // FreezeDelegation makes delegated output frozen, until freezeUntilEpoch or the longest span the sequencer
 // can pay the advance for, whichever ends first. Returned valid = false if output is permanently invalid and freezing should not be repeated again
 func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput, freezeUntilEpoch ...uint32) (successorIdx byte, valid bool, err error) {
@@ -530,18 +549,7 @@ func (txb *SeqTxBuilder) FreezeDelegation(delegationIn *ledger.DelegationOutput,
 	// with this freeze's frozen coverage over the whole span added (the most any span of it can grow
 	// the output by), and, for a chain started from library upgrade 6 on, the minimum own balance of
 	// every sequencer output (a library without that bound fails the evaluation).
-	projected := slices.Clone(txb.chainOutAmounts)
-	for i, c := range delegationOut.Amounts().FrozenCoverageVector(txb.chainMaxFrozenEpochs) {
-		projected[ledger.AmountIndexFrozenCoverage+byte(i)] += c
-	}
-	reserve := txb.Library.MinimumStorageDeposit(txb.chainInput.Output.Clone(func(o *ledger.OutputBuilder) {
-		o.PutAmounts(projected...)
-	}))
-	minOwnSrc := fmt.Sprintf("if(lessThan(uint8Bytes(u64/%d), uint8Bytes(constMinSequencerOriginBalanceSlot)), u64/0, _prox(constMinSequencerOriginBalanceProx))",
-		txb.chainInput.Output.ChainConstraint().OriginSlot)
-	if minOwn, errEval := txb.Library.EvalFromSource(nil, minOwnSrc); errEval == nil {
-		reserve = max(reserve, binary.BigEndian.Uint64(minOwn))
-	}
+	reserve := txb.ownBalanceReserve(delegationOut)
 	available := txb.chainOutAmounts[ledger.AmountIndexTokenBalance] - int64(reserve)
 	affordable := func(epochs uint32) bool {
 		return available >= int64(delegationIn.AdvanceForShare(txb.TxData.Timestamp, epochs, share))

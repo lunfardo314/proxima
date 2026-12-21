@@ -379,11 +379,13 @@ func (seq *Sequencer) Start() {
 
 		seq.sequencerLoop()
 
+		// called without the lock, which a chained callback takes itself
 		seq.onCallbackMutex.RLock()
-		defer seq.onCallbackMutex.RUnlock()
+		onExit := seq.onExit
+		seq.onCallbackMutex.RUnlock()
 
-		if seq.onExit != nil {
-			seq.onExit()
+		if onExit != nil {
+			onExit()
 		}
 	}
 

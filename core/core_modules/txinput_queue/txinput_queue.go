@@ -182,6 +182,8 @@ const (
 	senderRebuildMapPeriod    = 5 * time.Minute
 	keepTimestamps            = 4
 	concentrationTolerance    = 1
+	// oldNonSeqSlots is the age, about a day, past which an unsolicited non-sequencer transaction is dropped
+	oldNonSeqSlots = 8740
 
 	// branchAttacherHeadroom is the most branch attachers admitted above the cap. A
 	// branch must be able to re-pull a predecessor an abandoned attacher left behind,
@@ -421,6 +423,16 @@ func (q *TxInputQueue) processValidated(tx *transaction.Transaction, meta *txmet
 			q.WarnTopicf("rate_control", 1, "tx %s: mining tx below floor proof-of-work -> IGNORED", txid.StringShort())
 			return
 		}
+	}
+
+	// --- old unsolicited non-sequencer ---
+	// Any past timestamp is valid, and the txstore keeps one store per day of slots: transactions stamped
+	// across the history would make it open a store for each of those days. One a past cone needs is
+	// pulled and passes.
+	if !wanted && !tx.IsSequencerTransaction() && txid.Slot()+oldNonSeqSlots < ledger.TimeNow().Slot {
+		q.IncCounter("old_nonseq_drop")
+		q.LogTx(time.Now(), fmt.Sprintf("older than %d slots -> IGNORED", oldNonSeqSlots), txid)
+		return
 	}
 
 	// --- partial context validation (signature etc) ---
@@ -906,6 +918,13 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 		}
 		seen = &seenTimestamps{}
 	}
+	if tx.IsMiningTransaction() {
+		// A miner improving its own solution for a contested slot submits two transits stamped in the
+		// same slot (kb/mine_conflict_rule.md): exempt from the pace, the floor proof-of-work gate bounds
+		// them. Not recorded either: a sender on record is not looked up in the LRB again, so a transit
+		// on a fabricated predecessor would admit a key the ledger does not know.
+		return true
+	}
 
 	var pass bool
 	txTs := tx.Timestamp()
@@ -914,11 +933,6 @@ func (q *TxInputQueue) checkSenderPace(tx *transaction.Transaction) bool {
 	case tx.IsBranchTransaction():
 		// branches are pace-exempt (the final pre-branch consolidation may land
 		// one tick before the branch); mirrors the ledger scanInputs exemption.
-		pass = true
-	case tx.IsMiningTransaction():
-		// a miner improving its own solution for a contested slot submits two
-		// transits stamped in the same slot (kb/mine_conflict_rule.md); the
-		// floor proof-of-work gate below is what bounds mine transactions
 		pass = true
 	case tx.IsSequencerTransaction():
 		pass = !q.checkSeq || seen.sequencer.addTs(txTs.TicksSinceGenesis(), int64(lib.TransactionPaceSequencer))

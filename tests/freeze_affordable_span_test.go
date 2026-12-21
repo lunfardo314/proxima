@@ -37,6 +37,7 @@ func TestFreezeAffordableSpan(t *testing.T) {
 		})
 	}
 	// a builder on the predecessor, sitting one slot before ts
+	var rdr multistate.IndexedStateReader = multistate.DummyStateReader
 	newTxb := func(ts base.LedgerTime, predChain *ledger.Output) *txbuilder_seq.SeqTxBuilder {
 		predID := base.MustNewOutputID(base.RandomTransactionID(true, 2, base.T(ts.Slot-1, 50)), 0)
 		pred, ok := ledger.AsOutputWithChainID(predChain, predID)
@@ -47,7 +48,7 @@ func TestFreezeAffordableSpan(t *testing.T) {
 			SignatureType: base.SignatureTypeED25519,
 			PrivateKey:    privKey,
 			PublicKey:     privKey.Public().(ed25519.PublicKey),
-			StateReader:   multistate.DummyStateReader,
+			StateReader:   rdr,
 		})
 		require.NoError(t, err)
 		require.NoError(t, txb.AddEndorsement(base.RandomTransactionID(true, 2, base.T(ts.Slot, 0))))
@@ -149,4 +150,51 @@ func TestFreezeAffordableSpan(t *testing.T) {
 		require.False(t, valid)
 		require.Equal(t, consumedBefore, len(txb.ConsumedOutputs))
 	})
+
+	// A top-up of the running freeze prepays the advance on the amount. Paid out of the balance the
+	// sequencer output must keep, it would make the whole milestone invalid, and as nothing blames the
+	// request for that, every later milestone too: the request is refused for now, the milestone stands.
+	t.Run("top-up", func(t *testing.T) {
+		ts := ts1.AddSlots(1)
+		const amount = base.MPROX
+		_, _, epochs := dFrozen.FrozenEpochs(ts)
+		advance := dFrozen.AdvanceOnAmount(amount, ts, epochs, share)
+		req := ledger.OutputWithID{
+			ID:     base.MustNewOutputID(base.RandomTransactionID(false, 1, base.T(ts.Slot-1, 70)), 0),
+			Output: txbuilder_seq.NewTopUpDelegationReqOutput(seqID, addr, dFrozen.ChainID, amount),
+		}
+		rdr = oneChainReader{IndexedStateReader: multistate.DummyStateReader, o: &dFrozen}
+
+		for _, tt := range []struct {
+			balance  uint64
+			accepted bool
+		}{
+			{reserve + advance/2, false},
+			{reserve + advance, true},
+		} {
+			txb := newSeqTxb(ts, tt.balance)
+			_, valid, err := txb.AddTagAlongInput(req)
+			require.True(t, valid, "%v", err)
+			if tt.accepted {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "not enough token balance for advance")
+			}
+			_, _, txString, err := txbtest.BuildAndValidate(txb)
+			require.NoError(t, err, txString)
+		}
+	})
+}
+
+// oneChainReader is a state holding one chain output, the delegation.
+type oneChainReader struct {
+	multistate.IndexedStateReader
+	o *ledger.DelegationOutput
+}
+
+func (r oneChainReader) GetUTXOForChainID(id base.ChainID) (*ledger.OutputDataWithID, error) {
+	if id != r.o.ChainID {
+		return nil, multistate.ErrNotFound
+	}
+	return &ledger.OutputDataWithID{ID: r.o.ID, Data: r.o.Output.Bytes()}, nil
 }

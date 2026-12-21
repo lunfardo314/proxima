@@ -265,7 +265,7 @@ func replacePendingUpgrades(stateStore global.Store, upgrades []*ledger.UpgradeD
 // commit to and the release does not list is accepted when its slot is past: the state
 // predates it (a snapshot taken before the slot), and the network's roots check it when the
 // node syncs across the slot. One whose slot is still to come is a library from another build,
-// and is refused.
+// and is refused, and so is one whose slot the state is past without committing to it.
 func checkStoredUpgrades(stateStore global.Store, upgrades []*ledger.UpgradeDefinition, warnf func(string, ...any)) error {
 	type stored struct {
 		slot uint32
@@ -344,6 +344,10 @@ func checkStoredUpgrade(stateStore global.Store, slot uint32, storedJSON []byte,
 	}
 	if committed || listed {
 		return nil
+	}
+	if latest := FetchLatestCommittedSlot(stateStore); slot <= latest {
+		return fmt.Errorf("the database holds a library upgrade at slot %d, which neither this release lists nor the state of slot %d commits to. "+
+			"Restore a snapshot from an up-to-date node, and restart", slot, latest)
 	}
 	nowSlot, err := currentSlot(stateStore)
 	if err != nil {

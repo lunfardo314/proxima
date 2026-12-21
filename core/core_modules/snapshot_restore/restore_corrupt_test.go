@@ -54,3 +54,33 @@ func TestRestoreRefusesCorruptSnapshot(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, markerSet, "changed snapshot")
 }
+
+// TestRestoreKeepsOldDatabaseOnFailure: the existing database is deleted only once the restored state
+// is verified. A corrupt snapshot leaves the database as it was; a good one replaces it.
+func TestRestoreKeepsOldDatabaseOnFailure(t *testing.T) {
+	ledger.ResetForTesting()
+	_, privateKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	fpath, _, err := multistate.CreateGenesisSnapshot(privateKey, uint32(time.Now().Unix()), "restore keeps old", t.TempDir())
+	require.NoError(t, err)
+	good, err := os.ReadFile(fpath)
+	require.NoError(t, err)
+	bad := filepath.Join(t.TempDir(), filepath.Base(fpath))
+	require.NoError(t, os.WriteFile(bad, good[:len(good)-7], 0o644))
+
+	t.Chdir(t.TempDir())
+	old := filepath.Join(global.MultiStateDBName, "old_database")
+	require.NoError(t, os.Mkdir(global.MultiStateDBName, 0o755))
+	require.NoError(t, os.WriteFile(old, nil, 0o644))
+	aside := global.MultiStateDBName + ".old"
+
+	_, err = restoreKeepingOld(bad, DefaultRestoreOptions())
+	require.Error(t, err)
+	require.FileExists(t, old)
+	require.NoDirExists(t, aside)
+
+	_, err = restoreKeepingOld(fpath, DefaultRestoreOptions())
+	require.NoError(t, err)
+	require.NoFileExists(t, old)
+	require.NoDirExists(t, aside)
+}

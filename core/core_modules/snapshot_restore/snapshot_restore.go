@@ -630,19 +630,20 @@ func CheckAndRestoreOnStartup(log global.Logging) (bool, error) {
 	dbSizeBefore, _ := GetDirectorySize(global.MultiStateDBName)
 	logRestoreMsg(log, "database size before: %s", FormatBytes(dbSizeBefore))
 
-	// Delete existing database
-	deleteStart := time.Now()
-	if err := DeleteDatabase(global.MultiStateDBName); err != nil {
-		return false, fmt.Errorf("failed to delete database: %w", err)
-	}
-	logRestoreMsg(log, "deleted old database in %v", time.Since(deleteStart))
-
-	// Restore from snapshot
+	// Restore from snapshot, keeping the existing database until the restored state is verified
 	opts := DefaultRestoreOptions()
 	opts.Console = os.Stdout
-	stats, err := RestoreFromSnapshot(snapshotFile, opts)
+	stats, err := restoreKeepingOld(snapshotFile, opts)
 	if err != nil {
 		logRestoreError(log, "restore failed: %v", err)
+		if !dbNeedsRestore {
+			// the periodic cleanup of a good database: the node goes on with it
+			if errReset := stateFile.ResetCleanupState(); errReset != nil {
+				return false, fmt.Errorf("failed to reset cleanup state: %w", errReset)
+			}
+			logRestoreMsg(log, "cleanup abandoned, the node continues with the existing database")
+			return false, nil
+		}
 		return false, fmt.Errorf("restore failed: %w", err)
 	}
 

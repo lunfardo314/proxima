@@ -300,8 +300,8 @@ func (a *attacher) attachVertexNonBranch(vid *vertex.WrappedTx) (ok bool) {
 					// The subtree is needed but missing — do NOT mark Defined.
 					// Check baseline compatibility, then trigger reattachment or return error.
 					if baseline := a.pastCone.GetBaseline(); baseline != nil {
-						if vidBaseline, hasBaseline := vid.BaselineBranch(); hasBaseline {
-							if !a.branchesCompatible(baseline, &vidBaseline) {
+						if vidBaseline := vid.GetBaselineBranchIDNoLock(); vidBaseline != nil {
+							if !a.branchesCompatible(baseline, vidBaseline) {
 								a.setError(fmt.Errorf("incompatible baseline for vertex %s with nil PastConeBase: attacher baseline %s vs vertex baseline %s",
 									vid.IDShortString(), baseline.StringShort(), vidBaseline.StringShort()))
 								return
