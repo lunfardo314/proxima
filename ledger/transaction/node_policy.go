@@ -16,6 +16,8 @@ func (tx *Transaction) CheckNodePolicy() error {
 		tx.CheckDelegationTransitions,
 		tx.CheckStemAndTargetUnlocks,
 		tx.CheckDelegationStates,
+		tx.CheckStemIndexValues,
+		tx.CheckFrozenCoverageBoundRange,
 		tx.CheckFrozenCoverageBound,
 		tx.CheckIssuanceBound,
 	} {

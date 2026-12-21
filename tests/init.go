@@ -8,6 +8,7 @@ import (
 
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
+	"github.com/lunfardo314/proxima/ledger/transaction"
 )
 
 var genesisPrivateKey ed25519.PrivateKey
@@ -16,6 +17,10 @@ func init() {
 	// The test genesis folds the release's upgrades, so tests run on the current definitions. A
 	// test about an upgrade starts from a genesis without them: withUnfoldedGenesis.
 	initTestLedger()
+	// the test networks run at slots far below these activation slots: with the checks on from
+	// slot 0, every honest transaction the tests produce goes through them
+	transaction.StemIndexValuesFromSlot = 0
+	transaction.FrozenCoverageBoundRangeFromSlot = 0
 }
 
 // extraLedgerOptions are added to the test ledger's parameters by a test that needs other

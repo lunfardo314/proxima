@@ -152,8 +152,9 @@ func (m *mutationDelChain) sortOrder() byte {
 	return 3
 }
 
+// timestamp puts chain deletions after everything else: a chain ID carries no time of its own.
 func (m *mutationDelChain) timestamp() base.LedgerTime {
-	return base.T(0xffffffff, 0xff)
+	return base.T(base.MaxSlot, base.MaxTickValue)
 }
 
 func NewMutations() *Mutations {
