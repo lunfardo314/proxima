@@ -8,8 +8,8 @@ import (
 )
 
 // FrozenCoverageBoundRangeFromSlot is the first slot whose transactions a node checks with
-// CheckFrozenCoverageBoundRange (12:34:58 UTC 2026-12-23). Earlier history is not re-checked.
-var FrozenCoverageBoundRangeFromSlot uint32 = 559000
+// CheckFrozenCoverageBoundRange (16:50:58 UTC 2026-12-23). Earlier history is not re-checked.
+var FrozenCoverageBoundRangeFromSlot uint32 = 560500
 
 // CheckFrozenCoverageBoundRange refuses a transaction producing or consuming an output whose
 // frozen-coverage bound, the number of epochs its coverage cells span, is outside
