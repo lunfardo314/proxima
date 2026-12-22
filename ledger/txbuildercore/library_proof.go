@@ -217,7 +217,9 @@ func VerifyLibraryCommitment(c *LibraryCommitment, upgradeSlot uint32, expected 
 	}
 	// 2. the branch binds the root of its baseline state
 	seqData, err := tree.BytesAtPath([]byte{TxSequencerDataBytes})
-	if err != nil || len(seqData) != SequencerDataLen {
+	// the ledger reads the first two bytes and accepts more after them, so a longer one is no reason
+	// to refuse a branch the network committed
+	if err != nil || len(seqData) < SequencerDataLen {
 		return errors.New("library commitment: branch has no sequencer data")
 	}
 	stemBytes, err := tree.BytesAtPath([]byte{TxOutputs, seqData[1]})

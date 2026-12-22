@@ -633,7 +633,7 @@ func CheckAndRestoreOnStartup(log global.Logging) (bool, error) {
 	// Restore from snapshot, keeping the existing database until the restored state is verified
 	opts := DefaultRestoreOptions()
 	opts.Console = os.Stdout
-	stats, err := restoreKeepingOld(snapshotFile, opts)
+	stats, err := RestoreKeepingOld(snapshotFile, opts)
 	if err != nil {
 		logRestoreError(log, "restore failed: %v", err)
 		if !dbNeedsRestore {

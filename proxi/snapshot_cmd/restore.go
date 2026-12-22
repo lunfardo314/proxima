@@ -49,12 +49,7 @@ func runRestoreCmd(_ *cobra.Command, _ []string) {
 
 	// Check if DB already exists
 	if _, err := os.Stat(global.MultiStateDBName); err == nil {
-		glb.Infof("WARNING: database %s already exists, it will be overwritten", global.MultiStateDBName)
-	}
-
-	// Delete existing database if present
-	if err := snapshot_restore.DeleteDatabase(global.MultiStateDBName); err != nil {
-		glb.Assertf(false, "failed to delete existing database: %v", err)
+		glb.Infof("WARNING: database %s already exists, it will be replaced once the restored one is verified; both take disk space meanwhile", global.MultiStateDBName)
 	}
 
 	// Set up restore options
@@ -64,8 +59,7 @@ func runRestoreCmd(_ *cobra.Command, _ []string) {
 		opts.Console = os.Stdout
 	}
 
-	// Use shared restore function
-	stats, err := snapshot_restore.RestoreFromSnapshot(fname, opts)
+	stats, err := snapshot_restore.RestoreKeepingOld(fname, opts)
 	glb.AssertNoError(err)
 
 	glb.Infof("Success\nTotal %d records. By type:", stats.TotalRecords)

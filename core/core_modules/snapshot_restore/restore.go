@@ -91,10 +91,10 @@ func DeleteDatabase(dbPath string) error {
 	return os.RemoveAll(dbPath)
 }
 
-// restoreKeepingOld restores the multistate database from the snapshot with the existing database, if
+// RestoreKeepingOld restores the multistate database from the snapshot with the existing database, if
 // any, set aside: it is deleted only once the restored state is verified, and put back if the restore
 // fails. Both take disk space meanwhile.
-func restoreKeepingOld(snapshotFile string, opts RestoreOptions) (*RestoreStats, error) {
+func RestoreKeepingOld(snapshotFile string, opts RestoreOptions) (*RestoreStats, error) {
 	aside := global.MultiStateDBName + ".old"
 	hasOld := false
 	if _, err := os.Stat(global.MultiStateDBName); err == nil {

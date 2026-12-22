@@ -74,12 +74,12 @@ func TestRestoreKeepsOldDatabaseOnFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(old, nil, 0o644))
 	aside := global.MultiStateDBName + ".old"
 
-	_, err = restoreKeepingOld(bad, DefaultRestoreOptions())
+	_, err = RestoreKeepingOld(bad, DefaultRestoreOptions())
 	require.Error(t, err)
 	require.FileExists(t, old)
 	require.NoDirExists(t, aside)
 
-	_, err = restoreKeepingOld(fpath, DefaultRestoreOptions())
+	_, err = RestoreKeepingOld(fpath, DefaultRestoreOptions())
 	require.NoError(t, err)
 	require.NoFileExists(t, old)
 	require.NoDirExists(t, aside)

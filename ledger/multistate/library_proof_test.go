@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lunfardo314/easyfl"
+	"github.com/lunfardo314/easyfl/tuples"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
@@ -120,6 +121,31 @@ func TestLibraryProof(t *testing.T) {
 		c := *commitment
 		mod(&c)
 		return txbuildercore.VerifyLibraryCommitment(&c, 0, expected)
+	}
+
+	// the ledger reads the first two bytes of the sequencer data and accepts more after them: such a
+	// branch proves the library too, and one with fewer does not
+	for _, tc := range []struct {
+		seqData []byte
+		ok      bool
+	}{{[]byte{0, 1, 7}, true}, {[]byte{0}, false}} {
+		tree, err := tuples.TreeFromBytesReadOnly(branchBytes)
+		require.NoError(t, err)
+		elems := make([][]byte, txbuildercore.TxTreeTupleNumElements)
+		for i := range elems {
+			elems[i], err = tree.BytesAtPath([]byte{byte(i)})
+			require.NoError(t, err)
+		}
+		elems[txbuildercore.TxSequencerDataBytes] = tc.seqData
+		otherLen := tuples.MakeTupleFromDataElements(elems...).Bytes()
+		id, err := txbuildercore.TxIDFromBytes(otherLen)
+		require.NoError(t, err)
+		err = tamper(func(c *txbuildercore.LibraryCommitment) { c.BranchID, c.BranchTxBytes = id, otherLen })
+		if tc.ok {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "no sequencer data")
+		}
 	}
 
 	t.Run("branch bytes of another branch", func(t *testing.T) {

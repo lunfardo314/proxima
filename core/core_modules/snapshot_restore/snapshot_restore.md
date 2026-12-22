@@ -66,6 +66,7 @@ Key methods:
 Restore utilities extracted from proxi snapshot command:
 
 - `RestoreFromSnapshot(path, opts)` - Core restore logic, returns stats. Automatically handles corrupted DB from interrupted restores.
+- `RestoreKeepingOld(path, opts)` - `RestoreFromSnapshot` with the existing database set aside: deleted once the restored state is verified, put back if the restore fails. Needs disk space for both. Used by the node and by `proxi snapshot restore`
 - `CheckAndDeleteCorruptedDB(dbPath, console)` - Check if DB has restore-in-progress marker and delete if corrupted
 - `FindLatestSnapshot(directory)` - Find most recent .snapshot file (excludes `__tmp__*` files that are still being written). Uses `"."` (cwd) if directory is empty.
 - `ValidateSnapshot(path)` - Verify snapshot compatible with current ledger
