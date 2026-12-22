@@ -717,7 +717,12 @@ func (a *attacher) checkOutputInTheState(vid *vertex.WrappedTx, inputID base.Out
 	a.Assertf(a.pastCone.IsInTheState(vid), "a.pastCone.IsInTheState(wOut.VID)")
 	rdr := a.baselineStateReader()
 	if rdr == nil {
-		a.setError(fmt.Errorf("checkOutputInTheState: baseline state reader unavailable for %s", inputID.StringShort()))
+		// Same missing-baseline-state condition as the past-cone checks: no verdict, not BAD, since the
+		// state is absent on this node only. Not reached through the known expiry path — an input rooted
+		// in the baseline commits a pending baseline on first touch (GetStateReaderForTheBranch), so the
+		// baseline cannot expire underneath this check — but classified uniformly, so a future change
+		// cannot turn it into an unwarranted BAD verdict.
+		a.setError(fmt.Errorf("%w: baseline reader unavailable for input %s", vertex.ErrBaselineStateNotAvailable, inputID.StringShort()))
 		return false
 	}
 	o, err := multistate.GetOutputWithIDFromStateReader(rdr, inputID)

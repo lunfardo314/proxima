@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// shutdownRecorder is a node global that records the reason of a graceful shutdown instead of
-// stopping the process, so a test can check that a shutdown was asked for and why.
+// shutdownRecorder is a node global that records a graceful-shutdown request instead of stopping the
+// process, so a test can check that none was made.
 type shutdownRecorder struct {
 	*global.Global
 	reasons []string
@@ -22,38 +22,39 @@ func (l *shutdownRecorder) GracefulShutdown(reason string) {
 	l.reasons = append(l.reasons, reason)
 }
 
-// TestMissingBaselineStateStopsNode checks that the past-cone checks reading the baseline state
-// (CheckConflicts, CheckAndClean, CoverageDeltaRaw) do not dereference a missing state: each asks
-// for an orderly node shutdown whose reason names the baseline and carries the past cone, and returns
-// ErrBaselineStateNotAvailable, an error the attacher treats as no verdict on the transaction.
-func TestMissingBaselineStateStopsNode(t *testing.T) {
+// TestMissingBaselineStateNoVerdict checks that the past-cone checks reading the baseline state
+// (CheckConflicts, CheckAndClean, CoverageDeltaRaw) do not dereference a missing state and do not stop
+// the node: each returns ErrBaselineStateNotAvailable, which the attacher treats as no verdict on the
+// transaction. A missing baseline state is reached when the resolved baseline is a losing branch that
+// left the branch cache before a milestone on it finished; the state is missing on this node only, so
+// the node must not stop — it can still follow the branches other nodes hold.
+func TestMissingBaselineStateNoVerdict(t *testing.T) {
 	tipTxID := base.RandomTransactionID(true, 5, base.T(1010, 50))
 	branchID := base.RandomTransactionID(true, 2, base.T(1000, 0))
 	noState := func(base.TransactionID) multistate.StateReader { return nil }
 
-	requireStopped := func(name string, run func(pc *PastCone) error) {
+	requireNoVerdict := func(name string, run func(pc *PastCone) error) {
 		node := &shutdownRecorder{Global: global.NewDefault()}
 		pc := NewPastCone(node, WrapTxID(tipTxID), tipTxID.Timestamp(), "test")
 		pc.SetBaseline(&branchID)
 
 		err := run(pc)
 		require.True(t, errors.Is(err, ErrBaselineStateNotAvailable), "%s: unexpected error %v", name, err)
-		require.Len(t, node.reasons, 1, "%s: one graceful shutdown expected", name)
-		require.Contains(t, node.reasons[0], branchID.StringShort(), "%s: the reason names the baseline", name)
-		require.Contains(t, node.reasons[0], "---- past cone ----", "%s: the reason carries the past cone", name)
+		require.Contains(t, err.Error(), branchID.StringShort(), "%s: the error names the baseline", name)
+		require.Empty(t, node.reasons, "%s: the node must not be stopped", name)
 	}
-	requireStopped("CheckConflicts", func(pc *PastCone) error {
+	requireNoVerdict("CheckConflicts", func(pc *PastCone) error {
 		conflict, err := pc.CheckConflicts(context.Background(), noState)
 		require.Nil(t, conflict)
 		return err
 	})
-	requireStopped("CheckAndClean", func(pc *PastCone) error {
+	requireNoVerdict("CheckAndClean", func(pc *PastCone) error {
 		conflict, pending, err := pc.CheckAndClean(context.Background(), noState)
 		require.Nil(t, conflict)
 		require.Nil(t, pending)
 		return err
 	})
-	requireStopped("CoverageDeltaRaw", func(pc *PastCone) error {
+	requireNoVerdict("CoverageDeltaRaw", func(pc *PastCone) error {
 		_, err := pc.CoverageDeltaRaw(context.Background(), noState)
 		return err
 	})

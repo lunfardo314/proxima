@@ -337,23 +337,20 @@ func (pc *PastCone) Assertf(cond bool, format string, args ...any) {
 	pc.Logging.Assertf(cond, format+"\n---- past cone ----\n%s", argsExt...)
 }
 
-// ErrBaselineStateNotAvailable is returned by the past-cone checks reading the baseline state when
-// that state is missing. The baseline is a committed or pending branch the attacher resolved, so its
-// state is always there: without it this node is inconsistent and stops. The error carries no
-// verdict on the transaction.
+// ErrBaselineStateNotAvailable is returned by the past-cone checks when the resolved baseline's state
+// is missing on this node. It is reached when the baseline is a losing branch that was never committed
+// and has left the branch cache (branchDataCacheTTLSlots) before a milestone resolving to it finished —
+// e.g. such a milestone revived after the branch expired. The state is missing on this node only, so
+// the transaction gets no verdict: the attacher drops it (re-attachable later) and the node keeps
+// running, since other nodes holding the branch's state may still accept it.
 var ErrBaselineStateNotAvailable = errors.New("baseline state is not available")
 
-// baselineStateNotAvailable logs the baseline and the past cone, stops the node in order with a crash
-// log and returns ErrBaselineStateNotAvailable.
+// baselineStateNotAvailable builds and returns ErrBaselineStateNotAvailable. It does NOT stop the node
+// and does NOT log: the condition is local and recoverable and can recur during catch-up, so logging the
+// whole past cone on every occurrence would be noise. The milestone attacher records it with one tx-log
+// line and a counter instead (see ErrBaselineStateNotAvailable).
 func (pc *PastCone) baselineStateNotAvailable() error {
-	err := fmt.Errorf("%w: baseline %s, past cone %s", ErrBaselineStateNotAvailable, pc.GetBaseline().StringShort(), pc.name)
-	reason := fmt.Sprintf("%v\n---- past cone ----\n%s", err, pc.LinesShort("      ").Join("\n"))
-	if node, ok := pc.Logging.(global.StartStop); ok {
-		node.GracefulShutdown(reason)
-	} else if pc.Logging != nil {
-		pc.Log().Error(reason)
-	}
-	return err
+	return fmt.Errorf("%w: baseline %s, past cone %s", ErrBaselineStateNotAvailable, pc.GetBaseline().StringShort(), pc.name)
 }
 
 func (pc *PastCone) SetBaseline(baselineID *base.TransactionID) {
