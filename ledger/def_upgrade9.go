@@ -85,13 +85,24 @@ func BranchDrawFromProof(proof []byte) (uint64, bool) {
 // cap the nodes apply when they rank it. True before the lottery starts, for the bootstrap chain
 // and on a test ledger without the gate.
 func BranchEligibleOn(u uint64, chainPred *OutputWithChainID, parentStem *OutputWithID, slot uint32, capCap uint64) bool {
-	lib := L(slot)
-	if BranchGateOff || !lib.LotteryStarted(slot) || chainPred.ChainID == base.BoostrapSequencerID {
+	if chainPred.ChainID == base.BoostrapSequencerID {
 		return true
+	}
+	passes, _ := BranchGateOn(u, chainPred, parentStem, slot, capCap)
+	return passes
+}
+
+// BranchGateOn is the gate of BranchEligibleOn without the exemption of the bootstrap chain: whether
+// the draw passes it, and whether the gate is at full strength on the parent: not loosened by low
+// participation or an empty slot, and not off.
+func BranchGateOn(u uint64, chainPred *OutputWithChainID, parentStem *OutputWithID, slot uint32, capCap uint64) (passes, fullStrength bool) {
+	lib := L(slot)
+	if BranchGateOff || !lib.LotteryStarted(slot) {
+		return true, false
 	}
 	stem, ok := parentStem.Output.StemLock()
 	if !ok {
-		return false
+		return false, false
 	}
 	upgradeSlot, _ := lib.Upgrade9Activation()
 	x := min(NextLotteryCapital(chainPred, slot, upgradeSlot), capCap)
@@ -99,7 +110,8 @@ func BranchEligibleOn(u uint64, chainPred *OutputWithChainID, parentStem *Output
 	if parentSlot := parentStem.ID.Slot(); slot > parentSlot+1 {
 		gap = slot - parentSlot - 1
 	}
-	return BranchGatePasses(u, x, stem.TotalSupply, stem.TotalCoverage, gap)
+	return BranchGatePasses(u, x, stem.TotalSupply, stem.TotalCoverage, gap),
+		gap == 0 && BranchGateFullParticipation(stem.TotalSupply, stem.TotalCoverage)
 }
 
 // BuildUpgrade9LibraryAt returns the builder of upgrade 9 listed at slot: it applies the

@@ -310,6 +310,20 @@ func TestUpgrade9EligibilityGate(t *testing.T) {
 			slot := parentSlot + 1 + gap
 			p := q.pred(base.T(parentSlot, 50), balance)
 			want := ledger.BranchEligibleOn(q.draw(slot), p, stem, slot, math.MaxUint64)
+			// the formula alone, which decides the sequencer's closing milestone: the same answer for any
+			// chain, the bootstrap chain included, which the exemption lets branch whatever its draw
+			asBootstrap := *p
+			asBootstrap.ChainID = base.BoostrapSequencerID
+			require.True(t, ledger.BranchEligibleOn(q.draw(slot), &asBootstrap, stem, slot, math.MaxUint64))
+			for _, c := range []*ledger.OutputWithChainID{p, &asBootstrap} {
+				passes, fullStrength := ledger.BranchGateOn(q.draw(slot), c, stem, slot, math.MaxUint64)
+				require.Equal(t, want, passes)
+				// an empty slot loosens the gate
+				require.Equal(t, gap == 0, fullStrength)
+			}
+			// after four empty slots no draw fails: the gate is off
+			passes, fullStrength := ledger.BranchGateOn(math.MaxUint64, p, stem, parentSlot+5, math.MaxUint64)
+			require.True(t, passes && !fullStrength)
 			_, err := q.build(base.T(slot, 0), p)
 			if want {
 				require.NoError(t, err, "key %d, gap %d", i, gap)

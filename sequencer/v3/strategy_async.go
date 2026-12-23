@@ -33,6 +33,10 @@ const (
 	// ticks before the boundary, leaving the last ones to the build, the attachment and the branch.
 	finalConsolidationLastTryTicks = 2
 
+	// finalMilestoneFirstTick: a branch built on an own milestone stamped before this tick went out
+	// without its final milestone.
+	finalMilestoneFirstTick = 117
+
 	// selfAttachmentLatencyToleranceTicks is the maximum wall-clock latency (in ticks)
 	// between fire-and-forget submission of an own milestone and its appearance in the
 	// tippool. If exceeded, the sequencer throttles: it stops issuing new milestones
@@ -107,7 +111,8 @@ func (seq *Sequencer) clearPendingSubmit() {
 //     one has not been observed) — the throttle is a second-line safety for stuck pending;
 //   - in the pre-branch consolidation zone regular pulses are held; two endorse-only milestones
 //     (1 input, the ledger PreBranchConsolidationTicks rule) close the slot, the closing one early
-//     in the zone and the final one finalConsolidationLeadTicks before the boundary;
+//     in the zone and the final one finalConsolidationLeadTicks before the boundary; a sequencer
+//     drawn for the next branch leaves out the closing one (leavesOutClosing);
 //   - the branch is submitted at the last tick of the slot, extending the freshest own milestone.
 //
 // What the factory produces is taken as-is at pulse time (no plateau wait). Coverage
@@ -268,7 +273,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 		// timing edge. Equal coverage requires every sequencer's branch to have the same past
 		// cone, which happens only if each consolidates the same fully-propagated tangle.
 		//
-		// So two milestones close the slot (kb/sequencer_search.md). The closing milestone, at the first tick of the zone
+		// So up to two milestones close the slot (kb/sequencer_search.md). The closing milestone, at the first tick of the zone
 		// the pace allows, endorses the peers' latest milestones early enough for every peer to
 		// see it. The final one, finalConsolidationLeadTicks before the boundary, endorses the
 		// peers' closing milestones; it is retried each tick while it finds nothing, since the
@@ -278,7 +283,9 @@ func (seq *Sequencer) doSequencerSlot() bool {
 		// with one tick to build, it was skipped in most slots. The branch, exempt from the pace
 		// (ledger scanInputs), goes out at the last tick on the freshest own milestone. Either
 		// milestone is skipped when it has nothing new to raise coverage with, which the ledger
-		// requires. Regular pulses are held through the zone.
+		// requires. A closing which took in every chain would leave the final nothing, so a sequencer
+		// drawn for the next branch leaves the closing out (leavesOutClosing). Regular pulses are held
+		// through the zone.
 		if seq.noBranchMode() {
 			// No-branch mode: never issue a branch (never seek the branch inflation bonus).
 			// Roll into the next slot at the boundary; the sequencer's milestones are carried
@@ -303,7 +310,7 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			closingLastTs := finalConsolidationTs.AddTicks(-int(lib.TransactionPaceSequencer))
 			if !nowTs.After(closingLastTs) {
 				if !closingDone {
-					if !awaiting && ledger.ValidSequencerPace(seq.lastSubmittedTs, nowTs) && seq.tryBuildAndSubmit(base.NilLedgerTime, closingLastTs) {
+					if !awaiting && !seq.leavesOutClosing(nextBoundary.Slot) && ledger.ValidSequencerPace(seq.lastSubmittedTs, nowTs) && seq.tryBuildAndSubmit(base.NilLedgerTime, closingLastTs) {
 						closingDone = true
 						seq.slotData.ZoneMilestone("closing", true)
 						seq.loopMu.Lock()
@@ -315,7 +322,11 @@ func (seq *Sequencer) doSequencerSlot() bool {
 			}
 			if !closingDone {
 				closingDone = true
-				seq.slotData.ZoneMilestone("closing", false)
+				if seq.leavesOutClosing(nextBoundary.Slot) {
+					seq.slotData.Count("closingLeftOut")
+				} else {
+					seq.slotData.ZoneMilestone("closing", false)
+				}
 			}
 			// The final consolidation: stamped at the final-consolidation tick and tried every tick from
 			// the one after the closing's last, once the previous own milestone has attached, until it is
@@ -617,6 +628,8 @@ func (seq *Sequencer) generateAndSubmitBranch(branchTs base.LedgerTime) bool {
 	seq.loopMu.Unlock()
 	seq.slotData.NewTarget()
 
+	// asked before the build: once submitted, the branch may become the own latest milestone
+	finalExpected := seq.leavesOutClosing(branchTs.Slot)
 	msTx, meta, ledgerCoverage, _, err := seq.generateMilestoneForTarget(branchTs, time.Time{})
 
 	// Branch outcomes don't affect the tag-along budget: branches don't
@@ -638,6 +651,9 @@ func (seq *Sequencer) generateAndSubmitBranch(branchTs base.LedgerTime) bool {
 		seq.submitMilestone(msTx, meta, ledgerCoverage, branchTs)
 		// recorded here: the tippool echo of the branch arrives after the stats are printed
 		seq.slotData.BranchTxSubmitted(msTx.ID())
+		if pred, _, err := msTx.SequencerChainPredecessor(); err == nil && finalExpected && pred.Timestamp().Tick < finalMilestoneFirstTick {
+			seq.branchOnEarlyBase()
+		}
 	}
 
 	factoryCounters := "none"
