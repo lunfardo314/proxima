@@ -1,6 +1,6 @@
 # Key rotation for sequencers
 
-> **TO BE REWRITTEN FROM SCRATCH** once the master spec `kb/pqai/pqai.md` is approved. Draft of 2026-12-04, revised 2026-12-05; its generic parts moved to `pqai.md` on 2026-12-20 (why and the exposure window, the key derivation, one-time keys and their funding, indexing under the root holder ID and listing, privacy, delegation masters and commands, the ingate, accounts beyond chains, rollout and migration). What remains is the sequencer-specific part of the old draft, kept as input for the rewrite, not as design; where it differs from `pqai.md`, `pqai.md` holds (its section 11 lists the differences). The rewrite must meet `pqai.md`, section 8.1. The lock is named `sigLockRotating` here as in `pqai.md` (the old draft's `rootLock`); the key field of `pqai.md` section 4 is not yet reflected.
+> **TO BE REWRITTEN FROM SCRATCH** once the master spec `kb/pqai/pqai.md` is approved. Draft of 2026-12-04, revised 2026-12-05; its generic parts moved to `pqai.md` on 2026-12-20 (why and the exposure window, the key derivation, how requests are authorised, indexing under the root holder ID and listing, privacy, delegation masters and commands, the ingate, accounts beyond chains, rollout and migration). What remains is the sequencer-specific part of the old draft, kept as input for the rewrite, not as design; where it differs from `pqai.md`, `pqai.md` holds (its section 11 lists the differences). The rewrite must meet `pqai.md`, section 8.1. The lock is named `sigLockRotating` here as in `pqai.md` (the old draft's `rootLock`); the key field of `pqai.md` section 4 is not yet reflected.
 
 ## 1. Scope
 
@@ -29,21 +29,16 @@ A sequencer command is a tag-along output whose sender the ledger pins to the pr
 | Code | Command | Today | With rotation | Ledger change |
 |------|---------|-------|---------------|---------------|
 | 0 | no request | none | none | no |
-| 1 | withdraw | sender = the sequencer's fixed key (node policy) | sender = holder(C(t)), t the request's timestamp (3.1) | no |
+| 1 | withdraw | sender = the sequencer's fixed key (node policy) | any sender; a keyed hash in the request (3.1) | no |
 | 2 | set sequencer data | same as withdraw | same as withdraw (3.1) | no |
-| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | sender = the master, held in the delegation's lock (`pqai.md`, sections 6 and 8.2) | yes |
+| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | any sender; reveals the delegation's stop secret (`pqai.md`, 6.3) | yes |
 | 4 | top up | anyone, since upgrade 7 | unchanged; sent from any key, never the master's (`pqai.md`, 8.2) | no |
-| future | master commands, such as a partial withdrawal from a delegation | — | as ask to stop, the master rotated by the guarantor (`pqai.md`, 6.3, 6.4) | yes |
+| future | master commands, such as a partial withdrawal from a delegation | — | `pqai.md`, 6.4 | yes |
 | 5, 6 | grant, claim (`kb/control_succession.md`, not built) | — | adapted (3.2) | no |
 
 ### 3.1 Withdraw and set sequencer data
 
-The output keys cannot sign commands: K(o) signing a command before the milestone that spends o would publish it early. So each command gets its own one-time key C(t) (`pqai.md`, 3.4), derived from the sequencer's chain ID and the timestamp t of the request transaction.
-
-- **The check (node policy).** The sequencer accepts the command only if the sender equals holder(C(t)), computed from its own root with t the request output's timestamp. It takes at most one command per t, remembering those it has accepted within the 30-slot acceptance window. The payload needs no new field.
-- **Why the timestamp.** A key recovered later cannot be reused: a forged request signed by C(t) would have to carry timestamp t, and the sequencer refuses a tag-along after 30 slots. A duplicate inside the window is refused by the memory of accepted t, which a restart loses; that leaves a window of a few minutes after a restart, far shorter than any key recovery the design assumes (`pqai.md`, 1.2).
-- **Funding.** As for every one-time key (`pqai.md`, 3.4). `proxi node seq withdraw|set` need the root, so they read `controller_key_file` or a wallet profile key naming it.
-- **Reclaim.** If the sequencer does not take the request, the sender reclaims it in slots 30 to 389 with C(t) again, re-derived from the output's timestamp. Once C(t) is published, a key recovered in time could reclaim the fee first; the fee is small.
+Replaced by `pqai.md`, section 8.1: the command carries a keyed hash of its content and timestamp under a key derived from the shared root, and is sent from any wallet key. The old draft signed each command with a one-time key C(t) that had to be funded first.
 
 ### 3.2 Succession (not built)
 
@@ -55,7 +50,7 @@ The generic changes are in `pqai.md`, section 10.
 
 | Area | Change |
 |------|--------|
-| `sequencer/txbuilder_seq` | signing with K(o), successor under `sigLockRotating`, VRF with the root key; commands 1 and 2 checked against C(t); askstop reads the master from the lock |
+| `sequencer/txbuilder_seq` | signing with K(o), successor under `sigLockRotating`, VRF with the root key; commands 1 and 2 checked by their keyed hash; askstop by the stop secret |
 | `sequencer/v3` | start-up check (2.2), `rotate_keys` |
-| `proxi node seq` | `withdraw`, `set`: two-step funding with C(t); `init`: the origin under `sigLockRotating` when rotating; `info`: the rotating controller |
+| `proxi node seq` | `withdraw`, `set`: the keyed hash; `init`: the origin under `sigLockRotating` when rotating; `info`: the rotating controller |
 
