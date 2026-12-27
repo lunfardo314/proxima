@@ -427,11 +427,16 @@ func (b *Branches) _cleanupBranches() (int, int, []orphanedBranch) {
 // AddPendingBranch stores a deferred branch commit. The branch data is cached in b.m (with nil Root)
 // so that coverage, supply, and other non-trie lookups work immediately.
 // The actual DB commit is deferred until GetStateReaderForTheBranch() is called.
+// A branch already known, whether pending, being committed or stored, is left as it is: a stored Root is final.
 func (b *Branches) AddPendingBranch(branchID base.TransactionID, pb *PendingBranchCommit,
 	stemOutput, sequencerOutput *ledger.OutputWithID) {
 
 	b.mutex.Lock()
 	defer b.mutex.Unlock()
+
+	if _, known := b._getAndCacheNoLock(branchID); known {
+		return
+	}
 
 	// build BranchData with nil Root for immediate use by coverage/supply lookups.
 	// Stem-projected aggregates come from the PendingBranchCommit so callers see
