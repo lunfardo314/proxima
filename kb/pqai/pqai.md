@@ -78,7 +78,7 @@ The data of a key (a chain ID, a timestamp, an output index) is cut into indexes
 | Key | Path | Used for |
 |-----|------|----------|
 | output key K(o) | m / P' / 0' / c1' / c2' / slot' / tick' / idx' | locks chain output o: o is spent by K(o) |
-| one-time key C(t) | m / P' / 1' / c1' / c2' / slot' / tick' | signs one request (a tag-along command) sent on behalf of the account at timestamp t, where the output key must not sign early (3.4); c1, c2 of the account's chain ID |
+| one-time key C(t) | m / P' / 1' / c1' / c2' / slot' / tick' | signs one command of the owner to its own sequencer, sent at timestamp t (3.4); c1, c2 of the sequencer's chain ID |
 | landing key | m / P' / 2' / c1' / c2' | the first key of a new root taking over an account, under succession (`kb/control_succession.md`, not built) |
 
 P is Proxima's purpose index, a constant fixed in the code (proposed: 5263951, "PRO" in ASCII). For K(o):
@@ -107,15 +107,45 @@ The wallet and the node must warn about:
 - **The root as an everyday key.** The root may also be the wallet's ordinary `sigLock` key, and then its public key is published at its first spend. That is harmless for the derived keys, but funds left under the root's own `sigLock` stay exposed. A wallet that opts in moves them into a chained account (section 8.3).
 - **Copying a root to another machine.** Two nodes rotating the same chain from one root would sign conflicting transitions; the same as running one sequencer twice today.
 
-### 3.4 One-time keys and their funding
+### 3.4 One-time keys: how the owner of a rotating account signs a request
 
-An account sometimes signs something other than its own transition: a request to a sequencer (withdraw, set data), a delegation master's command. The output key cannot sign it: K(o) signing a request before the transition that spends o would publish K(o) early. Such a request is signed by a **one-time key** C(t), derived from the account's chain ID and the timestamp t of the request's transaction, used once.
+**The problem.** The owner of a sequencer sends it commands: withdraw some tokens, change the sequencer data. A command is a separate transaction, made by the owner's wallet, that produces a tag-along output addressed to the sequencer. The ledger guarantees one thing about it: the sender written in the output is the holder ID of the key that signed the transaction. Today the sequencer obeys if the sender is its own controller key, which never changes. On a rotating account there is no such fixed key to compare with, and the current output key K(o) cannot be used: signing a command with it publishes it while o is still unspent.
 
-- **Why the timestamp.** A key recovered later cannot be reused: a forged request signed by C(t) would have to carry timestamp t, and a tag-along is acted on only inside its 30-slot window. A receiver that takes at most one request per t closes the window entirely, except across its own restart, a few minutes, far shorter than any key recovery the design assumes (1.2).
-- **Funding.** C(t) owns nothing, and a transaction must spend the signer's own outputs (one signature per transaction). The wallet therefore picks t a few slots ahead, sends the request's fee or balance plus the storage deposit to `sigLockRotating(holder(C(t)))` indexed under R (section 5), waits until that output is in the latest reliable branch (the ingate drops transactions from senders unknown there, 5.5) and t has come, and then signs the request with C(t), stamped exactly t, the change back to the wallet. If t passes before the funding settles, C(t) moves the funds on to a new C(t'). The funding output is indexed under R, so nothing strands if the wallet stops halfway.
-- **Reclaim.** A request not taken is reclaimed in slots 30 to 389 with C(t) again, re-derived from the output's timestamp. Once C(t) is published, a key recovered in time could reclaim it first; the amount is a fee or the request's balance.
+**The idea.** The wallet and the sequencer node hold the same root seed, so both can compute the same secret key from the same public data without talking to each other. The data is the sequencer's chain ID and the timestamp t of the command's transaction. The key is C(t) (path 1 in 3.2). The wallet signs the command with C(t). The sequencer reads t off the command, computes C(t) itself, and obeys if the sender is holder(C(t)). Only someone with the root seed could have signed it. The next command has another timestamp, so another key: each is used for one command.
 
-A delegation master signs its commands with its own key, derived like an output key from the output that set it (section 6), and is funded the same way, since it owns nothing but the delegation.
+**Step by step**, for a withdraw command:
+
+| Step | Who | What happens | Signed by |
+|------|-----|--------------|-----------|
+| 1. choose | wallet | picks a timestamp t a few slots in the future and computes C(t) | — |
+| 2. fund | wallet | sends a small amount (the fee and the storage deposit) to an output F locked to holder(C(t)) | the wallet's ordinary key |
+| 3. wait | wallet | waits until F is in the latest reliable branch and time t has come | — |
+| 4. command | wallet | makes a transaction with timestamp exactly t that spends F and produces the command, a tag-along with sender holder(C(t)); any change goes back to the wallet | C(t) |
+| 5. check | sequencer | reads t from the command's output ID, computes holder(C(t)) from its own root, compares it with the sender; equal: it carries the command out in its next milestone | K(o), as every milestone |
+
+**Why step 2 is needed.** Every transaction spends at least one output of its signer, and C(t) is a new key that owns nothing. So it first gets one small output to spend. Step 2 carries no authority: anybody could send tokens to that holder ID, and the wallet key that signs it need not be protected. Step 3 is needed because nodes drop transactions from a signer that owns nothing in the latest reliable branch (5.5). F is locked with `sigLockRotating` and indexed under R.
+
+**What an attacker gains by recovering C(t)** after step 4 has published it: practically nothing.
+
+- C(t) controls no account. F is already spent.
+- It cannot sign a new command for later: the sequencer accepts C(t) only on a command with timestamp t, and takes no tag-along older than 30 slots, about 5 minutes.
+- It cannot sign a second command with the same t either: the sequencer accepts one command per t and remembers those of the last 30 slots. A restart loses that memory, which matters only within the same 5 minutes.
+
+**When something goes wrong:**
+
+- *F is not in the latest reliable branch by time t.* Nothing is lost: the wallet picks a new t' and moves F to holder(C(t')), signing with C(t), or returns it to the wallet.
+- *The wallet stops after step 2.* It finds F later under R. C(t) is not derived from F's own timestamp but from t, which is later; the wallet always picks t within 30 slots after F, so it tries the at most 30 × 128 = 3,840 timestamps of that range, a fraction of a second.
+- *The sequencer does not take the command.* From slot 30 to slot 389 after t the sender may take the tokens back, signing with C(t) again. This is the one case where a published C(t) still controls something: the command's fee, for about an hour.
+
+**Which requests need this.** Only those a receiver obeys because of who sent them:
+
+| Request | Signed by | How the receiver checks it |
+|---------|-----------|----------------------------|
+| withdraw from a sequencer, set sequencer data | C(t) | computes C(t) from the shared root |
+| a master's command on a delegation (askstop, withdraw) | the delegation's current master key, not C(t) | compares the sender with the master written in the delegation; the target sequencer belongs to somebody else and has no access to the owner's root |
+| top-up, plain fee | any wallet key | no check: anyone may send it |
+
+The master key too owns nothing but the delegation, so a master's command is funded by the same steps 2 and 3, with the master key in place of C(t). How the master is replaced after it has been published is in section 6.
 
 ## 4. The rotation field
 
@@ -190,9 +220,9 @@ One query, the outputs indexed under R (`GET /api/v1/get_outputs?index_value=R`)
 
 - **a `sigLockRotating` chain output o:** derive K(o) from the output (its chain-ID field, its timestamp and index, or the key field's stored t and i); it is the owner's if the lock's holder is holder(K(o)). One derivation, or two with a stored key index (3.2);
 - **a delegation:** derive the master's key from the key field's stored t and i (section 6); it is the owner's if the master in the lock is its holder. At most two derivations;
-- **a funding output of a one-time key** (3.4): derive C(t) from the output's own timestamp; it is the owner's if the lock's holder is holder(C(t)).
+- **a funding output of a request** (3.4): not a chain output. It is the owner's if the lock's holder is the master of one of its delegations, or holder(C(t)) for one of its sequencer chains and a t within 30 slots after the output's own timestamp. Only leftovers of interrupted requests are found this way.
 
-No gap scans, no local lists: everything is found from the ledger and the root seed.
+No local lists, and no search except the short one for leftovers: everything is found from the ledger and the root seed.
 
 **Privacy.** Everything an owner controls through rotating keys is linked to R on the ledger, by design. Today the same holds for an owner with one key; an owner wanting unlinked holdings uses several roots.
 
@@ -216,7 +246,7 @@ Every lock reads its parties out of index values by position, through `selfIndex
 - **No new symbol:** accept it. The amount is a fee or a top-up; the window is the request's life; the entry under a one-time holder is a small deposit.
 - **`tagAlongRotating`:** the sender moves into an argument and the request is filed under R. One new symbol.
 
-Open (section 12). Requests that carry authority (sequencer commands, master commands) avoid the issue anyway: they are signed by one-time keys (3.4).
+Open (section 12). Requests that carry authority are never signed by K(o): sequencer commands are signed by C(t), master commands by the delegation's master key (3.4).
 
 ### 5.5 The ingate
 
@@ -289,7 +319,7 @@ Section 6, plus:
 
 - **Authentication is unchanged.** The ledger requires the sender of an askstop carrying an allowance to equal the master (`_decreaseWithinAllowance`), and the sequencer checks the same for every askstop (`req_askstop.go`). With the master in the lock, both read it from there; a request signed by the master's key passes both.
 - **Exposure.** The master key is published by a master command. With rotation through the guarantor (6.3) it is worthless once that transition is final; a master unlock ends its role at once. A delegation the owner never commands publishes nothing.
-- **Funding.** The master owns nothing but the delegation, frozen when an askstop is needed, so a command is funded as a one-time key is (3.4).
+- **Funding.** The master owns nothing but the delegation, frozen when an askstop is needed, so a command is funded first, steps 2 and 3 of 3.4.
 - **One exit per transaction.** A transaction has one signer, so a master-path transaction can unlock only delegations mastered by its signer. The consolidator's folds and re-delegations, which today unlock several delegations in one transaction signed by the wallet key, become one transaction per delegation.
 - **Top-ups** need no authority since upgrade 7. The wallet sends them from any key but the master's, so topping up publishes nothing.
 - **Wallet side.** The consolidator and `proxi node delegate` master each delegation with its own derived key and list delegations under R.
