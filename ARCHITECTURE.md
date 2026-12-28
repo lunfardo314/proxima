@@ -435,9 +435,6 @@ lottery among eligible branches), is a spec out for feedback, not built.
 [`kb/seq_key_rotation.md`](kb/seq_key_rotation.md) specifies key rotation for
 chain accounts (every chain output locked to its own SLIP-0010 key, `rootLock`),
 for a library upgrade after 9; not built.
-[`kb/easyfl_alias.md`](kb/easyfl_alias.md) specifies a second name (alias) for EasyFL
-functions, so that a ledger symbol can be renamed without breaking the old name; a
-draft, not built.
 [`kb/oracle_data.md`](kb/oracle_data.md) specifies oracle data, a node release
 with no activation slot: sequencers declare key/value pairs (votes, for now) in
 their outputs, every branch may commit on its stem to the table its delta
