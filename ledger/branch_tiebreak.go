@@ -84,10 +84,16 @@ func BranchGateThreshold(capital, supply, totalCoverage uint64, gap uint32) (the
 		return 0, true
 	}
 	theta = min(14*LotteryGq(capital, c1q)<<24/(100*c1q), 1<<24)
-	if 5*tcq < 8*sq {
+	if !BranchGateFullParticipation(supply, totalCoverage) {
 		theta = theta * 2 * sq / (5*tcq - 6*sq)
 	}
 	return theta << gap, false
+}
+
+// BranchGateFullParticipation tells whether participation, half the total coverage over the supply, is
+// at least the 80% below which the gate loosens (Annex A.3).
+func BranchGateFullParticipation(supply, totalCoverage uint64) bool {
+	return 5*(totalCoverage>>lotteryQuantumBits) >= 8*(supply>>lotteryQuantumBits)
 }
 
 // BranchGatePasses tells whether a branch with draw U passes the gate (Annex A.3).

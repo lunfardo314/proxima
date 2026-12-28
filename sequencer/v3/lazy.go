@@ -11,14 +11,14 @@ import (
 
 // Quiet sequencers of library upgrade 9 (kb/library_upgrade9.md). In slot t a sequencer is quiet when
 // it has no tag-along or delegation request waiting at its first move, whatever its draws. It issues
-// the entry, its first move, which brings its capital into the slot, and one vote: its closing
-// milestone of the pre-branch zone when it branches, otherwise a milestone in the zone (by tick 102
-// below the minimum of upgrade 7, which keeps it out of the zone). A quiet sequencer eligible for the
-// next slot adds the final milestone and its branch as any branching sequencer does. It turns into a
+// the entry, its first move, which brings its capital into the slot, and one vote, a milestone in the
+// pre-branch zone (by tick 102 below the minimum of upgrade 7, which keeps it out of the zone). A quiet
+// sequencer drawn for the next branch leaves out the vote (leavesOutClosing) and issues the final
+// milestone and its branch as any branching sequencer does. It turns into a
 // full sequencer for the rest of the slot when a tag-along arrives, when its entry is on a branch the
 // slot does not prefer (several branches tied, the lottery deciding), or when its entry is not in the
 // past cone of the leading milestones by the time the zone opens. Quietness does not depend on the
-// draws, so the pattern shows nothing about eligibility before the end of the slot, and nothing
+// draws, so the pattern shows nothing about eligibility before the pre-branch zone, and nothing
 // declares it. sequencer.never_lazy keeps a sequencer full in every slot.
 
 // lazyState is the quiet mode in one slot; owned by the sequencer loop goroutine.
@@ -57,8 +57,8 @@ func (seq *Sequencer) decideLazy(slot uint32) bool {
 }
 
 // lazyStepAt is what the quiet mode lets the pulse do at nowTs, after the first pulse of the slot. A
-// branching sequencer is held until the pre-branch zone, where its closing milestone is its vote and
-// the pulses no longer run; one that does not branch votes through the pulse.
+// branching sequencer is held until the pre-branch zone, where the zone milestones take over and the
+// pulses no longer run; one that does not branch votes through the pulse.
 func (seq *Sequencer) lazyStepAt(nowTs base.LedgerTime) lazyStep {
 	l := &seq.lazy
 	if !l.on || l.reverted || !l.entryDone {

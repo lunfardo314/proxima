@@ -139,14 +139,20 @@ type (
 		// lazy is the quiet mode of library upgrade 9 in the current slot (lazy.go), owned by the
 		// sequencer loop goroutine
 		lazy lazyState
-		// eligibility caches eligibleForSlot per parent branch and slot
+		// eligibility caches eligibilityForSlot per parent branch and slot
 		eligibilityMutex sync.Mutex
-		eligibility      map[eligibilityKey]bool
+		eligibility      map[eligibilityKey]branchEligibility
 	}
 
 	eligibilityKey struct {
 		parent base.TransactionID
 		slot   uint32
+	}
+
+	// branchEligibility is what the draw of a slot means for this sequencer.
+	branchEligibility struct {
+		branches bool // the ledger lets it branch, the bootstrap chain always
+		drawn    bool // it passes the gate by its draw, exemption aside, with the gate at full strength
 	}
 
 	pendingSubmitStatus struct {
@@ -207,7 +213,7 @@ func New(env Environment, seqID base.ChainID, controllerKey ed25519.PrivateKey, 
 		sequencerID:   seqID,
 		controllerKey: controllerKey,
 		ownMilestones: make(map[*vertex.WrappedTx]outputsWithTime),
-		eligibility:   make(map[eligibilityKey]bool),
+		eligibility:   make(map[eligibilityKey]branchEligibility),
 		config:        cfg,
 		log:           log,
 		budgetLevel:   maxBudgetLevel, // start at full budget
@@ -1101,38 +1107,55 @@ func (seq *Sequencer) noBranchMode() bool {
 		seq.belowMinBalance(ledger.TimeNow().Slot+1)
 }
 
-// eligibleForSlot tells whether this sequencer's branch of slot would pass the gate of library
+// eligibleForSlot tells whether this sequencer may branch at slot.
+func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
+	return seq.eligibilityForSlot(slot).branches
+}
+
+// leavesOutClosing tells whether the sequencer, about to branch at slot, leaves out the closing
+// milestone of the pre-branch zone and issues only the final one. A closing takes in every chain, so a
+// final after it adds no coverage, the ledger refuses it, and the branch is built on the closing, with
+// little shared coverage: it loses before the lottery is consulted. The chains that do not branch vote
+// in the zone, and those votes are what the finals' shared coverage rests on. So the bootstrap chain
+// closes when it is not drawn, and everyone closes when the gate is below full strength: most chains
+// are drawn then, few vote, and a final alone reaches too few chains for a healthy branch.
+func (seq *Sequencer) leavesOutClosing(slot uint32) bool {
+	return seq.eligibilityForSlot(slot).drawn
+}
+
+// eligibilityForSlot tells whether this sequencer's branch of slot would pass the gate of library
 // upgrade 9 on the stem of the branch its latest milestone is built on, its capital capped by its
 // chain's output in that branch's state. Computed once per parent and slot: the draw is
 // deterministic, and the capital is fixed before the slot but for what leaves the chain, which the
-// branch proposer checks again. True when it cannot tell. False whenever the chain's VRF key at slot
-// is not the controller key the branch would be proved with, as after a controller change until the
-// next first slot of a period.
-func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
+// branch proposer checks again. When it cannot tell, it branches, not drawn. It does not branch while
+// the chain's VRF key at slot is not the controller key the branch would be proved with, as after a
+// controller change until the next first slot of a period.
+func (seq *Sequencer) eligibilityForSlot(slot uint32) branchEligibility {
+	cannotTell := branchEligibility{branches: true}
 	ms := seq.GetLatestMilestone(seq.sequencerID)
 	if ms == nil {
-		return true
+		return cannotTell
 	}
 	chainOut := ms.FindChainOutput(&seq.sequencerID)
 	if chainOut == nil {
-		return true
+		return cannotTell
 	}
 	pred, err := chainOut.AsChainOutput()
 	if err != nil {
-		return true
+		return cannotTell
 	}
 	// a branch moving the VRF key to the controller's records lottery capital 0
 	var vrfKeyChange bool
 	if upgradeSlot, ok := ledger.L(slot).Upgrade9Activation(); ok && slot >= upgradeSlot {
 		ownKey := seq.controllerKey.Public().(ed25519.PublicKey)
 		if !bytes.Equal(ledger.NextSeqVRFKey(pred, ownKey, slot, upgradeSlot), ownKey) {
-			return false
+			return branchEligibility{}
 		}
 		vrfKeyChange = ledger.IsSeqVRFKeyChange(pred, ownKey, upgradeSlot)
 	}
 	parent, ok := ms.BaselineBranch()
-	if !ok || !ledger.L(slot).LotteryStarted(slot) || seq.sequencerID == base.BoostrapSequencerID {
-		return true
+	if !ok || !ledger.L(slot).LotteryStarted(slot) {
+		return cannotTell
 	}
 	seq.eligibilityMutex.Lock()
 	defer seq.eligibilityMutex.Unlock()
@@ -1143,11 +1166,11 @@ func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	}
 	bd := seq.Branches().Get(parent)
 	if bd == nil {
-		return true
+		return cannotTell
 	}
 	stem, ok := bd.Stem.Output.StemLock()
 	if !ok {
-		return true
+		return cannotTell
 	}
 	var capCap uint64
 	if o, err := seq.Branches().GetChainOutputFromBranch(parent, seq.sequencerID); err == nil {
@@ -1160,12 +1183,17 @@ func (seq *Sequencer) eligibleForSlot(slot uint32) bool {
 	}
 	proof, err := vrf.Prove(seq.controllerKey, ledger.L(slot).BranchVRFMessage(stem.VRFProof, slot))
 	u, ok := ledger.BranchDrawFromProof(proof)
-	eligible := err == nil && ok && ledger.BranchEligibleOn(u, pred, bd.Stem, slot, capCap)
+	var ret branchEligibility
+	if err == nil && ok {
+		passes, fullStrength := ledger.BranchGateOn(u, pred, bd.Stem, slot, capCap)
+		ret = branchEligibility{branches: passes, drawn: passes && fullStrength}
+	}
+	ret.branches = ret.branches || seq.sequencerID == base.BoostrapSequencerID
 	if len(seq.eligibility) >= 64 {
 		clear(seq.eligibility)
 	}
-	seq.eligibility[key] = eligible
-	return eligible
+	seq.eligibility[key] = ret
+	return ret
 }
 
 // belowMinBalance tells whether the own balance on the latest milestone is under the ledger's

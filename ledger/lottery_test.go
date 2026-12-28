@@ -101,3 +101,26 @@ func TestLotteryRankOrder(t *testing.T) {
 	require.Equal(t, 1, LotteryRank{U: 3}.Compare(LotteryRank{U: 7}), "weight 0: smaller U first")
 	require.Equal(t, 0, LotteryRank{U: 3}.Compare(LotteryRank{U: 3}))
 }
+
+// The gate is at full strength from 80% participation on, where its threshold stops moving.
+func TestBranchGateFullParticipation(t *testing.T) {
+	const quantum = uint64(1) << lotteryQuantumBits
+	supply := 5_000_000 * quantum
+	edge := supply / 5 * 8
+	capital := supply / 1000
+	full, _ := BranchGateThreshold(capital, supply, 2*supply, 0)
+	for _, c := range []struct {
+		totalCoverage uint64
+		full, larger  bool
+	}{
+		{2 * supply, true, false},
+		{edge, true, false},
+		{edge - quantum, false, false}, // the threshold's growth rounds away this close to the edge
+		{supply / 10 * 13, false, true},
+	} {
+		require.Equal(t, c.full, BranchGateFullParticipation(supply, c.totalCoverage))
+		theta, noGate := BranchGateThreshold(capital, supply, c.totalCoverage, 0)
+		require.False(t, noGate)
+		require.Equal(t, c.larger, theta > full)
+	}
+}
