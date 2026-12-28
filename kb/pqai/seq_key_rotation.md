@@ -29,15 +29,15 @@ A sequencer command is a tag-along output whose sender the ledger pins to the pr
 | Code | Command | Today | With rotation | Ledger change |
 |------|---------|-------|---------------|---------------|
 | 0 | no request | none | none | no |
-| 1 | withdraw | sender = the sequencer's fixed key (node policy) | any sender; a keyed hash in the request (3.1) | no |
+| 1 | withdraw | sender = the sequencer's fixed key (node policy) | sender = the one-time command key of the request's timestamp (3.1) | no |
 | 2 | set sequencer data | same as withdraw | same as withdraw (3.1) | no |
-| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | any sender; reveals the delegation's stop secret (`pqai.md`, 6.2) | yes |
+| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | sender = the delegation's stop key, otherwise as today (`pqai.md`, 6.2) | yes |
 | 4 | top up | anyone, since upgrade 7 | unchanged; sent from any key, never the master's | no |
 | 5, 6 | grant, claim (`kb/control_succession.md`, not built) | — | adapted (3.2) | no |
 
 ### 3.1 Withdraw and set sequencer data
 
-Replaced by `pqai.md`, section 8.1: the command carries a keyed hash of its content and timestamp under a key derived from the shared root, and is sent from any wallet key. The old draft signed each command with a one-time key C(t) that had to be funded first.
+See `pqai.md`, section 8.1: each command is signed by a one-time command key derived from its timestamp; the node recomputes the key from the shared root and compares the sender.
 
 ### 3.2 Succession (not built)
 
@@ -49,7 +49,7 @@ The generic changes are in `pqai.md`, section 9.
 
 | Area | Change |
 |------|--------|
-| `sequencer/txbuilder_seq` | signing with K(o), successor under `sigLockRotating`, VRF with the root key; commands 1 and 2 checked by their keyed hash; askstop by the stop secret |
+| `sequencer/txbuilder_seq` | signing with K(o), successor under `sigLockRotating`, VRF with the root key; commands 1 and 2 checked against the command key; askstop by the stop key |
 | `sequencer/v3` | start-up check (2.2), `rotate_keys` |
-| `proxi node seq` | `withdraw`, `set`: the keyed hash; `init`: the origin under `sigLockRotating` when rotating; `info`: the rotating controller |
+| `proxi node seq` | `withdraw`, `set`: signed by a command key, funded first; `init`: the origin under `sigLockRotating` when rotating; `info`: the rotating controller |
 

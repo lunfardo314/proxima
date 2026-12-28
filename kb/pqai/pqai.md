@@ -16,11 +16,11 @@ What it does not do:
 
 ### 1.1 Exposure and withholding
 
-| Key or secret | Published by | Worthless after |
+| Key | Published by | Worthless after |
 |---------------|--------------|-----------------|
 | key of a chain output | the transition that spends it | finality, normally seconds |
 | master key of a delegation | the owner's own unlock, never a request (6) | finality, normally seconds |
-| stop secret of a delegation | the askstop | it never controls funds (6.3) |
+| stop key of a delegation | the askstop | it never controls the balance (6.3) |
 | root key | already published by most accounts | it controls nothing on a rotating account |
 | root seed | never | — |
 
@@ -36,7 +36,7 @@ An attacker who breaks a key before finality can sign a conflicting transaction 
 3. The transition spending o is signed by K(o) and locks the successor to the next key.
 4. Tokens are sent to the chain ID, not to a key.
 
-The chain constraint knows nothing about locks, so rotation is a convention about the locks of chain outputs. The ledger supports it with a key field on the chain output (4), indexing under R (5), and separate authorities in a delegation (6).
+The chain constraint knows nothing about locks, so rotation is a convention about the locks of chain outputs. The ledger supports it with a key field on the chain output (4), indexing under R (5), and two one-time keys in a delegation (6).
 
 ## 3. Key derivation
 
@@ -55,9 +55,9 @@ All indexes are hardened (written i') and below 2^31. The root seed is the 32-by
 | Derived value | Path | Use |
 |---------------|------|-----|
 | output key K(o) | m / P' / 0' / c1' / c2' / slot' / tick' / idx' | locks chain output o; also a delegation's master key |
-| command key | m / P' / 1' / c1' / c2' | authenticates commands to one's own sequencer (8.1) |
+| command key | m / P' / 1' / c1' / c2' / slot' / tick' | signs one command to one's own sequencer, sent at that slot and tick (8.1) |
 | landing key | m / P' / 2' / c1' / c2' | first key of a new root under succession (`kb/control_succession.md`, not built) |
-| stop secret s | m / P' / 3' / c1' / c2' / slot' / tick' / idx' | the 32 bytes k, used as a secret, not as a key (6.2) |
+| stop key | m / P' / 3' / c1' / c2' / slot' / tick' / idx' | signs a delegation's askstop (6.2) |
 
 - **P** is a constant (proposed 5263951, "PRO").
 - **c1, c2** are the first 7 bytes of the chain ID: bytes 0-3 with the top bit cleared, and bytes 4-6. On a chain origin the chain ID does not exist yet, so both are 0.
@@ -101,7 +101,7 @@ An output is indexed under every value in its index-value tuple. `sigLock` keeps
 | Lock | Rotating form | Symbols |
 |------|---------------|---------|
 | `sigLock` on a chain output | `sigLockRotating(holder)`, index `(R)`; unlocked only by the holder's signature | 1 new |
-| `delegateLock` | master and stop hash in the argument, index `(R, target)` (6.1) | body replaced |
+| `delegateLock` | holders of the master key and the stop key in the argument, index `(R, target)` (6.1) | body replaced |
 | sequencer output | `_sequencerKeyFixed` accepts `sigLockRotating` | body replaced |
 | `tagAlong` sent by a rotating account | `tagAlongRotating(reclaim holder)`, index `(R, target)` | 1 new, optional |
 
@@ -116,36 +116,32 @@ An output is indexed under every value in its index-value tuple. `sigLock` keeps
 
 ## 6. Delegations
 
+**Scope: the way delegations work does not change.** Freezing, the advance, the askstop with its allowance, cap and window, top-ups, putting on hold and unlocking keep today's rules. Only the keys change: one-time keys instead of one permanent key, and where they are stored.
+
 A delegation is moved by its target sequencer, and only the target can carry out a request about it. The design must hold when the target is malicious and can break published keys.
 
-### 6.1 Separate authorities
+### 6.1 Two one-time keys
 
-| Authority | Held by | Can do |
-|-----------|---------|--------|
-| target | the target sequencer's chain | freeze, top up, put on hold; never take the balance |
-| **stop secret** s | the owner; the delegation stores `blake2b(s)` | authorise the target's compensation for an early stop, nothing else |
-| **master key** | the owner; the delegation stores its holder ID | unlock the delegation when it is not frozen: take the balance, delegate again |
+Today one key, the master's, does two things: it signs the askstop and it unlocks the delegation. If it signs an askstop, a malicious target can hold the request back, break the key, put the delegation on hold itself and unlock the whole balance. So the two uses get two keys:
 
-`delegateLock`'s argument becomes the cut (2 bytes), the master's holder ID (32) and `blake2b(s)` (32). A 2-byte argument keeps today's form and rules. The key field is `0x02 ‖ t ‖ i`. The owner writes all of this when it delegates; the target must copy it unchanged.
+| Key | Signs | If broken |
+|-----|-------|-----------|
+| **stop key** | the askstop | limited damage (6.3) |
+| **master key** | only the unlock, when the delegation is not frozen: take the balance or delegate again | the whole balance |
+
+`delegateLock`'s argument becomes the cut (2 bytes), the master key's holder ID (32) and the stop key's holder ID (32). A 2-byte argument keeps today's form and rules. The key field is `0x02 ‖ t ‖ i`, from which the owner derives both keys (3). The owner writes all of this when it delegates; the target must copy it unchanged, as it copies the lock today.
 
 ### 6.2 The askstop
 
-What the ledger does today:
+As today:
 
-- The target may put a frozen delegation on hold at any time, without asking anybody. It may not reduce the balance, so it loses the rest of the advance it paid.
-- To take that part back it needs an **allowance**: an askstop request whose sender is the master, naming the most it may take.
-- A delegation on hold can no longer be moved by the target, only by the master.
+- The target may put a frozen delegation on hold at any time. If it does so on its own, it loses the rest of the advance and its own cut of the inflation.
+- It gets the unearned part of the advance back only if the owner authorised it: an askstop names the allowance, the most the target may take, and the ledger checks its sender. The allowance is bounded by the cap and expires 30 slots after the request.
+- A delegation on hold can be moved only by the owner.
 
-So the askstop does not authorise the stop. **It authorises only the compensation**, and that is all that needs protection. The new form:
+The one change: the ledger and the sequencer compare the sender with the **stop key's holder ID** instead of the master's.
 
-1. The owner sends a tag-along with `ensureStopDelegation(delegation ID, s)`, signed by any ordinary key.
-2. The target checks `blake2b(s)` against the delegation, and in its next milestone puts the delegation on hold and takes its compensation.
-3. The ledger allows the balance to decrease only if s matches, the delegation ends on hold, and the decrease is at most the **unearned part of the advance, measured from the slot of the stopping transaction**.
-4. The owner unlocks the delegation with the master key. It pays the fee from the delegation itself.
-
-If the target ignores the request, the owner sends it again with the same s.
-
-**The cap must change.** Today it is measured from the slot of the delegation output, which is loose but safe: the owner signs the exact amount, and since upgrade 7 the allowance expires 30 slots after the request, so waiting gains the target at most about 1 PROX on 1,000,000. A revealed secret has no signed amount and does not expire, so the cap becomes the only protection. With today's cap a target could wait until the end of the freeze and still take the whole advance back. Measured from the stopping slot, waiting only lowers it.
+**Funding.** The stop key owns nothing, and a transaction must spend an output of its signer. The wallet first sends the fee and the storage deposit to the stop key's holder ID (`sigLockRotating`, index R), waits until that output is in the latest reliable branch, and then sends the askstop signed by the stop key. If the target ignores the request, the owner may send another, signed by the same stop key.
 
 ### 6.3 Worst cases
 
@@ -153,19 +149,16 @@ The largest advance is a full freeze (60 epochs, about 4.3 days) at a 100% share
 
 | Attacker | What it can do | Owner's loss |
 |----------|----------------|--------------|
-| malicious target, knows nothing | put the delegation on hold at any time, as today | future yield until the owner acts, about 0.03% a day; keeps the whole advance |
-| malicious target holding back a revealed s | the same, and take the unearned part of the advance, in this freeze or a later one | the same future yield; keeps the pay for the time actually frozen, to within about a millionth of the balance |
-| anybody else who sees s | pass it to the target | none: the owner asked for the stop |
-| anybody who breaks the wallet key that sent the askstop | reclaim that request's fee | the fee |
+| malicious target, no askstop sent | put the delegation on hold, as today | future yield until the owner acts, about 0.03% a day; keeps the whole advance |
+| target that holds back an askstop and breaks the stop key | sign an askstop of its own, at a time of its choice, with the largest allowance the cap permits | the same future yield, and **at most one advance** |
+| anybody else who breaks the stop key | send such an askstop to an honest target | the same; the attacker gains nothing |
 | anybody who breaks the master key before the unlock is final | take the delegation | **the whole balance** (6.4) |
 
-- **s cannot be broken** before it is revealed: that would take a preimage of a 256-bit hash.
-- **Damage does not repeat.** A stopped delegation cannot be frozen again until the owner delegates anew, with a new s.
-- With today's cap, the second row would cost up to the whole advance of a freeze that was used almost to its end.
+- The stop key is published only when the owner asks for a stop. A delegation never asked to stop exposes nothing.
+- The damage does not repeat: a stopped delegation cannot be frozen again until the owner delegates anew, with new keys.
+- The loss can reach a whole advance because the cap is measured from the start of the freeze, not from the stop. With an honest key this does not matter, since the owner signs the exact amount. The cap stays as it is.
 
-**The limit on the damage depends on the separation.** If the master key signed the askstop, as today, a target could hold the request back, break the key, put the delegation on hold itself and unlock the balance.
-
-**A simpler alternative** is to let R authorise the askstop: today's sender check stays, and no secret is needed. The loss per delegation is the same as in the second row. But R is usually public already, so whoever breaks it could stop all of the owner's delegations at any time, without the owner having asked for anything. If done to many owners, that would lower the network's coverage. The secret costs 32 bytes per delegation and one comparison. Recommended: the secret.
+**Rejected:** authorising the askstop by R. R is usually public already, so a target able to break it could authorise its own stops without the owner ever asking.
 
 ### 6.4 Unlocking without a stop
 
@@ -182,9 +175,9 @@ Top-ups need no authority since upgrade 7 and do not change.
 
 ### 6.6 Wallet side
 
-- The consolidator and `proxi node delegate` derive a master key and a secret for each delegation, and list delegations under R.
+- The consolidator and `proxi node delegate` derive a master key and a stop key for each delegation, and list delegations under R.
 - A transaction has one signer, so unlocking several delegations takes one transaction for each.
-- **Cold wallet** (`kb/cold_wallet.md`): the master key comes from the cold root or is the cold holder ID. The secret can come from the hot key, since it cannot touch the balance, so the hot machine can stop delegations by itself.
+- **Cold wallet** (`kb/cold_wallet.md`): the master key comes from the cold root or is the cold holder ID. The stop key can come from the hot root, since it cannot touch the balance, so the hot machine can stop delegations by itself.
 
 ## 7. Turning rotation on and off
 
@@ -201,7 +194,7 @@ The sub-spec must meet the following:
 - **Switching on:** at `proxi node seq init` or later, by a node config key or by sequencer data set with `set-params`. Open.
 - **Milestones** carry key field `0x01` and `sigLockRotating` under R.
 - **The VRF key stays the root key and is not rotated** (decided 2026-12-20). Every change of it resets the capital fields of upgrade 9, so a chain changing it every period would never be eligible for a branch. A broken VRF key only reveals the chain's future draws. The node must stop moving the VRF key to the signer's key.
-- **Commands to one's own sequencer** (withdraw, set data) are the simple case: wallet and node share the root. The command carries a keyed hash (HMAC) of its content and timestamp under the command key, and is sent from any wallet key. The node accepts each timestamp once, within the 30-slot window. No ledger change.
+- **Commands to one's own sequencer** (withdraw, set data) keep today's rules; only the key they are signed with changes. This is the simple case: wallet and node share the root, so the node can recompute any derived key. Each command is signed by its own one-time command key, derived from the command's timestamp, and the node compares the sender with that key's holder ID instead of its fixed controller key. It accepts each timestamp once, within today's 30-slot window, so a key broken later is useless. The command key is funded first, like a stop key (6.2). No ledger change.
 - **Succession:** the handoff locks the chain to the new root's landing key.
 
 ### 8.2 Wallets: the chained account
@@ -222,14 +215,14 @@ The generic scheme, with nothing added. A delegated foundry follows section 6.
 |------|------|---------|
 | 0 | node release | the ingate identifies sequencer transactions by chain ID (5) |
 | 1 | library upgrade, node and wallet release | the key field, `sigLockRotating`, the derivation, listing under R; sequencers and foundries |
-| 2 | library upgrade, possibly with step 1 | delegations: separate authorities, the askstop by secret, the new cap; `tagAlongRotating` if chosen |
+| 2 | library upgrade, possibly with step 1 | delegations: the two one-time keys; `tagAlongRotating` if chosen |
 | 3 | wallet release | the chained wallet account |
 
 `askwithdraw` is independent of all steps.
 
 **Migration.** Nothing moves on its own. A sequencer that switches on keeps its key file, chain ID, delegations and data. Existing delegations keep today's form and rules until the owner delegates again.
 
-**Ledger symbols.** New: `sigLockRotating`, and `tagAlongRotating` if chosen. Bodies replaced: `_validBranchCounter`, `_validChainProduced`, `_mineSuccessorState`, `_sequencerKeyFixed`, `delegateLock` with its target path and `_decreaseWithinAllowance`, `ensureStopDelegation`. The secret takes the place of the allowance in `ensureStopDelegation`'s second argument, told apart by its 32 bytes.
+**Ledger symbols.** New: `sigLockRotating`, and `tagAlongRotating` if chosen. Bodies replaced: `_validBranchCounter`, `_validChainProduced`, `_mineSuccessorState`, `_sequencerKeyFixed`, `delegateLock` and its target path. `ensureStopDelegation` does not change.
 
 **Outside the ledger:** the parsers and builders of the chain constraint and the locks (`ledger`, `ledger/txbuildercore`), the displays that show the branch counter (API, explorer, `proxi`), `sequencer/txbuilder_seq`, the consolidator, and the documents `core/resilience.md`, `ledger/multistate/utxo_indexing.md`, `sequencer/txbuilder_seq/commands.md`, `kb/consolidate.md`, `kb/cold_wallet.md`, `kb/control_succession.md`.
 
@@ -255,15 +248,14 @@ Decided (user):
 - The VRF key stays the root key (2026-12-20).
 - A request that only its receiver can carry out is not authorised by a key that controls funds (2026-12-27).
 - No ledger support for withdrawing from a frozen delegation; `askwithdraw` is a wallet command with its own spec (2026-12-28).
+- The handling of delegations and requests does not change; only the keys do. In particular the target is compensated for an early stop only if the owner authorised it (2026-12-28).
 
 Open:
 
 1. The key field in place of the branch counter, and its format (4).
-2. The askstop authorised by a secret (recommended) or by R (6.3).
-3. The compensation cap measured from the stopping slot (6.2).
-4. `tagAlongRotating`: a new symbol, or accept the risk to large top-ups (5).
-5. Turning rotation off: node and wallet policy (recommended) or a ledger rule (7).
-6. Switching a sequencer on: node config or sequencer data (8.1).
-7. The keyed hash for commands to one's own sequencer (8.1).
-8. Steps 1 and 2 in one library upgrade or two (9).
-9. The name: `sigLockRotating` or `rootLock`.
+2. A separate stop key for the askstop, and its limited worst case (6.1, 6.3).
+3. `tagAlongRotating`: a new symbol, or accept the risk to large top-ups (5).
+4. Turning rotation off: node and wallet policy (recommended) or a ledger rule (7).
+5. Switching a sequencer on: node config or sequencer data (8.1).
+6. Steps 1 and 2 in one library upgrade or two (9).
+7. The name: `sigLockRotating` or `rootLock`.
