@@ -1,6 +1,6 @@
 # Key rotation for sequencers
 
-> **TO BE REWRITTEN FROM SCRATCH** once the master spec `kb/pqai/pqai.md` is approved. Draft of 2026-12-04, revised 2026-12-05; its generic parts moved to `pqai.md` on 2026-12-20 (why and the exposure window, the key derivation, how requests are authorised, indexing under the root holder ID and listing, privacy, delegation masters and commands, the ingate, accounts beyond chains, rollout and migration). What remains is the sequencer-specific part of the old draft, kept as input for the rewrite, not as design; where it differs from `pqai.md`, `pqai.md` holds (its section 11 lists the differences). The rewrite must meet `pqai.md`, section 8.1. The lock is named `sigLockRotating` here as in `pqai.md` (the old draft's `rootLock`); the key field of `pqai.md` section 4 is not yet reflected.
+> **TO BE REWRITTEN FROM SCRATCH** once the master spec `kb/pqai/pqai.md` is approved. Draft of 2026-12-04, revised 2026-12-05; its generic parts moved to `pqai.md` on 2026-12-20 (why and the exposure window, the key derivation, how requests are authorised, indexing under the root holder ID and listing, privacy, delegation masters and commands, the ingate, accounts beyond chains, rollout and migration). What remains is the sequencer-specific part of the old draft, kept as input for the rewrite, not as design; where it differs from `pqai.md`, `pqai.md` holds. The rewrite must meet `pqai.md`, section 8.1. The lock is named `sigLockRotating` here as in `pqai.md` (the old draft's `rootLock`); the key field of `pqai.md` section 4 is not yet reflected.
 
 ## 1. Scope
 
@@ -31,9 +31,8 @@ A sequencer command is a tag-along output whose sender the ledger pins to the pr
 | 0 | no request | none | none | no |
 | 1 | withdraw | sender = the sequencer's fixed key (node policy) | any sender; a keyed hash in the request (3.1) | no |
 | 2 | set sequencer data | same as withdraw | same as withdraw (3.1) | no |
-| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | any sender; reveals the delegation's stop secret (`pqai.md`, 6.3) | yes |
-| 4 | top up | anyone, since upgrade 7 | unchanged; sent from any key, never the master's (`pqai.md`, 8.2) | no |
-| future | master commands, such as a partial withdrawal from a delegation | — | `pqai.md`, 6.4 | yes |
+| 3 | ask to stop | sender = the delegation's master; the allowance checked by the ledger | any sender; reveals the delegation's stop secret (`pqai.md`, 6.2) | yes |
+| 4 | top up | anyone, since upgrade 7 | unchanged; sent from any key, never the master's | no |
 | 5, 6 | grant, claim (`kb/control_succession.md`, not built) | — | adapted (3.2) | no |
 
 ### 3.1 Withdraw and set sequencer data
@@ -42,11 +41,11 @@ Replaced by `pqai.md`, section 8.1: the command carries a keyed hash of its cont
 
 ### 3.2 Succession (not built)
 
-`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, the holder of the new root's landing key for the chain (`pqai.md`, section 3.2), and the new root's holder ID R'; the handoff milestone locks to `sigLockRotating(L)` under R'; the new node accepts an output locked to its landing key at start-up (2.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
+`kb/control_succession.md` moves control by granting a successor holder ID, which then claims. Under rotation the handoff milestone must lock the chain to a key the old node cannot derive. The claim request therefore carries a landing holder ID L, the holder of the new root's landing key for the chain (`pqai.md`, section 3), and the new root's holder ID R'; the handoff milestone locks to `sigLockRotating(L)` under R'; the new node accepts an output locked to its landing key at start-up (2.2) and rotates from its first milestone. The grant names a command key of the successor, used once by the claim. To be settled when succession is built.
 
 ## 4. What changes where, sequencer side
 
-The generic changes are in `pqai.md`, section 10.
+The generic changes are in `pqai.md`, section 9.
 
 | Area | Change |
 |------|--------|
