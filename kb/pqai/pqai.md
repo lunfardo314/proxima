@@ -124,14 +124,15 @@ It is replaced by the **key field**, with no new symbol:
 | `$6` | Meaning |
 |------|---------|
 | empty | fixed key, as today |
-| `0x01` | rotating; the key is derived from the output's own timestamp and index |
-| `0x02` ‖ t (5 bytes) ‖ i (1 byte) | rotating; the key is derived from the stored timestamp and index (delegations) |
+| t (5 bytes) ‖ i (1 byte) | rotating; the key is derived from this timestamp and output index |
+
+When the owner moves the chain, t and i are the new output's own timestamp and index. On a delegation moved by the target they stay those of the output the owner produced. Every tool therefore reads the key's data from one place, for all chains. If a faulty program wrote a wrong value on a chain moved by its owner, the owner can still find the key by trying the output's own timestamp and index.
 
 A tuple with free elements was considered and rejected: a field no rule interprets can be filled by anyone who may move the chain.
 
 **Who may change it.** `chain()` checks only the form. A lock that lets somebody other than the owner move the chain must keep `$6` unchanged. There are two: `mineLock`, which today leaves the chain constraint to `chain()` and so needs one more check, and the target's path of `delegateLock`. This is the general rule that a lock others can spend pins its successor in full (`ARCHITECTURE.md`).
 
-Old outputs carry a branch count in `$6`. Only produced outputs are checked, so the first transition after the upgrade replaces it, and tools ignore the field on older outputs. **`mineLock` and `delegateLock` must pin the new value on that first transition too:** a predecessor from before the upgrade counts as empty.
+**Existing chains.** The branch count grows only on the sequencer output of a branch, so on every chain that was never a sequencer (delegations, foundries, the mine chain, plain chains) `$6` is already empty and nothing changes. On a sequencer chain it holds a count of 1 to 4 bytes, which its length tells apart from a key field. The first transition after the upgrade drops the count. Every reader, `mineLock` and `delegateLock` included, treats a value that is not 6 bytes long as empty.
 
 ## 5. Indexing and locks
 
@@ -141,14 +142,34 @@ An output is indexed under every value in its index-value tuple. `sigLock` keeps
 |------|---------------|---------|
 | `sigLock` on a chain output | `sigLockRotating(holder)`, index `(owner ID)`; unlocked only by the holder's signature | 1 new |
 | `delegateLock` | holders of the master key and the stop key in the argument, index `(owner ID, target)` (6.1) | body replaced |
-| sequencer output | `_sequencerKeyFixed` accepts `sigLockRotating` | body replaced |
-| `tagAlong` sent by a rotating account | `tagAlongRotating(reclaim holder)`, index `(owner ID, target)` | 1 new, optional |
+| sequencer output | `_sequencerKeyFixed` accepts `sigLockRotating` with a 32-byte argument only | body replaced |
+| `tagAlong` sent by a rotating account | the same lock, index `(sender, target, owner ID)` | none, no ledger change |
+
+**Room for later variants.** The argument of `sigLockRotating` is the 32-byte holder ID; every other length is rejected and reserved. A later upgrade can define a longer form, for example with an additional condition, by replacing the body: no new symbol, existing outputs unaffected, as `delegateLock` does with its longer argument. A general `lockSelector(<index>, <data>)` was considered and left out: it saves a symbol only for an entirely new lock, none is planned, and it can be added when one is. If it is, it takes two fixed arguments, not a variable number, because a call's prefix contains the number of arguments and locks are recognised by their prefix.
 
 Tokens sent to an account (`chainLock`, tag-alongs) are indexed under its chain ID, as today. A wallet therefore asks two questions: by owner ID, which accounts are mine; by chain ID, what is the account's current output and what has been sent to it.
 
 **The owner ID proves nothing.** Anyone can produce an output naming any owner ID, as anyone can do with a holder ID today. The wallet asks for everything under its owner ID and keeps only outputs whose holder is a key it derives. Everything an owner controls is visibly linked on the ledger; unlinked holdings need several key files.
 
-**Why a rotating tag-along.** Today the signer of a tag-along may reclaim it in slots 30 to 389. If a rotating account sends one, its published key can reclaim it, so a target can ignore the tag-along, break the key and take the tokens. Only that amount is at risk. The rotating form names a reclaim holder whose key is unpublished. It matters for large top-ups, not for fees.
+**Tag-alongs sent by a rotating account.** The sender of a tag-along is the key that signed the transaction, and only it can take the tag-along back, in slots 30 to 389. For a rotating account that is a one-time key, already published. A target could ignore the tag-along, break the key and take the tokens; only that amount is at risk, which matters for large top-ups, not for fees. No new lock is added for this:
+
+- **The wallet takes an ignored tag-along back as soon as slot 30 is reached.** The exposure is then about 5 minutes plus finality. A lock naming an unpublished reclaim key was rejected: it costs a symbol and gains little, since from slot 390 anybody can take the tag-along anyway.
+- **The owner ID is added as a third index value,** so the wallet can find the tag-along. `tagAlong` reads only the first two, and the ledger indexes an output under every value, so today's ledger accepts this (tested 2026-12-28).
+
+Changes this needs in the wallet (`proxi`, the consolidator, the wasm wallet):
+
+1. Add the owner ID as the third index value to every tag-along and request a rotating account sends, those signed by a stop key or a command key included.
+2. Look for tag-alongs under the owner ID, with all lock types requested. The `get_outputs` filter for sent tag-alongs compares only value 0, so it would miss them; extending the filter is a small node release. The state reader `GetUTXOsForController` hides them too, as the lock does not name the owner ID.
+3. Find the key that signed: for a transition, the key of the chain output the transaction spent, read from the transaction's inputs; for an askstop, the delegation's stop key. The key must match value 0, which also discards outputs of others that name our owner ID. The wallet records what it sends, so as not to depend on the node still having the transaction.
+4. Take the tag-along back promptly from slot 30, sending the tokens to the account's chain ID. A wallet that is not running then stays exposed until slot 389.
+
+**Other locks.** None needs a rotating version now, but a rotating account must take care with three:
+
+- **`sendWithDeadline`:** the sender must be the signer, so its key is published while it can take the tokens back, for 1,000 slots (about 2.8 hours) or more. A rotating account pays a chain ID with `chainLock` instead, or keeps the acceptance window short and takes the tokens back promptly.
+- **DEX orders:** the issuer must be the signer, an order can stay open for long, and the proceeds are paid to the issuer's published key. Orders are placed from a separate ordinary account that holds only the traded amount.
+- **`htlc`:** the reclaim holder need not be the signer, so it can be an unpublished one-time key. It is not found by owner ID, so the wallet records it.
+
+The Go parsers of `sendWithDeadline` and `htlc` accept exactly two index values, so adding the owner ID there would need a node change.
 
 **The ingate** (`core/resilience.md`) paces each signer and drops transactions of signers that own nothing in the latest reliable branch. Two changes:
 
@@ -170,7 +191,7 @@ Today one key, the master's, does two things: it signs the askstop and it unlock
 | **stop key** | the askstop | limited damage (6.3) |
 | **master key** | only the unlock, when the delegation is not frozen: take the balance or delegate again | the whole balance |
 
-`delegateLock`'s argument becomes the cut (2 bytes), the master key's holder ID (32) and the stop key's holder ID (32). A 2-byte argument keeps today's form and rules. The key field is `0x02 ‖ t ‖ i`, from which the owner derives both keys (3.2). The owner writes all of this when it delegates; the target must copy it unchanged, as it copies the lock today.
+`delegateLock`'s argument becomes the cut (2 bytes), the master key's holder ID (32) and the stop key's holder ID (32). A 2-byte argument keeps today's form and rules. The key field `t ‖ i` holds the timestamp and index of the output the owner produced, from which the owner derives both keys (3.2). The owner writes all of this when it delegates; the target must copy it unchanged, as it copies the lock today.
 
 ### 6.2 The askstop
 
@@ -199,7 +220,7 @@ The largest advance is a full freeze (60 epochs, about 4.3 days) at a 100% share
 - The damage does not repeat: a stopped delegation cannot be frozen again until the owner delegates anew, with new keys.
 - The loss can reach a whole advance because the cap is measured from the start of the freeze, not from the stop. With an honest key this does not matter, since the owner signs the exact amount. The cap stays as it is.
 
-**Rejected:** signing the askstop with the permanent key. It is usually public already, so a target able to break it could authorise its own stops without the owner ever asking.
+**Rejected:** signing the askstop with the permanent key. It would be simpler, but the key is usually public already: a target able to break it could authorise its own stops on every delegation of the owner, after every new freeze, without the owner ever asking.
 
 ### 6.4 Unlocking without a stop
 
@@ -222,9 +243,9 @@ Top-ups need no authority since upgrade 7 and do not change.
 
 ## 7. Turning rotation on and off
 
-Rotation is opt-in for each account. **On:** the owner's next transition sets the key field and uses the rotating lock. **Off:** the reverse, back under the permanent key.
+Rotation is opt-in for each account. **On:** the owner's next transition sets the key field and uses the rotating lock.
 
-The ledger cannot tell whether the keys really change, so a rule making rotation irreversible would protect nothing. Recommended: the node and `proxi` refuse to turn it off unless forced, with a warning that the published permanent key would control the account again.
+**Off: not offered** (decided 2026-12-28). The node and the wallet have no function for it. The chain itself decides, not a setting: if its latest output is rotating, the software keeps rotating. The ledger has no rule against turning it off, since it cannot tell whether the keys really change. A way to turn it off can therefore be added later in a node and wallet release, if a need appears.
 
 ## 8. Applications
 
@@ -232,8 +253,8 @@ The ledger cannot tell whether the keys really change, so a rule making rotation
 
 The sub-spec must meet the following:
 
-- **Switching on:** at `proxi node seq init` or later, by a node config key or by sequencer data set with `set-params`. Open.
-- **Milestones** carry key field `0x01` and `sigLockRotating` under the owner ID.
+- **Switching on:** a one-time command of `proxi node seq`, with a warning and a confirmation, sends a request signed by the current controller key, which becomes the permanent key; the node switches at its next milestone. A new sequencer can start rotating with a flag of `proxi node seq init`. There is no config key and no sequencer data for it: the key field on the chain records the state. The node refuses if the VRF key is not the controller key, or before the activation slot.
+- **Milestones** carry the key field with their own timestamp and index, and `sigLockRotating` under the owner ID.
 - **The VRF key is the permanent key and is not rotated** (decided 2026-12-20). Milestones are signed by one-time keys, branch draws are proved with the permanent key. A broken VRF key only reveals the chain's future draws; it controls nothing and cannot change them. The ledger accepts a VRF key only if it is the key that signs the transaction setting it, and after the origin only in the first slot of a 60-slot period, where a change resets the lottery capital. Hence:
   - **New sequencer:** the permanent key signs the transaction that creates the chain; the new output is already locked to the first one-time key.
   - **Existing sequencer:** the VRF key is normally the current controller key, which becomes the permanent key: no change and no reset. The node refuses to turn rotation on if the two differ, because later the permanent key no longer signs milestones.
@@ -259,16 +280,26 @@ The generic scheme, with nothing added. A delegated foundry follows section 6.
 
 | Step | Kind | Content |
 |------|------|---------|
-| 0 | node release | the ingate identifies sequencer transactions by chain ID (5) |
-| 1 | library upgrade, node and wallet release | the key field, `sigLockRotating`, the derivation, listing under the owner ID; sequencers and foundries |
-| 2 | library upgrade, possibly with step 1 | delegations: the two one-time keys; `tagAlongRotating` if chosen |
-| 3 | wallet release | the chained wallet account |
+| 1 | node and wallet release, no ledger change | reads rotating chains and the new lock; the ingate identifies sequencer transactions by chain ID (5) |
+| 2 | first library upgrade, node and wallet release | the key field, with `mineLock` and `delegateLock` already keeping it unchanged; `sigLockRotating`, the derivation, listing under the owner ID, the wallet's handling of tag-alongs (5); sequencers and foundries |
+| 3 | second library upgrade, node and wallet release | delegations: the two one-time keys |
+| 4 | wallet release | the chained wallet account |
+
+Two upgrades, because `delegateLock` is the most complicated lock and guards the most funds, so it gets its own review and rehearsal. Until step 3 delegations stay under a permanent key.
 
 `askwithdraw` is independent of all steps.
 
+**Compatibility with the running take 1 ledger** is a hard requirement (decided 2026-12-28): no reset, and nothing changes for an account that does not opt in.
+
+- **Outputs and accounts:** every existing output stays valid and spendable by the same key. `sigLock`, `tagAlong`, `chainLock` and `delegateLock` with a 2-byte argument keep today's meaning. Key files, holder IDs, chain IDs and the capital fields of sequencers stay.
+- **Nodes:** all must run the release before the activation slot, as for every library upgrade.
+- **Wallets and miners that do not rotate** keep working if they take the transaction version from the node, as `proxi` does. They already write an empty `$6`.
+- **Older software cannot read a rotating chain:** its parsers expect at most 4 bytes in `$6` and return an error. This affects anything that lists sequencers or chains, such as wallets choosing a target, explorers and exchanges. So a release that reads the key field and the new lock goes out first, and rotation is enabled only after it is widely installed.
+- **To be tested before release:** a state from the live network carried over the activation slot, with sequencers, frozen delegations, the mine chain and an older `proxi`.
+
 **Migration.** Nothing moves on its own. A sequencer that switches on keeps its key file, chain ID, delegations and data. Existing delegations keep today's form and rules until the owner delegates again.
 
-**Ledger symbols.** New: `sigLockRotating`, and `tagAlongRotating` if chosen. Bodies replaced: `_validBranchCounter`, `_validChainProduced`, `_mineSuccessorState`, `_sequencerKeyFixed`, `delegateLock` and its target path. `ensureStopDelegation` does not change.
+**Ledger symbols.** New: `sigLockRotating` only. Bodies replaced: `_validBranchCounter`, `_validChainProduced`, `_mineSuccessorState`, `_sequencerKeyFixed`, `delegateLock` and its target path. `ensureStopDelegation` does not change.
 
 **Outside the ledger:** the parsers and builders of the chain constraint and the locks (`ledger`, `ledger/txbuildercore`), the displays that show the branch counter (API, explorer, `proxi`), `sequencer/txbuilder_seq`, the consolidator, and the documents `core/resilience.md`, `ledger/multistate/utxo_indexing.md`, `sequencer/txbuilder_seq/commands.md`, `kb/consolidate.md`, `kb/cold_wallet.md`, `kb/control_succession.md`.
 
@@ -295,13 +326,13 @@ Decided (user):
 - A request that only its receiver can carry out is not authorised by a key that controls funds (2026-12-27).
 - No ledger support for withdrawing from a frozen delegation; `askwithdraw` is a wallet command with its own spec (2026-12-28).
 - The handling of delegations and requests does not change; only the keys do. In particular the target is compensated for an early stop only if the owner authorised it (2026-12-28).
+- The key field replaces the branch counter in the chain constraint; it is empty or timestamp and index, 6 bytes (2026-12-28).
+- A separate one-time stop key per delegation signs the askstop, with the limited worst case of 6.3 (2026-12-28).
+- No new tag-along lock: the owner ID is a third index value of a tag-along, and the wallet takes ignored tag-alongs back promptly (2026-12-28).
+- Turning rotation off is not offered by the software; no ledger rule; may be added later (2026-12-28).
+- Full compatibility with the running take 1 ledger (2026-12-28).
+- A sequencer is switched on by a one-time command, a new one by a flag of `proxi node seq init`; no config key (2026-12-28).
+- Two library upgrades: the generic part and sequencers first, delegations second; the locks' checks of the key field are in the first (2026-12-28).
+- The new lock is `sigLockRotating`, its argument 32 bytes, other lengths reserved; no lock selector for now (2026-12-28).
 
-Open:
-
-1. The key field in place of the branch counter, and its format (4).
-2. A separate stop key for the askstop, and its limited worst case (6.1, 6.3).
-3. `tagAlongRotating`: a new symbol, or accept the risk to large top-ups (5).
-4. Turning rotation off: node and wallet policy (recommended) or a ledger rule (7).
-5. Switching a sequencer on: node config or sequencer data (8.1).
-6. Steps 1 and 2 in one library upgrade or two (9).
-7. The name: `sigLockRotating` or `rootLock`.
+No questions are open. The document awaits approval as a whole.

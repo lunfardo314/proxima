@@ -20,7 +20,7 @@ Everything a sequencer needs beyond the generic scheme of `pqai.md`: how the nod
 
 ### 2.3 Configuration
 
-`sequencer.controller_key_file` keeps its name and meaning: the key file whose seed derives all keys. One new key, `sequencer.rotate_keys`, opt-in for good (default `false`), decides whether the next milestone locks its successor to `sigLockRotating(holder(K(o')))` or back to the permanent key's `sigLock`. Either way the node can always sign the chain's current output, so switching it off and on is safe. One seed may serve several sequencers, on one node or several.
+`sequencer.controller_key_file` keeps its name and meaning: the key file whose seed derives all keys. No new config key: rotation is switched on by a one-time command or at `seq init`, and is not switched off (`pqai.md`, 7 and 8.1). The node reads from the chain's latest output whether it rotates. One seed may serve several sequencers, on one node or several.
 
 ## 3. Commands: who sent it
 
@@ -50,6 +50,6 @@ The generic changes are in `pqai.md`, section 9.
 | Area | Change |
 |------|--------|
 | `sequencer/txbuilder_seq` | signing with K(o), successor under `sigLockRotating`, VRF with the permanent key; commands 1 and 2 checked against the command key; askstop by the stop key |
-| `sequencer/v3` | start-up check (2.2), `rotate_keys` |
+| `sequencer/v3` | start-up check (2.2), switching rotation on by command |
 | `proxi node seq` | `withdraw`, `set`: signed by a command key, funded first; `init`: the origin under `sigLockRotating` when rotating; `info`: the rotating controller |
 
