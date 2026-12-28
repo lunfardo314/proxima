@@ -434,7 +434,7 @@ eligibility gate, a fixed bonus on top of chain inflation and a capital-weighted
 lottery among eligible branches), is a spec out for feedback, not built.
 [`kb/pqai/pqai.md`](kb/pqai/pqai.md) is the master spec for quantum-resistant accounts:
 chained accounts whose key rotates at every transition (SLIP-0010 keys, a key field
-in the chain constraint, indexing under the root holder ID), applied to sequencers,
+in the chain constraint, indexing under the owner ID), applied to sequencers,
 delegations, wallets and foundries over several releases; a draft, not built. The
 sequencer sub-spec, [`kb/pqai/seq_key_rotation.md`](kb/pqai/seq_key_rotation.md), is to
 be rewritten from it.

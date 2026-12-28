@@ -21,8 +21,8 @@ What it does not do:
 | key of a chain output | the transition that spends it | finality, normally seconds |
 | master key of a delegation | the owner's own unlock, never a request (6) | finality, normally seconds |
 | stop key of a delegation | the askstop | it never controls the balance (6.3) |
-| root key | already published by most accounts | it controls nothing on a rotating account |
-| root seed | never | — |
+| permanent key | already published by most owners | it controls nothing on a rotating account |
+| seed | never | — |
 
 An attacker who breaks a key before finality can sign a conflicting transaction and compete with the honest one. The design assumes that breaking a key takes much longer than a few minutes. That is enough only if nobody can delay the transaction, so two rules bind the whole design:
 
@@ -31,45 +31,84 @@ An attacker who breaks a key before finality can sign a conflicting transaction 
 
 ## 2. The scheme
 
-1. The owner holds one **root key**, an ordinary Ed25519 key file. **R** is its holder ID.
-2. Each chain output o is locked to the holder ID of a key **K(o)**, derived from the root seed and data on the output (3).
+1. The owner holds one ordinary Ed25519 key file. Keys and IDs are defined in 3.1.
+2. Each chain output o is locked to the holder ID of a key **K(o)**, a **one-time key** derived from the seed and data on the output (3.2).
 3. The transition spending o is signed by K(o) and locks the successor to the next key.
 4. Tokens are sent to the chain ID, not to a key.
 
-The chain constraint knows nothing about locks, so rotation is a convention about the locks of chain outputs. The ledger supports it with a key field on the chain output (4), indexing under R (5), and two one-time keys in a delegation (6).
+**One-time keys control the accounts; the permanent key controls nothing.** On a sequencer the permanent key is also the VRF key (8.1).
+
+The chain constraint knows nothing about locks, so rotation is a convention about the locks of chain outputs. The ledger supports it with a key field on the chain output (4), indexing under the owner ID (5), and two one-time keys in a delegation (6).
 
 ## 3. Key derivation
+
+### 3.1 Keys and IDs
+
+| Key | What it is | Used for |
+|-----|------------|----------|
+| **seed** | the 32 secret bytes in the owner's key file | deriving everything |
+| **permanent key** | the ordinary Ed25519 key pair of the seed; never changes, its public key is known | the owner ID; on a sequencer also the VRF key |
+| **one-time keys** | key pairs derived from the seed (3.2), each used once | controlling the accounts |
+
+A **holder ID** is `blake2b(type byte || public key)`, as today. A rotating output has two of them, of different keys. Today one value serves both purposes.
+
+| ID | Computed from | Changes | Stored in | Role |
+|----|---------------|---------|-----------|------|
+| **current holder** | the public key of the output's one-time key | at every transition | the lock's argument | who can spend the output; checked by the ledger |
+| **owner ID** | the public key of the permanent key | never | the index values | finding all of an owner's accounts; not checked by the ledger |
+| **chain ID** | the ID of the chain's first output | never | the chain constraint; the ledger's own chain index | the account itself, and the address tokens are sent to |
+
+A delegation has three holder IDs: the owner ID, and those of its master key and stop key, both one-time keys (6.1). Accounts that do not rotate keep a single holder ID, as today.
+
+**Why breaking the permanent key does not break the one-time keys.** They are derived from the seed, not from the permanent key:
+
+```
+        ┌─ SHA-512 ──────→ private scalar ──→ permanent public key (published)
+seed ───┤
+        └─ HMAC-SHA512 ──→ one-time keys K1, K2, K3 ...
+```
+
+A quantum computer can go back from a public key to the private scalar, but not from the scalar to the seed: that means inverting SHA-512, about 2^128 steps with the best known quantum attack.
+
+| The attacker has | It can |
+|------------------|--------|
+| the private scalar of the permanent key | sign as the permanent key and compute the VRF draws; no one-time key |
+| the seed (theft of the key file) | everything, as today |
+
+An existing key file can therefore be used even though its public key was published long ago.
+
+### 3.2 The derivation
 
 **SLIP-0010 for Ed25519**, a published standard with test vectors and existing implementations:
 
 ```
-master:  I = HMAC-SHA512(key = "ed25519 seed", data = root seed)
+master:  I = HMAC-SHA512(key = "ed25519 seed", data = seed)
          k = I[0:32], c = I[32:64]
 child i: I = HMAC-SHA512(key = c, data = 0x00 || k || ser32(i + 2^31))
          k = I[0:32], c = I[32:64]
 key:     ed25519.NewKeyFromSeed(k) at the end of the path
 ```
 
-All indexes are hardened (written i') and below 2^31. The root seed is the 32-byte seed of an existing key file, the first half of the 64-byte private key.
+All indexes are hardened (written i') and below 2^31. The seed is the 32-byte seed of an existing key file, the first half of the 64-byte private key.
 
 | Derived value | Path | Use |
 |---------------|------|-----|
 | output key K(o) | m / P' / 0' / c1' / c2' / slot' / tick' / idx' | locks chain output o; also a delegation's master key |
 | command key | m / P' / 1' / c1' / c2' / slot' / tick' | signs one command to one's own sequencer, sent at that slot and tick (8.1) |
-| landing key | m / P' / 2' / c1' / c2' | first key of a new root under succession (`kb/control_succession.md`, not built) |
+| landing key | m / P' / 2' / c1' / c2' | first key of a new owner under succession (`kb/control_succession.md`, not built) |
 | stop key | m / P' / 3' / c1' / c2' / slot' / tick' / idx' | signs a delegation's askstop (6.2) |
 
 - **P** is a constant (proposed 5263951, "PRO").
-- **c1, c2** are the first 7 bytes of the chain ID: bytes 0-3 with the top bit cleared, and bytes 4-6. On a chain origin the chain ID does not exist yet, so both are 0.
+- **c1, c2** are bytes 0-3 and 4-7 of the chain ID, big-endian, each with its top bit cleared, since a path index holds 31 bits. On a chain origin the chain ID does not exist yet, so both are 0.
 - **slot, tick, idx** are the timestamp of the transaction producing the output and the output's index in it.
 
 The owner derives the key of any output from the output itself, with no stored state.
 
-**Why the timestamp and not the chain height:** a sequencer extends one output several times in a slot, so outputs of the same height would share a key. **Why the chain ID:** one root controls many chains; without it, outputs of two chains at the same tick would share a key. **Why an existing key can be the root:** breaking a public key yields the signing scalar, never the seed, and all derivation starts from the seed. Theft of the key file gives everything, as today.
+**Why the timestamp and not the chain height:** a sequencer extends one output several times in a slot, so outputs of the same height would share a key. **Why the chain ID:** one owner controls many chains; without it, outputs of two chains at the same tick would share a key.
 
 **On a delegation** the current output is produced by the target, so its timestamp says nothing. The key field stores the timestamp and index of the output the owner produced (4). The reader tries the chain ID, then zeros (the owner produced the origin): at most two derivations.
 
-**Warnings to users.** Never use a derived key, or the root key, to lock another account's output. Funds left under the root's own `sigLock` stay exposed. Two machines must not move the same account from one root.
+**Warnings to users.** Never use a one-time key, or the permanent key, to lock another account's output. Funds left under the permanent key's `sigLock` stay exposed. Two machines must not move the same account from one seed.
 
 ## 4. The key field in the chain constraint
 
@@ -96,16 +135,18 @@ Old outputs carry a branch count in `$6`. Only produced outputs are checked, so 
 
 ## 5. Indexing and locks
 
-An output is indexed under every value in its index-value tuple. `sigLock` keeps its holder there. With rotation that value changes every time, so nobody can look it up. Therefore **the index holds R, and the current holder moves into the lock's argument**, which is not indexed.
+An output is indexed under every value in its index-value tuple. `sigLock` keeps its holder there. With rotation that value changes every time, so nobody can look it up. Therefore **the index holds the owner ID, and the current holder moves into the lock's argument**, which is not indexed.
 
 | Lock | Rotating form | Symbols |
 |------|---------------|---------|
-| `sigLock` on a chain output | `sigLockRotating(holder)`, index `(R)`; unlocked only by the holder's signature | 1 new |
-| `delegateLock` | holders of the master key and the stop key in the argument, index `(R, target)` (6.1) | body replaced |
+| `sigLock` on a chain output | `sigLockRotating(holder)`, index `(owner ID)`; unlocked only by the holder's signature | 1 new |
+| `delegateLock` | holders of the master key and the stop key in the argument, index `(owner ID, target)` (6.1) | body replaced |
 | sequencer output | `_sequencerKeyFixed` accepts `sigLockRotating` | body replaced |
-| `tagAlong` sent by a rotating account | `tagAlongRotating(reclaim holder)`, index `(R, target)` | 1 new, optional |
+| `tagAlong` sent by a rotating account | `tagAlongRotating(reclaim holder)`, index `(owner ID, target)` | 1 new, optional |
 
-**R proves nothing.** Anyone can produce an output naming any R, as anyone can do with a holder ID today. The wallet asks for everything under R and keeps only outputs whose holder is a key it derives. Everything a root controls is visibly linked on the ledger; unlinked holdings need several roots.
+Tokens sent to an account (`chainLock`, tag-alongs) are indexed under its chain ID, as today. A wallet therefore asks two questions: by owner ID, which accounts are mine; by chain ID, what is the account's current output and what has been sent to it.
+
+**The owner ID proves nothing.** Anyone can produce an output naming any owner ID, as anyone can do with a holder ID today. The wallet asks for everything under its owner ID and keeps only outputs whose holder is a key it derives. Everything an owner controls is visibly linked on the ledger; unlinked holdings need several key files.
 
 **Why a rotating tag-along.** Today the signer of a tag-along may reclaim it in slots 30 to 389. If a rotating account sends one, its published key can reclaim it, so a target can ignore the tag-along, break the key and take the tokens. Only that amount is at risk. The rotating form names a reclaim holder whose key is unpublished. It matters for large top-ups, not for fees.
 
@@ -129,7 +170,7 @@ Today one key, the master's, does two things: it signs the askstop and it unlock
 | **stop key** | the askstop | limited damage (6.3) |
 | **master key** | only the unlock, when the delegation is not frozen: take the balance or delegate again | the whole balance |
 
-`delegateLock`'s argument becomes the cut (2 bytes), the master key's holder ID (32) and the stop key's holder ID (32). A 2-byte argument keeps today's form and rules. The key field is `0x02 ‖ t ‖ i`, from which the owner derives both keys (3). The owner writes all of this when it delegates; the target must copy it unchanged, as it copies the lock today.
+`delegateLock`'s argument becomes the cut (2 bytes), the master key's holder ID (32) and the stop key's holder ID (32). A 2-byte argument keeps today's form and rules. The key field is `0x02 ‖ t ‖ i`, from which the owner derives both keys (3.2). The owner writes all of this when it delegates; the target must copy it unchanged, as it copies the lock today.
 
 ### 6.2 The askstop
 
@@ -141,7 +182,7 @@ As today:
 
 The one change: the ledger and the sequencer compare the sender with the **stop key's holder ID** instead of the master's.
 
-**Funding.** The stop key owns nothing, and a transaction must spend an output of its signer. The wallet first sends the fee and the storage deposit to the stop key's holder ID (`sigLockRotating`, index R), waits until that output is in the latest reliable branch, and then sends the askstop signed by the stop key. If the target ignores the request, the owner may send another, signed by the same stop key.
+**Funding.** The stop key owns nothing, and a transaction must spend an output of its signer. The wallet first sends the fee and the storage deposit to the stop key's holder ID (`sigLockRotating`, indexed under the owner ID), waits until that output is in the latest reliable branch, and then sends the askstop signed by the stop key. If the target ignores the request, the owner may send another, signed by the same stop key.
 
 ### 6.3 Worst cases
 
@@ -158,7 +199,7 @@ The largest advance is a full freeze (60 epochs, about 4.3 days) at a 100% share
 - The damage does not repeat: a stopped delegation cannot be frozen again until the owner delegates anew, with new keys.
 - The loss can reach a whole advance because the cap is measured from the start of the freeze, not from the stop. With an honest key this does not matter, since the owner signs the exact amount. The cap stays as it is.
 
-**Rejected:** authorising the askstop by R. R is usually public already, so a target able to break it could authorise its own stops without the owner ever asking.
+**Rejected:** signing the askstop with the permanent key. It is usually public already, so a target able to break it could authorise its own stops without the owner ever asking.
 
 ### 6.4 Unlocking without a stop
 
@@ -175,15 +216,15 @@ Top-ups need no authority since upgrade 7 and do not change.
 
 ### 6.6 Wallet side
 
-- The consolidator and `proxi node delegate` derive a master key and a stop key for each delegation, and list delegations under R.
+- The consolidator and `proxi node delegate` derive a master key and a stop key for each delegation, and list delegations under the owner ID.
 - A transaction has one signer, so unlocking several delegations takes one transaction for each.
-- **Cold wallet** (`kb/cold_wallet.md`): the master key comes from the cold root or is the cold holder ID. The stop key can come from the hot root, since it cannot touch the balance, so the hot machine can stop delegations by itself.
+- **Cold wallet** (`kb/cold_wallet.md`): the master key comes from the cold seed or is the cold holder ID. The stop key can come from the hot seed, since it cannot touch the balance, so the hot machine can stop delegations by itself.
 
 ## 7. Turning rotation on and off
 
-Rotation is opt-in for each account. **On:** the owner's next transition sets the key field and uses the rotating lock. **Off:** the reverse, back under the root key.
+Rotation is opt-in for each account. **On:** the owner's next transition sets the key field and uses the rotating lock. **Off:** the reverse, back under the permanent key.
 
-The ledger cannot tell whether the keys really change, so a rule making rotation irreversible would protect nothing. Recommended: the node and `proxi` refuse to turn it off unless forced, with a warning that the published root key would control the account again.
+The ledger cannot tell whether the keys really change, so a rule making rotation irreversible would protect nothing. Recommended: the node and `proxi` refuse to turn it off unless forced, with a warning that the published permanent key would control the account again.
 
 ## 8. Applications
 
@@ -192,10 +233,15 @@ The ledger cannot tell whether the keys really change, so a rule making rotation
 The sub-spec must meet the following:
 
 - **Switching on:** at `proxi node seq init` or later, by a node config key or by sequencer data set with `set-params`. Open.
-- **Milestones** carry key field `0x01` and `sigLockRotating` under R.
-- **The VRF key stays the root key and is not rotated** (decided 2026-12-20). Every change of it resets the capital fields of upgrade 9, so a chain changing it every period would never be eligible for a branch. A broken VRF key only reveals the chain's future draws. The node must stop moving the VRF key to the signer's key.
-- **Commands to one's own sequencer** (withdraw, set data) keep today's rules; only the key they are signed with changes. This is the simple case: wallet and node share the root, so the node can recompute any derived key. Each command is signed by its own one-time command key, derived from the command's timestamp, and the node compares the sender with that key's holder ID instead of its fixed controller key. It accepts each timestamp once, within today's 30-slot window, so a key broken later is useless. The command key is funded first, like a stop key (6.2). No ledger change.
-- **Succession:** the handoff locks the chain to the new root's landing key.
+- **Milestones** carry key field `0x01` and `sigLockRotating` under the owner ID.
+- **The VRF key is the permanent key and is not rotated** (decided 2026-12-20). Milestones are signed by one-time keys, branch draws are proved with the permanent key. A broken VRF key only reveals the chain's future draws; it controls nothing and cannot change them. The ledger accepts a VRF key only if it is the key that signs the transaction setting it, and after the origin only in the first slot of a 60-slot period, where a change resets the lottery capital. Hence:
+  - **New sequencer:** the permanent key signs the transaction that creates the chain; the new output is already locked to the first one-time key.
+  - **Existing sequencer:** the VRF key is normally the current controller key, which becomes the permanent key: no change and no reset. The node refuses to turn rotation on if the two differ, because later the permanent key no longer signs milestones.
+  - **While rotating** the node keeps the VRF key. Today it moves it to the signer's key in the first slot of a period; it must stop doing so.
+  - **New owner:** the new permanent key signs one milestone in the first slot of a period to become the VRF key, with one reset of the lottery capital.
+  - **Later option: occasional rotation,** off by default, for example every 300 periods (about 51 hours). It needs no ledger change. Each change makes the chain ineligible for branches for one period, about 0.3% of its branch wins at that rate. The benefit is small: a broken VRF key only reveals draws early. Conditions: the moments are spread over sequencers by chain ID, since all of them changing in the same slot would leave the network without eligible sequencers for a period; they are chosen by slot, not by chain height; a missed or orphaned change is retried in a later period with the old key kept until then; the node picks the VRF key by the one named in the chain's latest output. The new key must sign the milestone that sets it, so it needs its own derivation path.
+- **Commands to one's own sequencer** (withdraw, set data) keep today's rules; only the key they are signed with changes. This is the simple case: wallet and node share the seed, so the node can recompute any derived key. Each command is signed by its own one-time command key, derived from the command's timestamp, and the node compares the sender with that key's holder ID instead of its fixed controller key. It accepts each timestamp once, within today's 30-slot window, so a key broken later is useless. The command key is funded first, like a stop key (6.2). No ledger change.
+- **Succession:** the handoff locks the chain to the new owner's landing key.
 
 ### 8.2 Wallets: the chained account
 
@@ -214,7 +260,7 @@ The generic scheme, with nothing added. A delegated foundry follows section 6.
 | Step | Kind | Content |
 |------|------|---------|
 | 0 | node release | the ingate identifies sequencer transactions by chain ID (5) |
-| 1 | library upgrade, node and wallet release | the key field, `sigLockRotating`, the derivation, listing under R; sequencers and foundries |
+| 1 | library upgrade, node and wallet release | the key field, `sigLockRotating`, the derivation, listing under the owner ID; sequencers and foundries |
 | 2 | library upgrade, possibly with step 1 | delegations: the two one-time keys; `tagAlongRotating` if chosen |
 | 3 | wallet release | the chained wallet account |
 
@@ -244,8 +290,8 @@ Decided (user):
 
 - Rotation is opt-in (2026-12-04).
 - SLIP-0010 from the existing key file's seed; the key's data is the chain ID and the timestamp (2026-12-05).
-- Rotating accounts are listed under the root's holder ID (2026-12-05).
-- The VRF key stays the root key (2026-12-20).
+- Rotating accounts are listed under the owner ID, the holder ID of the permanent key (2026-12-05).
+- The VRF key is the permanent key and is not rotated (2026-12-20).
 - A request that only its receiver can carry out is not authorised by a key that controls funds (2026-12-27).
 - No ledger support for withdrawing from a frozen delegation; `askwithdraw` is a wallet command with its own spec (2026-12-28).
 - The handling of delegations and requests does not change; only the keys do. In particular the target is compensated for an early stop only if the owner authorised it (2026-12-28).
