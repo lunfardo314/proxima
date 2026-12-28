@@ -194,7 +194,7 @@ func StemLockFromBytesWithLib(data []byte, lib *Library) (*StemLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sym != StemLockName {
+	if !lib.SameFunction(sym, StemLockName) {
 		return nil, fmt.Errorf("not a 'stem' constraint")
 	}
 	oid, err := base.OutputIDFromBytes(easyfl.StripDataPrefix(args[0]))

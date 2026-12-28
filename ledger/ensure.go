@@ -46,7 +46,7 @@ func EnsureStopDelegationFromBytesWithLib(data []byte, lib *Library) (*EnsureSto
 	if err != nil {
 		return nil, fmt.Errorf("EnsureStopDelegationFromBytes: %w", err)
 	}
-	if sym != EnsureStopDelegationName {
+	if !lib.SameFunction(sym, EnsureStopDelegationName) {
 		return nil, fmt.Errorf("EnsureStopDelegationFromBytes: not a EnsureStopDelegation")
 	}
 	delegationID, err := base.ChainIDFromBytes(easyfl.StripDataPrefix(args[0]))
@@ -81,7 +81,7 @@ func EnsureTopUpDelegationFromBytesWithLib(data []byte, lib *Library) (*EnsureTo
 	if err != nil {
 		return nil, fmt.Errorf("EnsureTopUpDelegationFromBytes: %w", err)
 	}
-	if sym != EnsureTopUpDelegationName {
+	if !lib.SameFunction(sym, EnsureTopUpDelegationName) {
 		return nil, fmt.Errorf("EnsureTopUpDelegationFromBytes: not a EnsureTopUpDelegation")
 	}
 	delegationID, err := base.ChainIDFromBytes(easyfl.StripDataPrefix(args[0]))

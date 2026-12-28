@@ -130,7 +130,7 @@ func printSequencerOutputSummary(lib *txbuildercore.Library[any], seqUTXO *ledge
 	if lockBin, err := seqUTXO.Output.ConstraintAt(ledger.ConstraintIndexLock); err == nil {
 		if sym, _, _, err := lib.ParseBytecodeOneLevel(lockBin); err == nil {
 			lockStr := sym
-			if iv := seqUTXO.Output.IndexValues(); sym == ledger.SigLockName && len(iv) == 1 {
+			if iv := seqUTXO.Output.IndexValues(); lib.SameFunction(sym, ledger.SigLockName) && len(iv) == 1 {
 				var holder ledger.SigLock
 				if copy(holder[:], iv[0]) == len(holder) {
 					lockStr = holder.String()

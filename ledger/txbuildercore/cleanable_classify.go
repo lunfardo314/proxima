@@ -70,13 +70,13 @@ func ClassifyCleanable(parser BytecodeParser, utxoBytes []byte, createSlot, targ
 		return CleanNotPublic, err
 	}
 
-	switch sym {
-	case lockSymSWD:
+	switch {
+	case parser.SameFunction(sym, lockSymSWD):
 		cleanupSlots, ok := swdCleanupSlots(args)
 		if !ok || delta < cleanupSlots {
 			return CleanNotPublic, nil
 		}
-	case TagAlongLockName:
+	case parser.SameFunction(sym, TagAlongLockName):
 		if tagAlongReclaimSlots == 0 || delta < tagAlongReclaimSlots {
 			return CleanNotPublic, nil
 		}

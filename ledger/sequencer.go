@@ -64,7 +64,7 @@ func SequencerConstraintFromBytesWithLib(data []byte, lib *Library) (*SequencerC
 	if err != nil {
 		return nil, err
 	}
-	if sym != SequencerConstraintName {
+	if !lib.SameFunction(sym, SequencerConstraintName) {
 		return nil, fmt.Errorf("not a sequencer constraint")
 	}
 	if len(args) != 1 {
@@ -93,7 +93,7 @@ func init() {
 		} {
 			sym, _, _, err := lib.ParseBytecodeOneLevel(ex.Bytes(), 1)
 			util.AssertNoError(err)
-			util.Assertf(sym == SequencerConstraintName, "sym == SequencerConstraintName")
+			util.Assertf(lib.SameFunction(sym, SequencerConstraintName), "sym == SequencerConstraintName")
 			back, err := SequencerConstraintFromBytesWithLib(ex.Bytes(), lib)
 			util.AssertNoError(err)
 			util.Assertf(back.CoverageDelta == ex.CoverageDelta, "coverageDelta round-trip (%d)", ex.CoverageDelta)

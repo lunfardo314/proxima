@@ -114,7 +114,7 @@ func (l *Library[any]) ParseChainConstraint(data []byte) (*ChainConstraintView, 
 	if err != nil {
 		return nil, fmt.Errorf("ParseChainConstraint: %w", err)
 	}
-	if sym != ChainConstraintName {
+	if !l.SameFunction(sym, ChainConstraintName) {
 		return nil, fmt.Errorf("ParseChainConstraint: expected %s, got %s", ChainConstraintName, sym)
 	}
 	ret := &ChainConstraintView{}

@@ -63,7 +63,7 @@ func HTLCFromOutputElements(indexValuesBytes, lockBytecode []byte, lib *Library)
 	if err != nil {
 		return nil, fmt.Errorf("HTLCFromOutputElements: %w", err)
 	}
-	if sym != HTLCName {
+	if !lib.SameFunction(sym, HTLCName) {
 		return nil, fmt.Errorf("HTLCFromOutputElements: expected %s, got %s", HTLCName, sym)
 	}
 	deadlineBin, err := base.SlotFromBytes(easyfl.StripDataPrefix(args[0]))

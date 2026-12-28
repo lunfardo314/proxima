@@ -113,7 +113,7 @@ func DelegateLockFromBytesWithLib(data []byte, lib *Library) (*DelegateLock, err
 	if err != nil {
 		return nil, fmt.Errorf("DelegateLockFromBytes: %w", err)
 	}
-	if sym != DelegateLockName {
+	if !lib.SameFunction(sym, DelegateLockName) {
 		return nil, fmt.Errorf("DelegateLockFromBytes: not a DelegateLock")
 	}
 	ret := &DelegateLock{}
@@ -172,7 +172,7 @@ func DelegateLockStateFromBytesWithLib(data []byte, lib *Library) (DelegateLockS
 	if err != nil {
 		return DelegateLockState{}, fmt.Errorf("DelegateLockStateFromBytes: %w", err)
 	}
-	if sym != DelegateLockStateName {
+	if !lib.SameFunction(sym, DelegateLockStateName) {
 		return DelegateLockState{}, fmt.Errorf("DelegateLockStateFromBytes: not a DelegateLockState")
 	}
 	fr, err := easyfl_util.Uint32FromBytes(easyfl.StripDataPrefix(args[0]))

@@ -117,7 +117,7 @@ func (l *Library[any]) ParseDelegateLockState(data []byte) (DelegateLockStateVie
 	if err != nil {
 		return DelegateLockStateView{}, fmt.Errorf("ParseDelegateLockState: %w", err)
 	}
-	if sym != DelegateLockStateName {
+	if !l.SameFunction(sym, DelegateLockStateName) {
 		return DelegateLockStateView{}, fmt.Errorf("ParseDelegateLockState: expected %s, got %s", DelegateLockStateName, sym)
 	}
 	frBytes := easyfl.StripDataPrefix(args[0])
@@ -184,7 +184,7 @@ func (l *Library[any]) ParseDelegationOutput(o *Output, oid base.OutputID) (*Del
 		return nil, false, err
 	}
 	sym, _, args, err := l.ParseBytecodeOneLevel(lockBin, 1)
-	if err != nil || sym != DelegateLockName {
+	if err != nil || !l.SameFunction(sym, DelegateLockName) {
 		return nil, false, nil
 	}
 	if len(args) < 1 {

@@ -378,7 +378,7 @@ func TokenAmountFromBytesWithLib(data []byte, lib *Library) (*TokenAmount, error
 	if err != nil {
 		return nil, fmt.Errorf("TokenAmountFromBytes: %w", err)
 	}
-	if sym != TokenAmountName {
+	if !lib.SameFunction(sym, TokenAmountName) {
 		return nil, fmt.Errorf("TokenAmountFromBytes: not a tokenAmount")
 	}
 	ret := &TokenAmount{}
