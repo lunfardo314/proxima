@@ -89,7 +89,7 @@ child i: I = HMAC-SHA512(key = c, data = 0x00 || k || ser32(i + 2^31))
 key:     ed25519.NewKeyFromSeed(k) at the end of the path
 ```
 
-All indexes are hardened (written i') and below 2^31. The seed is the 32-byte seed of an existing key file, the first half of the 64-byte private key.
+All indexes are hardened (written i') and below 2^31. The seed is the 32-byte seed of an existing key file, the first half of the 64-byte private key. **Existing key files work unchanged:** they store the whole 64-byte private key (`util/keystore`), so the format, the encryption and the password stay the same, the owner ID equals today's holder ID, and a backup of the key file covers all one-time keys.
 
 | Derived value | Path | Use |
 |---------------|------|-----|
