@@ -212,6 +212,7 @@ func (p *ProximaNode) Start() {
 	p.Log().Infof(global.BannerString())
 	p.readInTraceTags()
 	p.readInHealthRelief()
+	p.startOpenFilesWatch() // before the databases are opened: they start compacting at once
 
 	var initStep string
 
@@ -254,7 +255,7 @@ func (p *ProximaNode) Start() {
 		return nil
 	}, true)
 	if err != nil {
-		p.Log().Fatalf("error during startup step '%s': %v", initStep, err)
+		p.Log().Fatalf("error during startup step '%s': %v%s", initStep, err, openFilesHint(err))
 	}
 	p.Log().Infof("Proxima node has been started successfully")
 	p.Log().Debug("running in debug mode")

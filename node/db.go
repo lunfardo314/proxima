@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/hex"
+	"os"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -26,10 +27,15 @@ func (p *ProximaNode) initMultiStateLedger() {
 	opts.BlockCacheSize = 64 << 20 // 64MB block cache limit
 	opts.IndexCacheSize = 32 << 20 // 32MB index cache limit
 	opts.NumCompactors = 2         // reduce from default 4 to lower I/O contention
+	opts.Logger = newBadgerLog(p.Log(), dbname)
 
-	bdb, err := badger_adaptor.OpenBadgerDB(dbname, opts)
+	if _, err = os.Stat(dbname); err != nil {
+		p.Log().Fatalf("can't open '%s': %v", dbname, err) // Badger would create an empty one
+	}
+	// opened directly: badger_adaptor switches the logger off
+	bdb, err := badger.Open(opts)
 	if err != nil {
-		p.Log().Fatalf("can't open '%s': %v", dbname, err)
+		p.Log().Fatalf("can't open '%s': %v%s", dbname, err, openFilesHint(err))
 	}
 	p.dbClosedWG.Add(1)
 	p.multiStateDB = badger_adaptor.New(bdb)
@@ -74,9 +80,10 @@ func (p *ProximaNode) initMultiStateLedger() {
 func (p *ProximaNode) initTxStore() {
 	var closeStore func()
 	if txstore.UseDayStores(global.TxStoreDaysDirName, viper.GetBool("txstore.purge")) {
-		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, ledger.TimeNow().Slot, p)
+		days, err := txstore.OpenBadgerDayStores(global.TxStoreDaysDirName, global.TxStoreDBName, ledger.TimeNow().Slot, p,
+			newBadgerLog(p.Log(), global.TxStoreDaysDirName))
 		if err != nil {
-			p.Log().Fatalf("can't open the transaction store: %v", err)
+			p.Log().Fatalf("can't open the transaction store: %v%s", err, openFilesHint(err))
 		}
 		p.txBytesStore, closeStore = days, days.Close
 		oldest, _ := days.OldestSlot()
@@ -89,11 +96,16 @@ func (p *ProximaNode) initTxStore() {
 		opts.BlockCacheSize = 64 << 20 // 64MB block cache limit
 		opts.IndexCacheSize = 32 << 20 // 32MB index cache limit
 		opts.NumCompactors = 2         // reduce from default 4 to lower I/O contention
+		opts.Logger = newBadgerLog(p.Log(), dbname)
 
 		if err := txstore.RemoveEmptyMemtables(dbname); err != nil {
 			p.Log().Fatalf("can't open the transaction store: %v", err)
 		}
-		db := badger_adaptor.New(badger_adaptor.MustCreateOrOpenBadgerDB(dbname, opts))
+		bdb, err := badger.Open(opts)
+		if err != nil {
+			p.Log().Fatalf("can't open the transaction store: %v%s", err, openFilesHint(err))
+		}
+		db := badger_adaptor.New(bdb)
 		p.txBytesStore, closeStore = txstore.NewSimpleTxBytesStore(db, p), func() { _ = db.Close() }
 		p.Log().Infof("opened DB '%s' as transaction store", dbname)
 	}
