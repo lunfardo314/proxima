@@ -3,7 +3,6 @@ package txbuilder_seq
 import (
 	"crypto/ed25519"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,8 +12,10 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/freezeburn"
 	"github.com/lunfardo314/proxima/ledger/multistate"
+	ledgeroracle "github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
+	"github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/lunfardo314/proxima/sequencer/seqdata"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/lunfardo314/proxima/util/lines"
@@ -107,8 +108,8 @@ type (
 		// oracleDeclarationSkipped is the size the sequencer output would have had with its oracle
 		// declaration, when the declaration was left out for exceeding the output size limit
 		oracleDeclarationSkipped int
-		// oracleConfig is the node config's oracle section, for the keys the sequencer data does not configure
-		oracleConfig   map[string]json.RawMessage
+		// oracleConfig is the node config for oracle values; nil when this builder declares none
+		oracleConfig   *oracle.NodeConfig
 		stemAggregates *StemAggregates // override for buildStemLock; nil → auto-compute
 		baselineRoot   []byte          // optional caller-supplied predecessor branch trie root
 		// freezeEpochPicker places a freeze made outside the freeze pass (a
@@ -152,9 +153,9 @@ type (
 		// key the output carries is never taken from it (NextSeqVRFKey): the ledger sets it only to
 		// the signer's key.
 		VRFPrivateKey []byte
-		// OracleConfig is the oracle section of the node config, in the sequencer data's format: it
-		// applies to the keys the sequencer data does not configure (kb/oracle_data.md)
-		OracleConfig map[string]json.RawMessage
+		// OracleConfig is what the node config says about oracle values, applied where the sequencer
+		// data says nothing (kb/oracle_data.md). nil: the transaction declares no oracle data.
+		OracleConfig *oracle.NodeConfig
 	}
 )
 
@@ -754,14 +755,21 @@ func (txb *SeqTxBuilder) buildSequencerAndStemOutputs() error {
 // the one whose chain predecessor is in an earlier slot or is the slot's branch. A milestone continuing
 // from an earlier output after a lost one meets the same condition, so it declares again.
 func (txb *SeqTxBuilder) oracleDeclaration() []byte {
-	if txb.stemInput != nil || txb.chainInput == nil {
+	if txb.oracleConfig == nil || txb.stemInput != nil || txb.chainInput == nil {
 		return nil // branches declare nothing
 	}
 	slot := txb.TxData.Timestamp.Slot
 	if pred := txb.chainInput.ID; pred.Slot() == slot && !pred.IsBranchTransaction() {
 		return nil
 	}
-	return txb.nextSeqData.OracleDeclaration(slot, txb.oracleConfig)
+	cfg := &oracle.Config{Node: txb.oracleConfig, SeqData: txb.nextSeqData, Slot: slot}
+	var pairs []ledgeroracle.Pair
+	for _, k := range cfg.Keys() {
+		if v := oracle.GetOracleValue(k, cfg); v != nil {
+			pairs = append(pairs, ledgeroracle.Pair{Key: []byte(k), Value: v})
+		}
+	}
+	return ledgeroracle.EncodeDeclaration(pairs)
 }
 
 // OracleDeclarationSkipped is the size the sequencer output would have had with its oracle

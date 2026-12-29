@@ -19,8 +19,8 @@ import (
 	"github.com/lunfardo314/proxima/api/dag_explorer"
 	"github.com/lunfardo314/proxima/api/dagviz"
 	"github.com/lunfardo314/proxima/api/holders"
-	"github.com/lunfardo314/proxima/api/oracledata"
 	"github.com/lunfardo314/proxima/api/monitor"
+	"github.com/lunfardo314/proxima/api/oracledata"
 	"github.com/lunfardo314/proxima/core/core_modules/tippool"
 	"github.com/lunfardo314/proxima/core/workflow"
 	"github.com/lunfardo314/proxima/global"
@@ -57,7 +57,7 @@ type (
 		// GetTxBytes reads through the txstore writer's cache: the store itself
 		// lags attachment by the writer's flush delay
 		GetTxBytes(txid *base.TransactionID) []byte
-		// GetOracleData returns a branch's oracle data from the txstore, nil when the node has none
+		// GetOracleData returns a branch's oracle data, nil when the node has none
 		GetOracleData(branch base.TransactionID) []byte
 		GetKnownLatestMilestonesJSONAble() map[string]tippool.LatestSequencerTipDataJSONAble
 		OnNewMiningTx(fun func(data *workflow.NewMiningTxEventData) bool)
@@ -74,7 +74,8 @@ type (
 		*http.Server
 		environment
 		metrics
-		mux *http.ServeMux
+		mux    *http.ServeMux
+		oracle oracleCache
 	}
 
 	metrics struct {
@@ -136,6 +137,10 @@ func (srv *server) registerHandlers() {
 	srv.addHandler(api.PathGetLatestReliableBranch, srv.getLatestReliableBranch)
 	// GET oracle data of a branch '/api/v1/get_oracle_data[?branch=<hex txid>]', the LRB's without the parameter
 	srv.addHandler(api.PathGetOracleData, srv.getOracleData)
+	// GET oracle keys of a branch '/api/v1/get_oracle_keys[?branch=<hex txid>]'
+	srv.addHandler(api.PathGetOracleKeys, srv.getOracleKeys)
+	// GET values of one oracle key '/api/v1/get_oracle_values?key=<key>[&branch=<hex txid>]'
+	srv.addHandler(api.PathGetOracleValues, srv.getOracleValues)
 	// GET latest reliable branch '/api/v1/get_snapshot_branch'
 	srv.addHandler(api.PathGetEarliestBranchIDs, srv.getEarliestBranchIDs)
 	// GET latest reliable branch and check if transaction id is in it '/check_txid_in_lrb?txid=<hex-encoded transaction id>[&max_depth=<max depth in LRB>]'

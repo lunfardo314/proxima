@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"fmt"
 	"github.com/lunfardo314/proxima/sequencer/mine"
 	"github.com/lunfardo314/proxima/util/vrf"
@@ -26,6 +25,7 @@ import (
 	"github.com/lunfardo314/proxima/sequencer"
 	"github.com/lunfardo314/proxima/sequencer/backlog"
 	"github.com/lunfardo314/proxima/sequencer/delegationpool"
+	"github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/lunfardo314/proxima/sequencer/v3/factory"
 	"github.com/lunfardo314/proxima/sequencer/v3/task"
 	"github.com/lunfardo314/proxima/util"
@@ -740,9 +740,9 @@ func (seq *Sequencer) ControllerKeys() (byte, []byte, []byte) {
 	return base.SignatureTypeED25519, seq.controllerKey, seq.controllerKey.Public().(ed25519.PublicKey)
 }
 
-// OracleConfig is the oracle section of the node config.
-func (seq *Sequencer) OracleConfig() map[string]json.RawMessage {
-	return seq.config.Oracle
+// OracleConfig is what the node config says about oracle values.
+func (seq *Sequencer) OracleConfig() *oracle.NodeConfig {
+	return &seq.config.Oracle
 }
 
 func (seq *Sequencer) SequencerName() string {

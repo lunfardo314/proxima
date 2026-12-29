@@ -54,6 +54,8 @@ type (
 		evictOrder []base.TransactionID
 		// batches handed to the store and not yet written, readable meanwhile
 		inFlight map[base.TransactionID][]byte
+		// oracle data queued and not yet written, readable meanwhile
+		pendingOracle map[base.TransactionID][]byte
 		// one store write at a time; writing counts those not finished, awaited at shutdown
 		writeMu sync.Mutex
 		writing sync.WaitGroup
@@ -76,6 +78,8 @@ func New(env environment, store global.TxBytesStore) *TxStoreWriter {
 		writeBuf:    make([]writeBufEntry, 0, maxBatchSize),
 		evictOrder:  make([]base.TransactionID, 0, maxCacheSize),
 		inFlight:    make(map[base.TransactionID][]byte),
+
+		pendingOracle: make(map[base.TransactionID][]byte),
 	}
 
 	env.MarkWorkProcessStarted(Name)
@@ -136,8 +140,8 @@ func (w *TxStoreWriter) PersistTxBytesQueued(tx *transaction.Transaction) {
 	}
 }
 
-// PersistOracleDataQueued queues the oracle data of a branch, written with the next batch. It is not
-// cached: it is read from the store only, once written.
+// PersistOracleDataQueued queues the oracle data of a branch, written with the next batch. Until
+// it is written it is read with GetPendingOracleData.
 func (w *TxStoreWriter) PersistOracleDataQueued(branch base.TransactionID, data []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -145,6 +149,7 @@ func (w *TxStoreWriter) PersistOracleDataQueued(branch base.TransactionID, data 
 	if w.stopped {
 		return
 	}
+	w.pendingOracle[branch] = data
 	w.writeBuf = append(w.writeBuf, writeBufEntry{txid: branch, oracle: data})
 	if len(w.writeBuf) >= maxBatchSize {
 		w.flushLocked()
@@ -155,6 +160,13 @@ func (w *TxStoreWriter) PersistOracleDataQueued(branch base.TransactionID, data 
 			w.flush()
 		})
 	}
+}
+
+// GetPendingOracleData returns the oracle data of a branch queued and not yet written, or nil.
+func (w *TxStoreWriter) GetPendingOracleData(branch base.TransactionID) []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pendingOracle[branch]
 }
 
 // GetCachedTx returns the cached transaction, or nil if not in cache.
@@ -270,6 +282,9 @@ func (w *TxStoreWriter) write(batch, oracleBatch map[base.TransactionID][]byte) 
 	w.mu.Lock()
 	for txid := range batch {
 		delete(w.inFlight, txid)
+	}
+	for branch := range oracleBatch {
+		delete(w.pendingOracle, branch)
 	}
 	w.mu.Unlock()
 }

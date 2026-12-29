@@ -49,6 +49,11 @@ const (
 	// PathGetOracleData returns the oracle data of a branch: ?branch=<hex txid>, or the latest
 	// reliable branch's without it; &back=1 the previous branch on its lineage (kb/oracle_data.md)
 	PathGetOracleData = PrefixAPIV1 + "/get_oracle_data"
+	// PathGetOracleKeys returns the oracle keys of a branch with the capital declaring each, and
+	// PathGetOracleValues the values of one of them, ?key=<key>, consolidated by value and by
+	// sequencer. The branch is chosen as for PathGetOracleData (kb/oracle_page.md)
+	PathGetOracleKeys   = PrefixAPIV1 + "/get_oracle_keys"
+	PathGetOracleValues = PrefixAPIV1 + "/get_oracle_values"
 
 	// get_outputs parameter values
 	GetOutputsLockTypeAll            = "all"
@@ -93,8 +98,8 @@ const (
 	PathMonitor     = "/monitor"
 	PathMonitorData = PrefixAPIV1 + "/monitor"
 
-	// PathOracleData serves the oracle data page, whose data is PathGetOracleData
-	PathOracleData = "/oracle_data"
+	// PathOracle serves the oracle data page, whose data are PathGetOracleKeys and PathGetOracleValues
+	PathOracle = "/oracle"
 
 	// PathHolders serves the holders browser page, whose data is PathGetHolders.
 	// Both are off unless enabled by node configuration
@@ -381,6 +386,44 @@ type (
 	OracleSequencer struct {
 		Name    string `json:"name"`
 		Capital string `json:"capital"`
+	}
+
+	// OracleKeys lists the oracle keys of a branch in the order of its oracle data.
+	OracleKeys struct {
+		Error
+		BranchID  string      `json:"branch_id"`
+		Slot      uint32      `json:"slot"`
+		Committed bool        `json:"committed"`
+		Keys      []OracleKey `json:"keys"`
+	}
+
+	// OracleKey is one oracle key with the number of sequencers declaring it and their capital
+	// together, in motes, as a decimal string.
+	OracleKey struct {
+		Key           string `json:"key"`
+		NumSequencers int    `json:"num_sequencers"`
+		Capital       string `json:"capital"`
+	}
+
+	// OracleValues is one oracle key of a branch. ByValue consolidates its distinct values, by
+	// capital descending; Values holds each sequencer's declaration as [sequencer ID, name, value,
+	// capital in motes], by capital descending. IDs and values are hex without 0x.
+	OracleValues struct {
+		Error
+		BranchID  string `json:"branch_id"`
+		Slot      uint32 `json:"slot"`
+		Committed bool   `json:"committed"`
+		OracleKey
+		ByValue []OracleValue `json:"by_value"`
+		Values  [][4]string   `json:"values"`
+	}
+
+	// OracleValue is one distinct value of a key with the number of sequencers declaring it and
+	// their capital together.
+	OracleValue struct {
+		Value         string `json:"value"`
+		NumSequencers int    `json:"num_sequencers"`
+		Capital       string `json:"capital"`
 	}
 
 	LatestReliableBranch struct {

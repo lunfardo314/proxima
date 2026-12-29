@@ -113,6 +113,7 @@ nothing. A sequencer node is an access node plus the issuance add-on.
 | `sequencer/backlog` | Tag-along outputs waiting to be consumed — the closest thing to a mempool in the system. Shared by every version |
 | `sequencer/mine` | The canonical winner rule for competing mine transits: their order, the registry of received transits, the endorsement refusal of a deviating inclusion. Shared by every version |
 | `sequencer/delegationpool` | Delegations tracked for freezing. Shared by every version |
+| `sequencer/oracle` | The oracle values a sequencer declares: which keys, and the value of each. Shared by every version |
 | `sequencer/v3/factory` | Milestone factory and own-milestone bookkeeping |
 | `sequencer/txbuilder_seq` | Sequencer-side transaction construction |
 | `sequencer/seqdata` | Sequencer chain data helpers |
@@ -439,6 +440,8 @@ for a library upgrade after 9; not built.
 with no activation slot: sequencers declare key/value pairs (votes, for now) in
 their outputs, every branch may commit on its stem to the table its delta
 yields, and nodes keep the table beside the branch in the txstore.
+[`kb/oracle_page.md`](kb/oracle_page.md) covers how it is read: the `/oracle`
+page, the endpoints for drilling down by key and by value, and their cache.
 
 [`kb/research/`](kb/research/README.md) holds six documents that were
 investigated and **not built** — tick duration, branch fork convergence, credit

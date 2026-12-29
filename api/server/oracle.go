@@ -2,10 +2,14 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -17,8 +21,16 @@ import (
 	"github.com/lunfardo314/proxima/ledger/oracle"
 )
 
-// prefixCacheTTL is how long a resolved sequencer prefix is kept after it was last used.
-const prefixCacheTTL = 24 * time.Hour
+const (
+	// prefixCacheTTL is how long a resolved sequencer prefix is kept after it was last used.
+	prefixCacheTTL = 24 * time.Hour
+	// oracleBranchTTL and oracleMaxBranches bound the cached branches: by time since last use, and
+	// by number, for callers walking old branches.
+	oracleBranchTTL   = 10 * time.Minute
+	oracleMaxBranches = 64
+	// oracleLRBTTL is how long the latest reliable branch is served without looking it up again.
+	oracleLRBTTL = time.Second
+)
 
 type (
 	// prefixCache maps the 8-byte sequencer prefixes of oracle data to full chain IDs. It is fed
@@ -34,7 +46,100 @@ type (
 		chainID  base.ChainID
 		lastUsed time.Time
 	}
+
+	// oracleCache keeps the answers of the oracle endpoints (kb/oracle_page.md), so that a branch is
+	// read once however many viewers it has. A branch never changes, so nothing is invalidated.
+	oracleCache struct {
+		prefixes prefixCache
+
+		mutex    sync.Mutex
+		branches map[base.TransactionID]*oracleCacheEntry
+
+		lrbMutex sync.Mutex
+		lrb      *multistate.BranchData
+		lrbTime  time.Time
+	}
+
+	// oracleCacheEntry is set once by the request which found it missing, before ready is closed.
+	oracleCacheEntry struct {
+		ready    chan struct{}
+		lastUsed time.Time // under the mutex of the cache
+		answers  *oracleAnswers
+		err      error
+	}
+
+	// oracleAnswers is what the endpoints answer for one branch. Shared between requests, read-only.
+	oracleAnswers struct {
+		full   *api.OracleData
+		keys   *api.OracleKeys
+		values map[string]*api.OracleValues
+	}
 )
+
+// get returns the answers for the branch, calling load on a miss. Requests for a branch being loaded
+// wait for it. An error goes to those waiting and is not kept: what is missing or fails now may be there
+// for the next request.
+func (c *oracleCache) get(branchID base.TransactionID, load func() (*oracleAnswers, error)) (*oracleAnswers, error) {
+	c.mutex.Lock()
+	now := time.Now()
+	if e, ok := c.branches[branchID]; ok {
+		e.lastUsed = now
+		c.mutex.Unlock()
+		<-e.ready
+		return e.answers, e.err
+	}
+	c.makeRoom(now)
+	e := &oracleCacheEntry{ready: make(chan struct{}), lastUsed: now, err: errors.New("loading oracle data failed")}
+	c.branches[branchID] = e
+	c.mutex.Unlock()
+
+	// deferred, because the state store panics when it is closed under a request: the waiting ones
+	// must be released then too
+	defer func() {
+		if e.err != nil {
+			c.mutex.Lock()
+			if c.branches[branchID] == e {
+				delete(c.branches, branchID)
+			}
+			c.mutex.Unlock()
+		}
+		close(e.ready)
+	}()
+	e.answers, e.err = load()
+	return e.answers, e.err
+}
+
+// makeRoom drops the expired branches and, at the cap, the least recently used one.
+func (c *oracleCache) makeRoom(now time.Time) {
+	if c.branches == nil {
+		c.branches = make(map[base.TransactionID]*oracleCacheEntry)
+	}
+	var oldest base.TransactionID
+	var oldestUsed time.Time
+	for id, e := range c.branches {
+		if now.Sub(e.lastUsed) > oracleBranchTTL {
+			delete(c.branches, id)
+		} else if oldestUsed.IsZero() || e.lastUsed.Before(oldestUsed) {
+			oldest, oldestUsed = id, e.lastUsed
+		}
+	}
+	if len(c.branches) >= oracleMaxBranches {
+		delete(c.branches, oldest)
+	}
+}
+
+// latestReliableBranch looks the branch up at most once per oracleLRBTTL: the lookup takes the lock
+// of the branches module, shared with the attachers, and may commit a pending branch.
+func (c *oracleCache) latestReliableBranch(find func() *multistate.BranchData) *multistate.BranchData {
+	c.lrbMutex.Lock()
+	defer c.lrbMutex.Unlock()
+
+	if c.lrb == nil || time.Since(c.lrbTime) > oracleLRBTTL {
+		c.lrb = find()
+		c.lrbTime = time.Now()
+	}
+	return c.lrb
+}
 
 func (c *prefixCache) resolve(prefix oracle.Prefix, rdr multistate.SugaredStateReader) (base.ChainID, error) {
 	c.mutex.Lock()
@@ -81,46 +186,102 @@ func (c *prefixCache) resolve(prefix oracle.Prefix, rdr multistate.SugaredStateR
 	return found[0], nil
 }
 
-var oraclePrefixes prefixCache
-
-// GET request format: '/api/v1/get_oracle_data?[branch=<hex txid>][&back=1]': the oracle data of the
-// branch, or of the latest reliable branch without it; back=1 takes the previous branch on its lineage.
-func (srv *server) getOracleData(w http.ResponseWriter, r *http.Request) {
+// oracleAnswersFor serves a request of any oracle endpoint: it finds the branch the request names,
+// 'branch=<hex txid>' or the latest reliable one without it, 'back=1' for the previous branch on its
+// lineage, and writes what pick takes from the branch's answers.
+func (srv *server) oracleAnswersFor(w http.ResponseWriter, r *http.Request, pick func(a *oracleAnswers) any) {
 	api.SetHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
 
-	var bd *multistate.BranchData
-	if lst, ok := r.URL.Query()["branch"]; ok && len(lst) == 1 {
-		branchID, err := base.TransactionIDFromHexString(lst[0])
-		if err != nil {
+	var branchID base.TransactionID
+	var bd *multistate.BranchData // nil when not known yet
+	var err error
+	q := r.URL.Query()
+	back := q.Get("back") == "1"
+	lst, ok := q["branch"]
+	explicit := ok && len(lst) == 1
+	if explicit {
+		if branchID, err = base.TransactionIDFromHexString(lst[0]); err != nil {
 			api.WriteErr(w, err.Error())
 			return
 		}
-		if bd = srv.findBranch(branchID); bd == nil {
-			api.WriteErr(w, fmt.Sprintf("branch %s not found", branchID.StringShort()))
+		if back {
+			if bd = srv.findBranch(branchID); bd == nil {
+				api.WriteErr(w, fmt.Sprintf("branch %s not found", branchID.StringShort()))
+				return
+			}
+		}
+	} else {
+		if bd = srv.oracle.latestReliableBranch(srv.GetLatestReliableBranch); bd == nil {
+			api.WriteErr(w, "latest reliable branch (LRB) has not been found")
 			return
 		}
-	} else if bd = srv.GetLatestReliableBranch(); bd == nil {
-		api.WriteErr(w, "latest reliable branch (LRB) has not been found")
-		return
+		branchID = bd.Stem.ID.TransactionID()
 	}
-	if r.URL.Query().Get("back") == "1" {
-		pred := bd.Stem.Output.MustStemLock().PredecessorOutputID.TransactionID()
-		if bd = srv.findBranch(pred); bd == nil {
-			api.WriteErr(w, fmt.Sprintf("previous branch %s not found", pred.StringShort()))
-			return
+	if back {
+		branchID = bd.Stem.Output.MustStemLock().PredecessorOutputID.TransactionID()
+		bd = nil
+	}
+	answers, err := srv.oracle.get(branchID, func() (*oracleAnswers, error) {
+		if bd == nil {
+			if bd = srv.findBranch(branchID); bd == nil {
+				return nil, fmt.Errorf("branch %s not found", branchID.StringShort())
+			}
 		}
-	}
-	resp, err := srv.oracleDataOf(bd)
+		return srv.oracleAnswersOf(bd)
+	})
 	if err != nil {
 		api.WriteErr(w, err.Error())
 		return
 	}
-	respBin, err := json.MarshalIndent(resp, "", "  ")
+	respBin, err := json.MarshalIndent(pick(answers), "", "  ")
 	if err != nil {
 		api.WriteErr(w, err.Error())
 		return
+	}
+	if explicit {
+		// a branch never changes, so neither does the answer
+		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 	srv.writeResponse(w, respBin)
+}
+
+// GET request format: '/api/v1/get_oracle_data?[branch=<hex txid>][&back=1]': the whole oracle data of
+// the branch.
+func (srv *server) getOracleData(w http.ResponseWriter, r *http.Request) {
+	srv.oracleAnswersFor(w, r, func(a *oracleAnswers) any { return a.full })
+}
+
+// GET request format: '/api/v1/get_oracle_keys?[branch=<hex txid>][&back=1]': the oracle keys of the
+// branch, each with the number of sequencers declaring it and their capital.
+func (srv *server) getOracleKeys(w http.ResponseWriter, r *http.Request) {
+	srv.oracleAnswersFor(w, r, func(a *oracleAnswers) any { return a.keys })
+}
+
+// GET request format: '/api/v1/get_oracle_values?key=<key>[&branch=<hex txid>][&back=1]': the values of
+// one oracle key of the branch, consolidated by value and by sequencer. No values for a key the
+// branch does not have.
+func (srv *server) getOracleValues(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("key")
+	if !oracle.ValidKey([]byte(key)) {
+		api.SetHeader(w)
+		w.Header().Set("Cache-Control", "no-store")
+		api.WriteErr(w, fmt.Sprintf("'key' must be 1 to %d printable ASCII characters", oracle.MaxKeyLen))
+		return
+	}
+	srv.oracleAnswersFor(w, r, func(a *oracleAnswers) any {
+		if v, ok := a.values[key]; ok {
+			return v
+		}
+		return &api.OracleValues{
+			BranchID:  a.keys.BranchID,
+			Slot:      a.keys.Slot,
+			Committed: a.keys.Committed,
+			OracleKey: api.OracleKey{Key: key, Capital: "0"},
+			ByValue:   []api.OracleValue{},
+			Values:    [][4]string{},
+		}
+	})
 }
 
 func (srv *server) findBranch(branchID base.TransactionID) *multistate.BranchData {
@@ -135,20 +296,20 @@ func (srv *server) findBranch(branchID base.TransactionID) *multistate.BranchDat
 	return nil
 }
 
-// oracleDataOf reads a branch's commitment off its stem and the oracle data from the txstore, checks
-// one against the other and names each sequencer by its full chain ID, with its name and capital in
-// the branch's state.
-func (srv *server) oracleDataOf(bd *multistate.BranchData) (*api.OracleData, error) {
+// oracleAnswersOf reads a branch's commitment off its stem and the oracle data from the txstore, checks
+// one against the other, names each sequencer by its full chain ID, with its name and capital in the
+// branch's state.
+func (srv *server) oracleAnswersOf(bd *multistate.BranchData) (*oracleAnswers, error) {
 	branchID := bd.Stem.ID.TransactionID()
 	dd, ok := bd.Stem.Output.DAGDeltaData()
 	if !ok {
 		return nil, fmt.Errorf("branch %s: stem carries no DAG delta data", branchID.StringShort())
 	}
-	ret := &api.OracleData{BranchID: branchID.StringHex(), Slot: branchID.Slot(), Committed: dd.HasOracleCommitment}
-	if !ret.Committed || len(dd.OracleCommitment) == 0 {
-		return ret, nil // uncommitted, or committed to empty oracle data
+	full := &api.OracleData{BranchID: branchID.StringHex(), Slot: branchID.Slot(), Committed: dd.HasOracleCommitment}
+	if !full.Committed || len(dd.OracleCommitment) == 0 {
+		return newOracleAnswers(full, &oracle.Data{}, nil, nil), nil // uncommitted, or committed to empty oracle data
 	}
-	ret.Commitment = hex.EncodeToString(dd.OracleCommitment)
+	full.Commitment = hex.EncodeToString(dd.OracleCommitment)
 	data := srv.GetOracleData(branchID)
 	if data == nil {
 		return nil, fmt.Errorf("oracle data of branch %s is not available on this node", branchID.StringShort())
@@ -167,34 +328,82 @@ func (srv *server) oracleDataOf(bd *multistate.BranchData) (*api.OracleData, err
 	}
 	rdr := multistate.MakeSugared(readable)
 	ids := make([]string, len(od.Dictionary))
-	ret.Sequencers = make(map[string]api.OracleSequencer, len(od.Dictionary))
+	capitals := make([]uint64, len(od.Dictionary))
+	full.Sequencers = make(map[string]api.OracleSequencer, len(od.Dictionary))
 	for i, p := range od.Dictionary {
-		chainID, err := oraclePrefixes.resolve(p, rdr)
+		chainID, err := srv.oracle.prefixes.resolve(p, rdr)
 		if err != nil {
 			// a sequencer may declare a value and end its chain within the slot, so no state has it:
 			// it goes by its prefix, and the values of the others are served
 			srv.Log().Warnf("[oracle] branch %s: %v", branchID.StringShort(), err)
 			ids[i] = hex.EncodeToString(p[:])
-			ret.Sequencers[ids[i]] = api.OracleSequencer{}
+			full.Sequencers[ids[i]] = api.OracleSequencer{}
 			continue
 		}
 		ids[i] = chainID.StringHex()
 		var info api.OracleSequencer
-		if o, err := rdr.GetChainOutputWithID(chainID); err == nil {
+		o, err := rdr.GetChainOutputWithID(chainID)
+		if err == nil {
 			if sd, err := ledger.ParseSequencerData(o.Output); err == nil {
 				info.Name = sd.Name()
 			}
-			info.Capital = strconv.FormatUint(ledger.Coverage(o.Output, o.ID, o.ID.Timestamp()), 10)
+			capitals[i] = ledger.Coverage(o.Output, o.ID, o.ID.Timestamp())
+			info.Capital = strconv.FormatUint(capitals[i], 10)
+		} else if !errors.Is(err, multistate.ErrNotFound) {
+			return nil, err
 		}
-		ret.Sequencers[ids[i]] = info
+		full.Sequencers[ids[i]] = info
 	}
-	ret.Values = make(map[string]map[string]string, len(od.Keys))
+	return newOracleAnswers(full, od, ids, capitals), nil
+}
+
+// newOracleAnswers completes full with the values of od and derives the answers per key from it. ids
+// and capitals are those of the sequencers in the dictionary of od, in its order.
+func newOracleAnswers(full *api.OracleData, od *oracle.Data, ids []string, capitals []uint64) *oracleAnswers {
+	ret := &oracleAnswers{
+		full:   full,
+		keys:   &api.OracleKeys{BranchID: full.BranchID, Slot: full.Slot, Committed: full.Committed, Keys: []api.OracleKey{}},
+		values: make(map[string]*api.OracleValues, len(od.Keys)),
+	}
+	if od.IsEmpty() {
+		return ret
+	}
+	full.Values = make(map[string]map[string]string, len(od.Keys))
 	for _, k := range od.Keys {
-		m := make(map[string]string, len(k.Entries))
-		for _, e := range k.Entries {
-			m[ids[e.Index]] = "0x" + hex.EncodeToString(e.Value)
+		// entries by capital descending; the dictionary, and so the index, is in the order of the IDs
+		entries := slices.Clone(k.Entries)
+		slices.SortFunc(entries, func(a, b oracle.Entry) int {
+			return cmp.Or(cmp.Compare(capitals[b.Index], capitals[a.Index]), cmp.Compare(a.Index, b.Index))
+		})
+		type tally struct {
+			value   string
+			num     int
+			capital uint64
 		}
-		ret.Values[string(k.Key)] = m
+		byValue := make(map[string]*tally)
+		var total uint64
+		m := make(map[string]string, len(entries))
+		v := &api.OracleValues{BranchID: full.BranchID, Slot: full.Slot, Committed: true}
+		for _, e := range entries {
+			id, value := ids[e.Index], hex.EncodeToString(e.Value)
+			m[id] = "0x" + value
+			v.Values = append(v.Values, [4]string{id, full.Sequencers[id].Name, value, full.Sequencers[id].Capital})
+			if byValue[value] == nil {
+				byValue[value] = &tally{value: value}
+			}
+			byValue[value].num++
+			byValue[value].capital += capitals[e.Index]
+			total += capitals[e.Index]
+		}
+		for _, t := range slices.SortedFunc(maps.Values(byValue), func(a, b *tally) int {
+			return cmp.Or(cmp.Compare(b.capital, a.capital), cmp.Compare(a.value, b.value))
+		}) {
+			v.ByValue = append(v.ByValue, api.OracleValue{Value: t.value, NumSequencers: t.num, Capital: strconv.FormatUint(t.capital, 10)})
+		}
+		v.OracleKey = api.OracleKey{Key: string(k.Key), NumSequencers: len(entries), Capital: strconv.FormatUint(total, 10)}
+		ret.keys.Keys = append(ret.keys.Keys, v.OracleKey)
+		ret.values[v.Key] = v
+		full.Values[v.Key] = m
 	}
-	return ret, nil
+	return ret
 }

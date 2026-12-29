@@ -59,8 +59,12 @@ func (w *Workflow) StoreOracleData(branch base.TransactionID, data []byte) {
 	w.peers.PushOracleDataToDAGStores(branch, data)
 }
 
-// GetOracleData returns a branch's oracle data from the txstore, nil when the node has none.
+// GetOracleData returns a branch's oracle data, queued for the txstore or from it, nil when the node
+// has none.
 func (w *Workflow) GetOracleData(branch base.TransactionID) []byte {
+	if data := w.txStoreWriter.GetPendingOracleData(branch); data != nil {
+		return data
+	}
 	if s, ok := w.TxBytesStore().(global.OracleDataStore); ok {
 		return s.GetOracleData(&branch)
 	}

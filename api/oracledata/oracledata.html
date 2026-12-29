@@ -46,10 +46,11 @@
   .ident div { padding: 1px 0; }
   .ident b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 
-  /* controls: the sort choice and reload */
+  /* controls: the branch and reload */
   .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 22px 0 10px; font-size: 12px; color: var(--ink-dim); }
   .controls label { cursor: pointer; }
-  .controls input { vertical-align: -1px; margin-right: 4px; }
+  .controls input[type=radio], .controls input[type=checkbox] { vertical-align: -1px; margin-right: 4px; }
+  .controls input[type=text] { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; width: 260px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
   .controls button {
     font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
     border-radius: 4px; padding: 4px 10px; cursor: pointer;
@@ -57,36 +58,38 @@
   .controls button:hover { border-color: var(--accent); color: var(--accent); }
 
   /* tables */
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
   th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
   th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); font-weight: 600; }
-  th.holder, td.holder { text-align: left; }
   tr:last-child td { border-bottom: none; }
   td.left, th.left { text-align: left; }
-  /* keys: one folded row each, unfolded into its table of declarations */
-  .key { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; margin-bottom: 8px; }
-  .key summary { cursor: pointer; padding: 9px 13px; display: flex; gap: 18px; align-items: baseline; list-style: none; }
-  .key summary::-webkit-details-marker { display: none; }
-  .key summary::before { content: '\25B8'; color: var(--ink-faint); width: 10px; }
-  .key[open] summary::before { content: '\25BE'; }
-  .key summary .name { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-width: 90px; }
-  .key summary .meta { color: var(--ink-dim); font-size: 12px; }
-  .key .body { padding: 0 13px 12px; }
-  .key .body table { border-radius: 0; }
+  /* folded rows: one per key, and inside a key one per distinct value */
+  .fold { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; margin-bottom: 8px; }
+  .fold summary { cursor: pointer; padding: 9px 13px; display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; list-style: none; }
+  .fold summary::-webkit-details-marker { display: none; }
+  .fold summary::before { content: '\25B8'; color: var(--ink-faint); width: 10px; }
+  .fold[open] > summary::before { content: '\25BE'; }
+  .fold summary .name { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-width: 90px; }
+  .fold summary .meta { color: var(--ink-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .fold .body { padding: 0 13px 12px; }
+  .fold .fold { margin-bottom: 6px; }
+  .fold .fold summary { padding: 7px 11px; }
+  .form { font-size: 12px; color: var(--ink-dim); overflow-wrap: anywhere; }
   .modes { font-size: 12px; color: var(--ink-dim); margin: 4px 0 8px; }
   .modes label { cursor: pointer; margin-right: 10px; }
   .modes input { vertical-align: -1px; margin-right: 3px; }
   .msg { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px; color: var(--ink-dim); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .form .mono { color: var(--ink); }
   .scroll { overflow-x: auto; }
-  /* click-to-copy cells hold the value in data-copy; the ID is shown in full */
-  td.copy { cursor: pointer; }
-  td.copy:hover { color: var(--accent); }
-  td.copy.copied::after { content: ' copied'; color: var(--good); font-size: 11px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  /* click-to-copy cells hold the value in data-copy */
+  .copy { cursor: pointer; }
+  .copy:hover { color: var(--accent); }
+  .copy.copied::after { content: ' copied'; color: var(--good); font-size: 11px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
   .dim { color: var(--ink-faint); }
   .warn { color: var(--warn); }
   .bad { color: var(--bad); }
-  .note { color: var(--ink-faint); font-size: 11px; margin-top: 6px; }
+  .note { color: var(--ink-faint); font-size: 11px; margin: 0 0 8px; }
 </style>
 </head>
 <body>
@@ -95,7 +98,7 @@
     <span class="logo"><!--LOGO--></span>
     <div class="masthead">
       <h1>Oracle data</h1>
-      <div class="sub">Values declared by sequencers, as committed by a branch: one row per key, ranked by the capital declaring it. Open a key for its declarations.</div>
+      <div class="sub">Values declared by sequencers, as committed by a branch: one row per key, ranked by the capital declaring it. Open a key for its values.</div>
       <div class="sub" id="head-sub">loading…</div>
     </div>
     <div class="ident" id="ident"></div>
@@ -103,20 +106,29 @@
 
   <div class="controls">
     <span>branch</span>
-    <label><input type="radio" name="which" value="lrb" checked onchange="load()">latest reliable branch</label>
-    <label><input type="radio" name="which" value="back" onchange="load()">the branch before it</label>
-    <label><input type="checkbox" id="auto" checked onchange="schedule()">refresh every 10 s</label>
+    <label><input type="radio" name="which" value="lrb" checked onchange="selectBranch()">latest reliable branch</label>
+    <label><input type="radio" name="which" value="back" onchange="selectBranch()">the branch before it</label>
+    <label><input type="radio" name="which" value="id" onchange="selectBranch()">by ID</label>
+    <input type="text" id="branch" placeholder="branch transaction ID, hex" spellcheck="false" onchange="selectID()">
+    <label id="auto-label"><input type="checkbox" id="auto" checked onchange="schedule()">refresh every 10 s</label>
     <button onclick="load()">reload</button>
   </div>
   <div id="keys"></div>
 </div>
 
 <script>
-let data = null;
-const openKeys = new Set();   // keys unfolded, kept across refreshes
-const modes = {};             // key -> 'none' | 'int' | 'float'
+let cur = null;               // the keys shown: an answer of get_oracle_keys
+let values = {};              // key -> answer of get_oracle_values for the branch shown, or {error}
+const pending = new Set();    // values being loaded, as branch|key
+const openKeys = new Set();   // what is unfolded, kept across refreshes
+const openValues = new Set(); // key + ' ' + value hex; keys hold no space
+const modes = {};             // key -> 'generic' | 'folded'
+let loads = 0;                // numbers the loads, so that a late answer is told from the last one
 let timer = null;
 
+const $ = id => document.getElementById(id);
+
+// Names, keys and values are written by strangers: everything goes through esc into the page.
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -124,110 +136,196 @@ function prox(motes) {
   const m = BigInt(motes || 0);
   return (m / 1000000n).toLocaleString() + '.' + String(m % 1000000n).padStart(6, '0');
 }
-function bytesOf(hex) {
-  const h = hex.startsWith('0x') ? hex.slice(2) : hex;
-  const b = new Uint8Array(h.length / 2);
-  for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(2 * i, 2), 16);
-  return b;
+function share(part, whole) {
+  const w = BigInt(whole || 0);
+  return w === 0n ? '-' : (Number(BigInt(part || 0) * 10000n / w) / 100).toFixed(2) + '%';
 }
-// ascii shows printable characters and a dot for any other byte
-function ascii(b) {
-  let s = '';
-  for (const c of b) s += (c >= 0x20 && c < 0x7f) ? String.fromCharCode(c) : '.';
-  return s;
-}
-// number reads the value big-endian: an unsigned integer of up to 8 bytes, or a float of 4 or 8 bytes
-function number(b, mode) {
-  if (mode === 'int') {
-    if (b.length > 8) return '-';
-    let v = 0n;
-    for (const c of b) v = (v << 8n) | BigInt(c);
-    return v.toLocaleString();
-  }
-  if (mode === 'float') {
+function sequencers(n) { return n + ' sequencer' + (n === 1 ? '' : 's'); }
+
+// decode reads a value in every form; a form which does not apply is null
+function decode(hex) {
+  const b = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  const ret = {hex, ascii: null, int: null, float: null};
+  if (b.every(c => c >= 0x20 && c < 0x7f)) ret.ascii = String.fromCharCode(...b);
+  if (b.length <= 8) ret.int = b.reduce((v, c) => (v << 8n) | BigInt(c), 0n).toString();
+  if (b.length === 4 || b.length === 8) {
     const dv = new DataView(b.buffer);
-    if (b.length === 8) return String(dv.getFloat64(0, false));
-    if (b.length === 4) return String(dv.getFloat32(0, false));
-    return '-';
+    const f = b.length === 4 ? dv.getFloat32(0, false) : dv.getFloat64(0, false);
+    if (Number.isFinite(f)) ret.float = String(f);
   }
-  return '';
+  return ret;
 }
+function shown(form) { return form === null ? '<span class="dim">-</span>' : esc(form); }
+function idCell(id) {
+  return '<td class="left mono copy" data-copy="' + esc(id) + '" title="' + esc(id) + '">' + esc(id.slice(0, 12)) + '…</td>';
+}
+function capital(c) { return c === '' ? '-' : prox(c); }
 
-function capitalOf(id) { return BigInt((data.sequencers[id] || {}).capital || 0); }
-
-function render() {
-  const el = document.getElementById('keys');
-  if (!data.committed) {
-    el.innerHTML = '<div class="msg">This branch does not commit to oracle data: it was built by a sequencer on a release without it.</div>';
-    return;
+function renderGeneric(v) {
+  let h = '<div class="scroll"><table><tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th>' +
+          '<th class="left">ASCII</th><th class="left">hex</th><th>integer</th><th>float</th></tr>';
+  for (const [id, name, value, cap] of v.values) {
+    const d = decode(value);
+    h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(id) + '<td>' + capital(cap) + '</td>' +
+         '<td class="left mono">' + shown(d.ascii) + '</td><td class="left mono">' + esc(d.hex) + '</td>' +
+         '<td class="mono">' + shown(d.int) + '</td><td class="mono">' + shown(d.float) + '</td></tr>';
   }
-  const keys = Object.keys(data.values || {});
-  if (keys.length === 0) {
-    el.innerHTML = '<div class="msg">No oracle data: no sequencer of this branch declared a value.</div>';
-    return;
-  }
-  const rows = keys.map(k => {
-    const decl = Object.entries(data.values[k]).map(([id, v]) => ({id, v, cap: capitalOf(id)}));
-    decl.sort((a, b) => a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : (a.id < b.id ? -1 : 1));
-    return {k, decl, total: decl.reduce((s, d) => s + d.cap, 0n)};
-  });
-  rows.sort((a, b) => a.total !== b.total ? (a.total > b.total ? -1 : 1) : (a.k < b.k ? -1 : 1));
-  let h = '';
-  for (const r of rows) {
-    const mode = modes[r.k] || 'none';
-    h += '<details class="key"' + (openKeys.has(r.k) ? ' open' : '') + ' data-key="' + esc(r.k) + '" ontoggle="toggled(this)">' +
-         '<summary><span class="name">' + esc(r.k) + '</span><span class="meta">' + r.decl.length + ' sequencer' + (r.decl.length === 1 ? '' : 's') +
-         ', capital ' + prox(r.total) + ' PROX</span></summary><div class="body">' +
-         '<div class="modes">number: ' + ['none', 'int', 'float'].map(m =>
-           '<label><input type="radio" name="mode-' + esc(r.k) + '" value="' + m + '"' + (m === mode ? ' checked' : '') +
-           ' onchange="setMode(this)">' +
-           ({none: 'off', int: 'integer', float: 'float'})[m] + '</label>').join('') + '</div>' +
-         '<div class="scroll"><table><tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th>' +
-         '<th class="left">ASCII</th><th class="left">hex</th>' + (mode !== 'none' ? '<th>' + ({int: 'integer', float: 'float'})[mode] + '</th>' : '') + '</tr>';
-    for (const d of r.decl) {
-      const b = bytesOf(d.v);
-      h += '<tr><td class="left">' + esc((data.sequencers[d.id] || {}).name || '') + '</td>' +
-           '<td class="left mono" title="' + esc(d.id) + '">' + esc(d.id.slice(0, 8)) + '…</td>' +
-           '<td>' + prox(d.cap) + '</td><td class="left mono">' + esc(ascii(b)) + '</td>' +
-           '<td class="left mono">' + esc(d.v.slice(2)) + '</td>' +
-           (mode !== 'none' ? '<td class="mono">' + esc(number(b, mode)) + '</td>' : '') + '</tr>';
+  return h + '</table></div>';
+}
+function renderFolded(key, v) {
+  let h = '<div class="note">Percentages are of the capital which declared this key, not of all capital.</div>';
+  for (const g of v.by_value) {
+    const d = decode(g.value), id = key + ' ' + g.value;
+    const form = (name, x) => '<span class="form">' + name + ' <span class="mono">' + shown(x) + '</span></span>';
+    h += '<details class="fold"' + (openValues.has(id) ? ' open' : '') + ' data-value="' + esc(id) + '"><summary>' +
+         form('ASCII', d.ascii) + form('hex', d.hex) + form('integer', d.int) + form('float', d.float) +
+         '<span class="meta">' + sequencers(g.num_sequencers) + ', capital ' + prox(g.capital) + ' PROX, <b>' +
+         share(g.capital, v.capital) + '</b></span></summary><div class="body"><div class="scroll"><table>' +
+         '<tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th></tr>';
+    for (const [seqID, name, value, cap] of v.values) {
+      if (value === g.value) h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(seqID) + '<td>' + capital(cap) + '</td></tr>';
     }
     h += '</table></div></div></details>';
   }
-  el.innerHTML = h;
+  return h;
 }
-function toggled(d) { d.open ? openKeys.add(d.dataset.key) : openKeys.delete(d.dataset.key); }
-function setMode(input) { modes[input.closest('details').dataset.key] = input.value; render(); }
+function renderKey(k) {
+  const mode = modes[k.key] || 'generic', v = values[k.key];
+  let body = '';
+  if (!v) body = '<div class="dim">loading…</div>';
+  else if (v.error) body = '<div class="bad">Values unavailable: ' + esc(v.error) + '</div>';
+  else body = mode === 'folded' ? renderFolded(k.key, v) : renderGeneric(v);
+  return '<details class="fold"' + (openKeys.has(k.key) ? ' open' : '') + ' data-key="' + esc(k.key) + '">' +
+         '<summary><span class="name">' + esc(k.key) + '</span><span class="meta">' + sequencers(k.num_sequencers) +
+         ', capital ' + prox(k.capital) + ' PROX</span></summary><div class="body"><div class="modes">' +
+         ['generic', 'folded'].map(m => '<label><input type="radio" name="mode-' + esc(k.key) + '" value="' + m + '"' +
+           (m === mode ? ' checked' : '') + ' data-mode="' + esc(k.key) + '">' + m + '</label>').join('') + '</div>' + body + '</div></details>';
+}
+function render() {
+  let h = '';
+  if (!cur) h = '<div class="msg">loading…</div>';
+  else if (!cur.committed) h = '<div class="msg">This branch does not commit to oracle data: it was built by a sequencer on a release without it.</div>';
+  else if (cur.keys.length === 0) h = '<div class="msg">No oracle data: no sequencer of this branch declared a value.</div>';
+  else h = cur.keys.map(renderKey).join('');
+  $('keys').innerHTML = h;
+}
 
-async function load() {
-  const headSub = document.getElementById('head-sub');
-  const back = document.querySelector('input[name=which]:checked').value === 'back';
-  try {
-    const r = await fetch('/api/v1/get_oracle_data' + (back ? '?back=1' : ''));
-    const d = await r.json();
-    if (d.error) throw new Error(d.error);
-    data = d;
-  } catch (e) {
-    data = null;
-    headSub.innerHTML = '';
-    document.getElementById('ident').innerHTML = '';
-    document.getElementById('keys').innerHTML = '<div class="msg bad">Oracle data unavailable: ' + esc(e.message) + '</div>';
-    schedule();
-    return;
+// the toggle event does not bubble, so it is taken on its way down
+$('keys').addEventListener('toggle', e => {
+  const d = e.target;
+  if (d.dataset.key !== undefined) {
+    // a rendered unfolded row fires the event too: only what was folded before is loaded
+    if (!d.open) openKeys.delete(d.dataset.key);
+    else if (!openKeys.has(d.dataset.key)) {
+      openKeys.add(d.dataset.key);
+      loadValues(d.dataset.key);
+    }
+  } else if (d.dataset.value !== undefined) {
+    d.open ? openValues.add(d.dataset.value) : openValues.delete(d.dataset.value);
   }
-  document.getElementById('ident').innerHTML =
-    '<div>' + (back ? 'branch before the LRB' : 'latest reliable branch') + '</div>' +
-    '<div>slot <b>' + Number(data.slot).toLocaleString() + '</b></div>' +
-    '<div>keys <b>' + Object.keys(data.values || {}).length + '</b>, sequencers <b>' + Object.keys(data.sequencers || {}).length + '</b></div>';
-  headSub.innerHTML = '<span class="mono">' + esc(data.branch_id.slice(0, 16)) + '…</span> as of ' + new Date().toLocaleTimeString();
+}, true);
+$('keys').addEventListener('change', e => {
+  if (e.target.dataset.mode === undefined) return;
+  modes[e.target.dataset.mode] = e.target.value;
   render();
+});
+document.addEventListener('click', e => {
+  const c = e.target.closest('.copy');
+  if (!c || !navigator.clipboard) return; // the clipboard needs https or localhost
+  navigator.clipboard.writeText(c.dataset.copy).then(() => {
+    c.classList.add('copied');
+    setTimeout(() => c.classList.remove('copied'), 1000);
+  });
+});
+
+async function get(url) {
+  const r = await fetch(url);
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  return d;
+}
+function getValues(branch, key) {
+  return get('/api/v1/get_oracle_values?branch=' + branch + '&key=' + encodeURIComponent(key)).catch(e => ({error: e.message}));
+}
+// loadValues loads the values of a key just unfolded, for the branch shown
+async function loadValues(key) {
+  if (!cur || (values[key] && !values[key].error)) return;
+  const branch = cur.branch_id, id = branch + '|' + key;
+  if (pending.has(id)) return;
+  pending.add(id);
+  const v = await getValues(branch, key);
+  pending.delete(id);
+  if (!cur || cur.branch_id !== branch) return; // another branch is shown by now
+  values[key] = v;
+  render();
+}
+
+function which() { return document.querySelector('input[name=which]:checked').value; }
+
+// load takes the keys of the selected branch and the values of the unfolded ones, and shows them
+// together, so that a refresh does not flicker and never mixes two branches
+async function load() {
+  const n = ++loads, w = which();
+  clearTimeout(timer);
+  $('auto-label').style.display = w === 'id' ? 'none' : '';
+  const q = w === 'back' ? '?back=1' : w === 'id' ? '?branch=' + encodeURIComponent($('branch').value.trim()) : '';
+  try {
+    const keys = await get('/api/v1/get_oracle_keys' + q);
+    if (n !== loads) return;
+    const same = cur && cur.branch_id === keys.branch_id;
+    const wanted = keys.keys.map(k => k.key).filter(k => openKeys.has(k) && !(same && values[k] && !values[k].error));
+    const got = await Promise.all(wanted.map(k => getValues(keys.branch_id, k)));
+    if (n !== loads) return;
+    if (!same) values = {};
+    wanted.forEach((k, i) => { values[k] = got[i]; });
+    cur = keys;
+    if (!same || wanted.length > 0) render();
+    $('ident').innerHTML =
+      '<div>' + ({lrb: 'latest reliable branch', back: 'branch before the LRB', id: 'branch'})[w] + '</div>' +
+      '<div>slot <b>' + Number(keys.slot).toLocaleString() + '</b></div><div>keys <b>' + keys.keys.length + '</b></div>';
+    $('head-sub').innerHTML = '<span class="mono copy" data-copy="' + esc(keys.branch_id) + '" title="' + esc(keys.branch_id) + '">' +
+      esc(keys.branch_id.slice(0, 16)) + '…</span> as of ' + new Date().toLocaleTimeString();
+    // a key unfolded while this was loading
+    for (const k of keys.keys) if (openKeys.has(k.key) && !values[k.key]) loadValues(k.key);
+  } catch (e) {
+    if (n !== loads) return;
+    const msg = 'Oracle data unavailable: ' + esc(e.message);
+    // with a branch on the screen a failed refresh leaves it there
+    if (cur) $('head-sub').innerHTML = '<span class="warn">' + msg + '</span>, showing slot ' + Number(cur.slot).toLocaleString();
+    else {
+      $('head-sub').innerHTML = '';
+      $('keys').innerHTML = '<div class="msg bad">' + msg + '</div>';
+    }
+  }
   schedule();
 }
 function schedule() {
   clearTimeout(timer);
-  if (document.getElementById('auto').checked) timer = setTimeout(load, 10000);
+  if (which() !== 'id' && $('auto').checked) timer = setTimeout(load, 10000);
+}
+// selectBranch changes the branch: what is on the screen is of another one and goes
+function selectBranch() {
+  if (which() === 'id' && $('branch').value.trim() === '') { $('branch').focus(); return; }
+  cur = null;
+  values = {};
+  $('ident').innerHTML = '';
+  $('head-sub').innerHTML = 'loading…';
+  history.replaceState(null, '', which() === 'id' ? '?branch=' + encodeURIComponent($('branch').value.trim()) : location.pathname);
+  render();
+  load();
+}
+function selectID() {
+  document.querySelector('input[name=which][value=id]').checked = true;
+  selectBranch();
 }
 
+const asked = new URLSearchParams(location.search).get('branch');
+if (asked) {
+  $('branch').value = asked;
+  document.querySelector('input[name=which][value=id]').checked = true;
+}
+render();
 load();
 </script>
 </body>
