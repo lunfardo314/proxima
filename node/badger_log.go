@@ -40,6 +40,10 @@ func (b *badgerLog) Errorf(format string, args ...any) {
 }
 
 func (b *badgerLog) Warningf(format string, args ...any) {
+	// hints about the size of the caches, which the node keeps small on purpose
+	if strings.HasPrefix(format, "%s might be too small. Metrics:") || strings.HasPrefix(format, "Cache life expectancy") {
+		return
+	}
 	if !b.isRepeating(format) {
 		b.log.Warnf("[badger "+b.dbName+"] "+strings.TrimSpace(format), args...)
 	}
