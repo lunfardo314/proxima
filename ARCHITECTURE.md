@@ -439,6 +439,8 @@ for a library upgrade after 9; not built.
 with no activation slot: sequencers declare key/value pairs (votes, for now) in
 their outputs, every branch may commit on its stem to the table its delta
 yields, and nodes keep the table beside the branch in the txstore.
+[`kb/oracle_page.md`](kb/oracle_page.md) covers how it is read: the `/oracle`
+page, the endpoints for drilling down by key and by value, and their cache.
 
 [`kb/research/`](kb/research/README.md) holds six documents that were
 investigated and **not built** — tick duration, branch fork convergence, credit

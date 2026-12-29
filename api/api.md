@@ -295,6 +295,43 @@ The latest milestone seen per sequencer.
 Response: `error`, `sequencers` — map of sequencer-ID hex → `{ latest_milestone_txid,
 last_branch_txid, milestone_count, last_activity_unix_nano }`.
 
+### get_oracle_keys
+
+The oracle keys declared in a branch, each with the capital of the sequencers declaring it
+(`kb/oracle_page.md`). For the three oracle endpoints:
+
+- `branch` (optional, hex txid): the branch; default the latest reliable one.
+- `back=1` (optional): the previous branch on its lineage instead.
+- `committed` is false for a branch which does not commit to oracle data.
+- Capital is balance plus frozen coverage in the state of the branch, in motes, as a decimal string.
+
+`/api/v1/get_oracle_keys?branch=<hex>&back=1`
+
+Response: `error`, `branch_id`, `slot`, `committed`, `keys` — array of `{ key, num_sequencers,
+capital }`, in the order of the branch's oracle data.
+
+### get_oracle_values
+
+The values of one oracle key in a branch, consolidated by value and by sequencer.
+
+`/api/v1/get_oracle_values?key=<key>&branch=<hex>&back=1` — `key` required, URL-encoded.
+
+Response: `error`, `branch_id`, `slot`, `committed`, `key`, `num_sequencers`, `capital`, and
+
+- `by_value` — array of `{ value, num_sequencers, capital }`, one per distinct value, by capital;
+- `values` — array of `[ sequencer ID, sequencer name, value, capital ]`, all strings, by capital.
+
+IDs and values are hex without `0x`. Both arrays are empty for a key the branch does not have.
+
+### get_oracle_data
+
+The whole oracle data of a branch.
+
+`/api/v1/get_oracle_data?branch=<hex>&back=1`
+
+Response: `error`, `branch_id`, `slot`, `committed`, `commitment` (hex), `values` — map of key →
+sequencer ID → value (hex with `0x`), `sequencers` — map of sequencer ID → `{ name, capital }`.
+
 ---
 
 ## Node status
@@ -538,5 +575,5 @@ feed without verifying it.
 ## Browser tools (HTML)
 
 The node also serves read-only browser dashboards as HTML pages — `/dashboard`, `/peers`,
-`/dagviz`, `/dag_explorer`, `/chain_explorer`. They are described in
+`/dagviz`, `/dag_explorer`, `/chain_explorer`, `/oracle`. They are described in
 [`run_access.md`](https://lunfardo314.github.io/#/participate/run_access) (and the testnet ones in [`testnet.md`](https://lunfardo314.github.io/#/participate/testnet)).

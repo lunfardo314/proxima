@@ -132,3 +132,41 @@ func TestNoWriteAfterStop(t *testing.T) {
 	require.Zero(t, store.used.Load(), "the closed store was used")
 	require.Zero(t, w.PendingCount())
 }
+
+// slowOracleStore holds the write of oracle data until released.
+type slowOracleStore struct {
+	slowStore
+}
+
+func (s *slowOracleStore) GetOracleData(branch *base.TransactionID) []byte {
+	data, _ := s.stored.Load(*branch)
+	ret, _ := data.([]byte)
+	return ret
+}
+
+func (s *slowOracleStore) PersistOracleDataBatch(batch map[base.TransactionID][]byte) error {
+	return s.PersistTxBytesBatch(batch)
+}
+
+// The oracle data of a branch is readable from the moment it is queued: from the writer until it is
+// written, and from the store after that, when the writer lets go of it.
+func TestPendingOracleData(t *testing.T) {
+	store := &slowOracleStore{slowStore{release: make(chan struct{})}}
+	glb := global.NewDefault()
+	w := New(glb, store)
+	branch, data := base.RandomTransactionID(true, 1), []byte{1, 2, 3}
+
+	require.Nil(t, w.GetPendingOracleData(branch))
+	w.PersistOracleDataQueued(branch, data)
+	require.Equal(t, data, w.GetPendingOracleData(branch), "queued")
+	require.Eventually(t, func() bool { return w.PendingCount() == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, data, w.GetPendingOracleData(branch), "being written")
+	require.Nil(t, store.GetOracleData(&branch))
+
+	close(store.release)
+	require.Eventually(t, func() bool { return w.GetPendingOracleData(branch) == nil }, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, data, store.GetOracleData(&branch), "written")
+
+	glb.Stop()
+	require.True(t, glb.WaitAllWorkProcessesStop(5*time.Second))
+}

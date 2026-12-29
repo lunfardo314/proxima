@@ -53,7 +53,7 @@ func (w *Workflow) serveDAGStores() {
 	}
 }
 
-// answerPullOracleData answers from the txstore only; a branch without an entry gets no answer.
+// answerPullOracleData answers from the txstore and its write queue; a branch without an entry gets no answer.
 func (w *Workflow) answerPullOracleData(from peer.ID, branch base.TransactionID) {
 	if data := w.GetOracleData(branch); data != nil {
 		w.peers.SendOracleData(from, branch, data)

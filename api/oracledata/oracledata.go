@@ -1,6 +1,6 @@
-// Package oracledata serves the oracle data page (kb/oracle_data.md): the oracle data of the latest
-// reliable branch, or of the branch before it, key by key with every sequencer's declaration. Its
-// data is the get_oracle_data endpoint.
+// Package oracledata serves the oracle data page (kb/oracle_page.md): the oracle keys of a branch,
+// each unfolded into its declarations or into its distinct values with the capital behind them. Its
+// data are the get_oracle_keys and get_oracle_values endpoints.
 package oracledata
 
 import (
@@ -20,7 +20,7 @@ var page = logo.Page(oracleDataHTML, logo.LockupOnLight, logo.MarkOnLight)
 
 // Register wires the page into the supplied addHandler.
 func Register(addHandler func(string, func(http.ResponseWriter, *http.Request))) {
-	addHandler(api.PathOracleData, func(w http.ResponseWriter, _ *http.Request) {
+	addHandler(api.PathOracle, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(page)
 	})
