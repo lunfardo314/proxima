@@ -105,7 +105,7 @@ func ChainConstraintFromBytesWithLib(data []byte, lib *Library) (*ChainConstrain
 	if err != nil {
 		return nil, err
 	}
-	if sym != ChainConstraintName {
+	if !lib.SameFunction(sym, ChainConstraintName) {
 		return nil, fmt.Errorf("ChainConstraintFromBytes: not a chain constraint")
 	}
 

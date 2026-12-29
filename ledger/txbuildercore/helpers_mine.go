@@ -94,7 +94,7 @@ func (l *Library[any]) ParseMineLock(data []byte) (*MineLockView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ParseMineLock: %w", err)
 	}
-	if sym != MineLockName {
+	if !l.SameFunction(sym, MineLockName) {
 		return nil, fmt.Errorf("ParseMineLock: expected %s, got %s", MineLockName, sym)
 	}
 	ret := &MineLockView{}

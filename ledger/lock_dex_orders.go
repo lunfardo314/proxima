@@ -96,7 +96,7 @@ func SellOrderLockFromOutputElements(indexValuesBytes, lockBytecode []byte, lib 
 	if err != nil {
 		return nil, fmt.Errorf("SellOrderLockFromOutputElements: %w", err)
 	}
-	if sym != SellOrderLockName {
+	if !lib.SameFunction(sym, SellOrderLockName) {
 		return nil, fmt.Errorf("SellOrderLockFromOutputElements: expected %s, got %s", SellOrderLockName, sym)
 	}
 	price, err := uint64FromArgBytes(easyfl.StripDataPrefix(args[0]))
@@ -169,7 +169,7 @@ func BuyOrderLockFromOutputElements(indexValuesBytes, lockBytecode []byte, lib *
 	if err != nil {
 		return nil, fmt.Errorf("BuyOrderLockFromOutputElements: %w", err)
 	}
-	if sym != BuyOrderLockName {
+	if !lib.SameFunction(sym, BuyOrderLockName) {
 		return nil, fmt.Errorf("BuyOrderLockFromOutputElements: expected %s, got %s", BuyOrderLockName, sym)
 	}
 	amount, err := uint64FromArgBytes(easyfl.StripDataPrefix(args[0]))

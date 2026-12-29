@@ -569,7 +569,7 @@ func parseCallRedeemerArgs(bytecode []byte, wantArgs int) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parseCallRedeemerArgs: %w", err)
 	}
-	if sym != "callRedeemer" {
+	if !lib.SameFunction(sym, "callRedeemer") {
 		return nil, fmt.Errorf("parseCallRedeemerArgs: expected callRedeemer, got %s", sym)
 	}
 	args = append(args, parsedArgs...)

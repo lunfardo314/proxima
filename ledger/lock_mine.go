@@ -69,7 +69,7 @@ func MineLockFromBytesWithLib(data []byte, lib *Library) (*MineLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("MineLockFromBytes: %w", err)
 	}
-	if sym != MineLockName {
+	if !lib.SameFunction(sym, MineLockName) {
 		return nil, fmt.Errorf("MineLockFromBytes: not a MineLock")
 	}
 	ret := &MineLock{}

@@ -57,7 +57,7 @@ func FoundryFromBytesWithLib(data []byte, lib *Library) (*Foundry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("FoundryFromBytes: %w", err)
 	}
-	if sym != FoundryName {
+	if !lib.SameFunction(sym, FoundryName) {
 		return nil, fmt.Errorf("FoundryFromBytes: not a foundry")
 	}
 	ret := &Foundry{}

@@ -68,11 +68,11 @@ func (l *Library[any]) ClassifyLock(utxoBytes []byte, walletHolderID base.Holder
 	if err != nil {
 		return LockKindOther, err
 	}
-	switch sym {
-	case lockSymSig:
+	switch {
+	case l.SameFunction(sym, lockSymSig):
 		return LockKindSig, nil
 
-	case lockSymSWD:
+	case l.SameFunction(sym, lockSymSWD):
 		indexValuesBin := o.MustConstraintAt(1)
 		// SWD lock-arg shape: (targetType:1, acceptanceSlots:u32, cleanupSlots:u32).
 		// Master + Target IDs live in index-values[0] / [1].
@@ -95,7 +95,7 @@ func (l *Library[any]) ClassifyLock(utxoBytes []byte, walletHolderID base.Holder
 		}
 		return LockKindOther, nil
 
-	case TagAlongLockName:
+	case l.SameFunction(sym, TagAlongLockName):
 		// tagAlong index values: [senderID(32), targetSequencerID(24)].
 		// Only the sender side is wallet-classifiable — the target is a
 		// chainID and consuming it needs the sequencer's chain input.

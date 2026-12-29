@@ -52,6 +52,7 @@ const (
 // Both *ledger.Library and *txbuildercore.Library[T] satisfy it.
 type BytecodeParser interface {
 	ParseBytecodeOneLevel(code []byte, expectedNumArgs ...int) (string, []byte, [][]byte, error)
+	SameFunction(name1, name2 string) bool
 }
 
 // ClassifySpendable classifies how accountHID can claim the output at
@@ -79,8 +80,8 @@ func ClassifySpendable(parser BytecodeParser, utxoBytes []byte, createSlot uint3
 
 	hasReturnToSender, hasUnknownExtra := scanAdditionalConstraints(parser, o)
 
-	switch sym {
-	case lockSymSig:
+	switch {
+	case parser.SameFunction(sym, lockSymSig):
 		// Plain sigLock to the account is the canonical 3-element shape.
 		// Any extra constraint (chain, an inline literal from a return
 		// receipt, …) makes the claim structure non-canonical → Unknown.
@@ -92,7 +93,7 @@ func ClassifySpendable(parser BytecodeParser, utxoBytes []byte, createSlot uint3
 		}
 		return SpendSimple, nil
 
-	case lockSymSWD:
+	case parser.SameFunction(sym, lockSymSWD):
 		role, ok := swdRoleForAccount(o, args, accountHID, createSlot, targetSlot)
 		if !ok {
 			return SpendNotForAccount, nil
@@ -111,7 +112,7 @@ func ClassifySpendable(parser BytecodeParser, utxoBytes []byte, createSlot uint3
 			return SpendSimple, nil
 		}
 
-	case TagAlongLockName:
+	case parser.SameFunction(sym, TagAlongLockName):
 		if !tagAlongSenderCanReclaim(o, accountHID, createSlot, targetSlot, tagAlongSlots) {
 			return SpendNotForAccount, nil
 		}
@@ -138,7 +139,7 @@ func SWDAcceptanceSlots(parser BytecodeParser, utxoBytes []byte) (uint32, bool) 
 		return 0, false
 	}
 	sym, _, args, err := parser.ParseBytecodeOneLevel(lockBin)
-	if err != nil || sym != lockSymSWD || len(args) < 2 {
+	if err != nil || !parser.SameFunction(sym, lockSymSWD) || len(args) < 2 {
 		return 0, false
 	}
 	b := easyfl.StripDataPrefix(args[1])
@@ -265,7 +266,7 @@ func isTagAlongRequest(parser BytecodeParser, o *Output) bool {
 		return false
 	}
 	sym, _, _, err := parser.ParseBytecodeOneLevel(ensure)
-	return err == nil && (sym == EnsureStopDelegationName || sym == EnsureTopUpDelegationName)
+	return err == nil && (parser.SameFunction(sym, EnsureStopDelegationName) || parser.SameFunction(sym, EnsureTopUpDelegationName))
 }
 
 // scanAdditionalConstraints inspects the output's constraint slots beyond the
@@ -279,7 +280,7 @@ func scanAdditionalConstraints(parser BytecodeParser, o *Output) (hasReturnToSen
 			continue
 		}
 		sym, _, _, perr := parser.ParseBytecodeOneLevel(elem)
-		if perr == nil && sym == ReturnToSenderName {
+		if perr == nil && parser.SameFunction(sym, ReturnToSenderName) {
 			hasReturnToSender = true
 			continue
 		}

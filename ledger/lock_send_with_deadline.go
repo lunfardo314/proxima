@@ -106,7 +106,7 @@ func SendWithDeadlineLockFromOutputElements(indexValuesBytes, lockBytecode []byt
 	if err != nil {
 		return nil, fmt.Errorf("SendWithDeadlineLockFromOutputElements: %w", err)
 	}
-	if sym != SendWithDeadlineLockName {
+	if !lib.SameFunction(sym, SendWithDeadlineLockName) {
 		return nil, fmt.Errorf("SendWithDeadlineLockFromOutputElements: expected %s, got %s",
 			SendWithDeadlineLockName, sym)
 	}

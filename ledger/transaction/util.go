@@ -30,6 +30,7 @@ import (
 type Decompiler interface {
 	Decompile(code []byte) (string, error)
 	ParseBytecodeOneLevel(code []byte, expectedNumArgs ...int) (string, []byte, [][]byte, error)
+	SameFunction(name1, name2 string) bool
 }
 
 func (tx *Transaction) Lines(inputLoaderByIndex func(i byte) ([]byte, error), prefix ...string) *lines.Lines {
@@ -278,7 +279,7 @@ func LinesFromTransactionBytesWithLib(lib Decompiler, txBytes []byte, inputLoade
 // is already printed and a blake2b of arbitrary bytecode adds no signal).
 func txConstraintHash(lib Decompiler, bc []byte) (label, hexStr string) {
 	sym, _, args, err := lib.ParseBytecodeOneLevel(bc)
-	if err == nil && sym == ledger.SymRedeemScript && len(args) == 1 {
+	if err == nil && lib.SameFunction(sym, ledger.SymRedeemScript) && len(args) == 1 {
 		bin := easyfl.StripDataPrefix(args[0])
 		h := blake2b.Sum256(bin)
 		return "redeemed hash", hex.EncodeToString(h[:])

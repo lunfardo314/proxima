@@ -48,7 +48,7 @@ func (l *Library[any]) ParseSequencerConstraint(data []byte) (*SequencerConstrai
 	if err != nil {
 		return nil, fmt.Errorf("ParseSequencerConstraint: %w", err)
 	}
-	if sym != SequencerConstraintName {
+	if !l.SameFunction(sym, SequencerConstraintName) {
 		return nil, fmt.Errorf("ParseSequencerConstraint: expected %s, got %s", SequencerConstraintName, sym)
 	}
 	cd, err := easyfl_util.Uint64FromBytes(easyfl.StripDataPrefix(args[0]))

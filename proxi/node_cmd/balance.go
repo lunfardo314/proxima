@@ -326,14 +326,14 @@ func describePolicy(policy []byte, lib *txbuildercore.Library[any]) string {
 	if err != nil {
 		return "custom (unparseable)"
 	}
-	switch sym {
-	case "foundryMaxSupply":
+	switch {
+	case lib.SameFunction(sym, "foundryMaxSupply"):
 		if len(args) == 1 {
 			// The inline literal arg is z-encoded uint -- decode best-effort.
 			return "foundryMaxSupply(" + uintFromInlineLiteralStr(args[0]) + ")"
 		}
 		return "foundryMaxSupply(?)"
-	case ledger.FoundryNonDestructibleName:
+	case lib.SameFunction(sym, ledger.FoundryNonDestructibleName):
 		return ledger.FoundryNonDestructibleName
 	default:
 		return "custom (" + sym + ")"

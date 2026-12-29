@@ -48,7 +48,7 @@ func TimelockFromBytesWithLib(data []byte, lib *Library) (Timelock, error) {
 	if err != nil {
 		return NilTimelock, err
 	}
-	if sym != TimelockName {
+	if !lib.SameFunction(sym, TimelockName) {
 		return NilTimelock, fmt.Errorf("not a timelock constraint")
 	}
 	tlBin := easyfl.StripDataPrefix(args[0])
@@ -74,6 +74,6 @@ func init() {
 		e, err := base.SlotFromBytes(tlBin)
 		util.AssertNoError(err)
 
-		util.Assertf(sym == TimelockName && e == 1337, "inconsistency in 'timelock'")
+		util.Assertf(lib.SameFunction(sym, TimelockName) && e == 1337, "inconsistency in 'timelock'")
 	})
 }

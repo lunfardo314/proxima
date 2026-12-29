@@ -68,7 +68,7 @@ func (l *Library[any]) ParseFoundryBytecode(data []byte) (FoundryView, error) {
 	if err != nil {
 		return FoundryView{}, fmt.Errorf("ParseFoundryBytecode: %w", err)
 	}
-	if sym != FoundryName {
+	if !l.SameFunction(sym, FoundryName) {
 		return FoundryView{}, fmt.Errorf("ParseFoundryBytecode: expected %s, got %s", FoundryName, sym)
 	}
 	supply, err := easyfl_util.Uint64FromBytes(easyfl.StripDataPrefix(args[0]))
@@ -97,7 +97,7 @@ func (l *Library[any]) ParseTokenAmountBytecode(data []byte) (TokenAmountView, e
 	if err != nil {
 		return TokenAmountView{}, fmt.Errorf("ParseTokenAmountBytecode: %w", err)
 	}
-	if sym != TokenAmountName {
+	if !l.SameFunction(sym, TokenAmountName) {
 		return TokenAmountView{}, fmt.Errorf("ParseTokenAmountBytecode: expected %s, got %s", TokenAmountName, sym)
 	}
 	tag, err := base.ChainIDFromBytes(easyfl.StripDataPrefix(args[0]))

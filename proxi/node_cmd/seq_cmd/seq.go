@@ -58,7 +58,7 @@ func isControlledBy(lib *txbuildercore.Library[any], o *ledger.OutputWithChainID
 		return false
 	}
 	sym, _, _, err := lib.ParseBytecodeOneLevel(lockBin)
-	if err != nil || sym != ledger.SigLockName {
+	if err != nil || !lib.SameFunction(sym, ledger.SigLockName) {
 		return false
 	}
 	iv := o.Output.IndexValues()
