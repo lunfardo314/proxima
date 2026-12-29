@@ -455,8 +455,8 @@ func UseDayStores(daysDir string, purge bool) bool {
 // OpenBadgerDayStores opens the day stores under dir, and the legacy store in legacyDir if any, on
 // Badger. Caches and memtables are smaller than a single store's, since several are open at once
 // and only the newest takes most writes; transactions stay under the value threshold, so the value
-// log stays small.
-func OpenBadgerDayStores(dir, legacyDir string, nowSlot uint32, metrics global.Metrics) (*DayStores, error) {
+// log stays small. Badger logs to the logger, if given.
+func OpenBadgerDayStores(dir, legacyDir string, nowSlot uint32, metrics global.Metrics, logger ...badger.Logger) (*DayStores, error) {
 	return OpenDayStores(dir, legacyDir, nowSlot, func(storeDir string) (common.KVStore, func() error, error) {
 		if err := RemoveEmptyMemtables(storeDir); err != nil {
 			return nil, nil, err
@@ -467,6 +467,9 @@ func OpenBadgerDayStores(dir, legacyDir string, nowSlot uint32, metrics global.M
 		opts.MemTableSize = 32 << 20
 		opts.ValueLogFileSize = 64 << 20
 		opts.NumCompactors = 2
+		if len(logger) > 0 {
+			opts.Logger = logger[0]
+		}
 		db, err := badger.Open(opts)
 		if err != nil {
 			return nil, nil, err

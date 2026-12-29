@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -195,6 +196,10 @@ func CheckAndDeleteCorruptedDB(dbPath string, console io.Writer) (bool, error) {
 
 	// Try to open the database to check restore-in-progress flag
 	stateDb, err := openDBReadOnly(dbPath)
+	if err != nil && strings.Contains(err.Error(), syscall.EMFILE.Error()) {
+		// not a corruption: the limit of open files of the process is too low for the DB
+		return false, fmt.Errorf("cannot open database: %w", err)
+	}
 	if err != nil {
 		// Cannot open DB - likely corrupted, delete it
 		fmt.Fprintf(console, "Cannot open database (possibly corrupted): %v, deleting...\n", err)
