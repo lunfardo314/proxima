@@ -147,7 +147,7 @@ In every command below, "the sequencer's own key" is the key the sequencer node 
 
 - **Layout.** Exactly four elements.
 - **Parameters.**
-  - `'d'` (`FieldSetSequencerDataBinary`): the complete sequencer data, `seqdata.SequencerData` serialised as compact JSON. Keys: `name`, `fee` (minimum tag-along fee), `profit_cut` (promille of delegation inflation the sequencer keeps), `greedy`, `pace`, `freeze_bounds`, `min_topup`, `max_frozen`, `max_frozen_delegations`. Keys this build does not know are kept and written back unchanged.
+  - `'d'` (`FieldSetSequencerDataBinary`): the complete sequencer data, `seqdata.SequencerData` serialised as compact JSON. Keys: `name`, `fee` (minimum tag-along fee), `profit_cut` (promille of delegation inflation the sequencer keeps), `greedy`, `pace`, `freeze_bounds`, `min_topup`, `max_frozen`, `max_frozen_delegations`, `bonus`, `decommissioning`, `alt_target`, `oracle`, `declare_version`. Keys this build does not know are kept and written back unchanged.
 - **Authorisation.** The sender must be the sequencer's own key; otherwise refused permanently.
 - **Checks.** The JSON must parse; otherwise refused permanently.
 - **Effect.** The request is consumed and its fee added to the chain balance. The data in the request **replaces** the data carried on the sequencer chain output from this milestone on. It is not merged: a key left out of the request is removed from the chain. The sequencer node reads its declared parameters (minimum fee, minimum top-up, freeze caps, cut) back off its latest milestone, so a change takes effect without a restart.

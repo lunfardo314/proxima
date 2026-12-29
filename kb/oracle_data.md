@@ -178,7 +178,11 @@ Approved by the user and applied in §1.7, after the shared part: first on 2026-
 
 **Where values come from** is sequencer policy, not consensus: the protocol only reads what ends up in element 4, and how a sequencer produces it is up to the sequencer.
 
-**This version: static values from the sequencer data.** The reference sequencer reads its oracle configuration from the **sequencer data**, the JSON of element 5 of its own sequencer output (`seqdata.SequencerData`), so the configuration travels with the chain, whatever node runs it. The controller sets it by a set-params request (`proxi node sequencer set-params`, section 10). A new key `oracle` holds one entry per oracle key:
+**The package `sequencer/oracle`** holds that policy, apart from the sequencer core: new kinds of values are added there. It exports the static list of the keys it provides itself, the built-in ones (`Keys`), and `GetOracleValue(key, config)`, the value of a key or nil when it is not available. The config is all that determines a value: the sequencer data, what the node config says about oracle values, and the slot. `Config.Keys` lists the built-in keys and those configured with a static value. The package does not decide when values are declared and does not collect or serialize them: the transaction builder does, asking `GetOracleValue` for each key (`SeqTxBuilder.oracleDeclaration`).
+
+**Built-in key `ver`: the version of the node.** Its value is the version string of the release (`global.Version`, such as `v1.9.10`), so the table of every branch shows which releases the declaring capital runs. It is declared every slot by default. The switch is `declare_version`: in the sequencer data (`proxi node seq set-params --declare_version true|false|default`), else in the `sequencer` section of the node config, else on. The switch of the sequencer data has three states, since an absent one must leave the choice to the node config. A static value configured under a built-in key is ignored, and `--set-oracle-value` refuses one. The version is the sequencer's claim, as every value is.
+
+**Static values from the sequencer data**, as votes are. The reference sequencer reads its oracle configuration from the **sequencer data**, the JSON of element 5 of its own sequencer output (`seqdata.SequencerData`), so the configuration travels with the chain, whatever node runs it. The controller sets it by a set-params request (`proxi node sequencer set-params`, section 10). A new key `oracle` holds one entry per oracle key:
 
 ```json
 "oracle": {
@@ -192,7 +196,7 @@ Approved by the user and applied in §1.7, after the shared part: first on 2026-
 
 Keys that are not 1 to 8 printable ASCII characters, empty values and values longer than 255 bytes are left out by the sequencer, as the canonical rule would drop them anyway. Builds that do not know the key `oracle` keep it unchanged (`SequencerData.extra`). The sequencer data is in the ledger state and readable by anyone, so anyone can see what a sequencer is configured to declare.
 
-**The node config.** The reference sequencer also reads a `sequencer.oracle` section of the node config, in the same format. It applies to the keys the sequencer data does not configure; a key set in both is declared with the sequencer data's value. It stays on the node and is never written to the ledger.
+**The node config.** The reference sequencer also reads a `sequencer.oracle` section of the node config, in the same format. It applies to the keys the sequencer data does not configure; a key set in both is declared with the sequencer data's value, or not at all when that entry is no longer in force. The sequencer data wins because it is public, set by the controller, and travels with the chain. The node config stays on the node and is never written to the ledger.
 
 ```yaml
 sequencer:
@@ -200,7 +204,7 @@ sequencer:
     vote1: "y"
 ```
 
-**Later.** Values fetched from a source (a URL polled every slot, a price converted to the key's encoding, a value no longer declared once stale), with the node config as the place for a source that needs a secret, come when a price or other feed is needed. The format above leaves room for them: a source is an object with `source` instead of `value`.
+**Later.** They go into `sequencer/oracle`. Values fetched from a source (a URL polled every slot, a price converted to the key's encoding, a value no longer declared once stale), with the node config as the place for a source that needs a secret, come when a price or other feed is needed. The format above leaves room for them: a source is an object with `source` instead of `value`.
 
 **The output size limit.** A sequencer output may not exceed 8,192 bytes (`MaxOutputSize`), and the declaration counts toward it beside the sequencer data and the rest of the output. The sequencer makes sure of it: if adding the declaration would take the output over the limit, the milestone carries no declaration and the sequencer logs a clear warning naming the size. The limit itself does not change.
 
@@ -282,7 +286,7 @@ This covers voting: a sequencer operator votes with `--set-oracle-value vote1:0x
 
 **Not in this version:** metrics, sources (section 6), and any inclusion proof in the API. Price keys need no protocol change: any sequencer may declare one.
 
-**Where it is built.** `ledger/oracle` (canonical rule, ranking, cut, serialization, parser); `ledger/seq_extension.go` (element 4) and `ledger/lock_stem.go` (element 5); `core/vertex/past_cone.go` (`DAGDeltaValues`); `core/attacher` (`checkConsistencyBeforeWrapUp`, `enforceStemValues`, the store call at wrap-up); `sequencer/seqdata` (the `oracle` key), `sequencer/txbuilder_seq` (declaration and size guard), `sequencer/config.go` (`sequencer.oracle`), `sequencer/v3/task` (proposer and warning); `txstore` and `core/core_modules/txstore_writer` (the entry); `peering/dagstore.go` (message types 5 and 6) and `core/workflow` (answer and push); `api/server/oracle.go` (`/api/v1/get_oracle_data[?branch=<txid>][&back=1]`, the endpoints of `oracle_page.md` and the caches); `api/oracledata` (the `/oracle` page, `oracle_page.md`); `proxi node seq set-params` (the flags). Tests: `ledger/oracle`, `sequencer/seqdata/oracle_test.go`, `txstore/oracle_data_test.go`, and in `tests/oracle_data_test.go` sequencers voting end to end and the attacher's check of an honest, a wrong and an absent commitment.
+**Where it is built.** `ledger/oracle` (canonical rule, ranking, cut, serialization, parser); `ledger/seq_extension.go` (element 4) and `ledger/lock_stem.go` (element 5); `core/vertex/past_cone.go` (`DAGDeltaValues`); `core/attacher` (`checkConsistencyBeforeWrapUp`, `enforceStemValues`, the store call at wrap-up); `sequencer/oracle` (the keys and their values), `sequencer/seqdata` (the `oracle` and `declare_version` keys), `sequencer/txbuilder_seq` (declaration and size guard), `sequencer/config.go` (`sequencer.oracle`, `sequencer.declare_version`), `sequencer/v3/task` (proposer and warning); `txstore` and `core/core_modules/txstore_writer` (the entry); `peering/dagstore.go` (message types 5 and 6) and `core/workflow` (answer and push); `api/server/oracle.go` (`/api/v1/get_oracle_data[?branch=<txid>][&back=1]`, the endpoints of `oracle_page.md` and the caches); `api/oracledata` (the `/oracle` page, `oracle_page.md`); `proxi node seq set-params` (the flags). Tests: `ledger/oracle`, `sequencer/oracle`, `sequencer/seqdata/oracle_test.go`, `txstore/oracle_data_test.go`, and in `tests/oracle_data_test.go` sequencers voting end to end and the attacher's check of an honest, a wrong and an absent commitment.
 
 ## 11. Open questions
 

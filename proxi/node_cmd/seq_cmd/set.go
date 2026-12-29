@@ -11,6 +11,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
 	"github.com/lunfardo314/proxima/proxi/glb"
+	"github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/lunfardo314/proxima/sequencer/seqdata"
 	"github.com/lunfardo314/proxima/sequencer/txbuilder_seq"
 	"github.com/lunfardo314/proxima/util"
@@ -21,7 +22,7 @@ import (
 func initSeqSetCmd() *cobra.Command {
 	setCmd := &cobra.Command{
 		Use:   "set-params",
-		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus, decommissioning, alt_target, oracle values), or replace them wholesale with --json`,
+		Short: `update sequencer parameters (name, fee, sequencer cut, greedy, pace, enforce_freeze_bounds, min_topup, max_frozen, max_frozen_delegations, bonus, decommissioning, alt_target, oracle values, declare_version), or replace them wholesale with --json`,
 		Args:  cobra.NoArgs,
 		Run:   runSeqSetCmd,
 	}
@@ -44,6 +45,7 @@ func initSeqSetCmd() *cobra.Command {
 	setCmd.Flags().StringArray("set-oracle-value", nil, "set a static oracle value the sequencer declares once per slot, as key:value (the key up to the first ':'; the value UTF-8, or 0x followed by hex); may be repeated (kb/oracle_data.md)")
 	setCmd.Flags().Uint32("until-slot", 0, "with --set-oracle-value: declare the values up to this slot inclusive, then stop; without it they are declared until removed")
 	setCmd.Flags().StringArray("remove-oracle-value", nil, "remove the oracle entry of this key; may be repeated")
+	setCmd.Flags().String("declare_version", "", "declare the node's version as oracle data, key '"+oracle.KeyVersion+"', every slot: true, false, or 'default' to leave it to the node config, where it is on unless set otherwise")
 	setCmd.Flags().String("json", "", "replace the whole sequencer data with this JSON object; cannot be combined with the per-field flags")
 
 	setCmd.InitDefaultHelpCmd()
@@ -72,7 +74,7 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 	// recognise. It is the escape hatch for setting fields the per-field flags
 	// do not cover, so combining it with them would be ambiguous.
 	if cmd.Flags().Changed("json") {
-		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "set-oracle-value", "until-slot", "remove-oracle-value"} {
+		for _, f := range []string{"name", "fee", "margin", "profit_cut", "greedy", "pace", "enforce_freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "set-oracle-value", "until-slot", "remove-oracle-value", "declare_version"} {
 			glb.Assertf(!cmd.Flags().Changed(f), "--json cannot be combined with --%s", f)
 		}
 		raw, _ := cmd.Flags().GetString("json")
@@ -181,6 +183,16 @@ func runSeqSetCmd(cmd *cobra.Command, _ []string) {
 		assertAltTargetKnown(seqID, *newSD.AlternativeTarget())
 	}
 	if applyOracleFlags(cmd, newSD) {
+		changed = true
+	}
+	if cmd.Flags().Changed("declare_version") {
+		v, _ := cmd.Flags().GetString("declare_version")
+		newSD.DeclareVersion = nil
+		if v != "default" {
+			on, err := strconv.ParseBool(v)
+			glb.Assertf(err == nil, "--declare_version must be true, false or 'default'")
+			newSD.DeclareVersion = &on
+		}
 		changed = true
 	}
 
@@ -349,6 +361,7 @@ func applyOracleFlags(cmd *cobra.Command, sd *seqdata.SequencerData) (changed bo
 	for _, kv := range sets {
 		key, value, found := strings.Cut(kv, ":")
 		glb.Assertf(found, "--set-oracle-value %q: expected key:value", kv)
+		glb.Assertf(!oracle.IsBuiltin(key), "--set-oracle-value %s: the sequencer provides this value itself", key)
 		glb.AssertNoError(sd.SetOracleValue(key, value, until))
 		changed = true
 	}

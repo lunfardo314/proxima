@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"strings"
 
@@ -55,6 +54,10 @@ type SequencerData struct {
 	// is UTF-8, or 0x followed by hex for raw bytes. Entries are kept as raw JSON and read only when
 	// declaring, so an entry of a shape this build does not know survives and is not declared.
 	Oracle map[string]json.RawMessage `json:"oracle,omitempty"`
+	// DeclareVersion switches the declaration of the node's version as oracle data every slot. nil (key
+	// absent) leaves it to the node config, where it is on by default. A pointer, because absent and
+	// false mean different things.
+	DeclareVersion *bool `json:"declare_version,omitempty"`
 
 	// extra carries keys this build does not recognise. They are parsed
 	// verbatim and re-emitted on serialization, so updating a sequencer from a
@@ -105,6 +108,10 @@ func (sd *SequencerData) Clone(modify ...func(sdUpdated *SequencerData)) *Sequen
 	if sd.AltTarget != nil {
 		v := *sd.AltTarget
 		ret.AltTarget = &v
+	}
+	if sd.DeclareVersion != nil {
+		v := *sd.DeclareVersion
+		ret.DeclareVersion = &v
 	}
 	if len(sd.Oracle) > 0 {
 		ret.Oracle = make(map[string]json.RawMessage, len(sd.Oracle))
@@ -353,7 +360,7 @@ func (sd *SequencerData) UnmarshalJSON(data []byte) error {
 // knownKeys lists every tag this build owns. Listed explicitly rather than
 // derived by re-marshalling, because omitempty hides zero-valued fields and an
 // explicitly zero known key would then be misfiled as unrecognised.
-var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "oracle"}
+var knownKeys = []string{"name", "fee", "profit_cut", "greedy", "pace", "freeze_bounds", "min_topup", "max_frozen", "max_frozen_delegations", "bonus", "decommissioning", "alt_target", "oracle", "declare_version"}
 
 // Bytes returns compact JSON serialization (no extra whitespace).
 func (sd *SequencerData) Bytes() []byte {
@@ -415,32 +422,6 @@ func OracleValueBytes(v string) ([]byte, error) {
 		return hex.DecodeString(v[2:])
 	}
 	return []byte(v), nil
-}
-
-// OracleDeclaration is the declaration the sequencer writes in a milestone of slot: every configured
-// static value still in force at that slot, already canonical; nil when there is none. Entries out of
-// bounds or of an unknown shape are left out, as the canonical rule would drop them anyway. The
-// entries of nodeConfig, in the same format, apply to the keys the sequencer data does not configure.
-func (sd *SequencerData) OracleDeclaration(slot uint32, nodeConfig map[string]json.RawMessage) []byte {
-	entries := sd.Oracle
-	if len(nodeConfig) > 0 {
-		entries = make(map[string]json.RawMessage, len(sd.Oracle)+len(nodeConfig))
-		maps.Copy(entries, nodeConfig)
-		maps.Copy(entries, sd.Oracle)
-	}
-	var pairs []oracle.Pair
-	for k, raw := range entries {
-		v, until, ok := OracleEntryValue(raw)
-		if !ok || (until != nil && slot > *until) {
-			continue
-		}
-		b, err := OracleValueBytes(v)
-		if err != nil || !oracle.ValidKey([]byte(k)) || !oracle.ValidValue(b) {
-			continue
-		}
-		pairs = append(pairs, oracle.Pair{Key: []byte(k), Value: b})
-	}
-	return oracle.EncodeDeclaration(pairs)
 }
 
 // SetOracleValue sets a static oracle value for key, declared until removed or, with untilSlot, up to

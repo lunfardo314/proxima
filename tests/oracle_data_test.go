@@ -13,27 +13,30 @@ import (
 	"github.com/lunfardo314/proxima/core/vertex"
 	"github.com/lunfardo314/proxima/sequencer/txbuilder_seq"
 
+	"github.com/lunfardo314/proxima/global"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/multistate"
 	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/sequencer"
+	seqoracle "github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/stretchr/testify/require"
 )
 
-// Sequencers declaring a static vote through the node config's oracle section (kb/oracle_data.md):
+// Sequencers declaring a static vote through the node config and, by default, the version of the node
+// (kb/oracle_data.md), beside the bootstrap sequencer, which declares its version only:
 // every branch the attacher accepted commits to its oracle data on the stem, the commitment was
 // checked by the attacher against the branch's own delta, and the stored oracle data of a committed
 // branch hashes to it and names the declaring sequencers.
 func TestOracleDataVotes(t *testing.T) {
 	const (
 		maxSlots    = 100
-		nSequencers = 2 // in addition to bootstrap, which declares nothing
+		nSequencers = 2 // in addition to bootstrap
 		runTime     = 20 * time.Second
 	)
 	testData := initMultiSequencerTest(t, nSequencers)
-	testData.seqOptions = append(testData.seqOptions, sequencer.WithOracle(map[string]json.RawMessage{
+	testData.seqOptions = append(testData.seqOptions, sequencer.WithOracle(seqoracle.NodeConfig{Values: map[string]json.RawMessage{
 		"vote1": json.RawMessage(`"y"`),
-	}))
+	}}))
 	testData.startSequencersWithTimeout(maxSlots)
 	time.Sleep(runTime)
 	require.True(t, testData.stopAndWait(5*time.Second))
@@ -48,7 +51,7 @@ func TestOracleDataVotes(t *testing.T) {
 	oracleStore := testData.wrk.TxBytesStore().(interface {
 		GetOracleData(*base.TransactionID) []byte
 	})
-	var numBranches, numWithData int
+	numBranches, numWithKey := 0, make(map[string]int)
 	for _, bd := range multistate.FetchBranchDataMulti(store, multistate.FetchAllRootRecords(store)...) {
 		branchID := bd.Stem.ID.TransactionID()
 		if branchID.Slot() == 0 {
@@ -66,16 +69,24 @@ func TestOracleDataVotes(t *testing.T) {
 		require.True(t, bytes.Equal(oracle.Commitment(data), dd.OracleCommitment))
 		od, err := oracle.Parse(data)
 		require.NoError(t, err)
-		require.Len(t, od.Keys, 1)
-		require.Equal(t, "vote1", string(od.Keys[0].Key))
-		for _, e := range od.Keys[0].Entries {
-			require.Equal(t, []byte("y"), e.Value)
-			require.True(t, declarers[od.Dictionary[e.Index]], "only the configured sequencers declare")
+		for _, k := range od.Keys {
+			numWithKey[string(k.Key)]++
+			for _, e := range k.Entries {
+				switch string(k.Key) {
+				case "vote1":
+					require.Equal(t, []byte("y"), e.Value)
+					require.True(t, declarers[od.Dictionary[e.Index]], "only the configured sequencers vote")
+				case seqoracle.KeyVersion:
+					require.Equal(t, []byte(global.Version), e.Value)
+				default:
+					t.Fatalf("unexpected key %s", k.Key)
+				}
+			}
 		}
-		numWithData++
 	}
-	t.Logf("branches: %d, with oracle data: %d", numBranches, numWithData)
-	require.Greater(t, numWithData, 0)
+	t.Logf("branches: %d, with oracle data by key: %v", numBranches, numWithKey)
+	require.Positive(t, numWithKey["vote1"])
+	require.Positive(t, numWithKey[seqoracle.KeyVersion])
 }
 
 // The attacher's check of a branch's oracle commitment, before and from the enforcement slot: the

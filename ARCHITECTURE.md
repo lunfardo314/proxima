@@ -113,6 +113,7 @@ nothing. A sequencer node is an access node plus the issuance add-on.
 | `sequencer/backlog` | Tag-along outputs waiting to be consumed — the closest thing to a mempool in the system. Shared by every version |
 | `sequencer/mine` | The canonical winner rule for competing mine transits: their order, the registry of received transits, the endorsement refusal of a deviating inclusion. Shared by every version |
 | `sequencer/delegationpool` | Delegations tracked for freezing. Shared by every version |
+| `sequencer/oracle` | The oracle values a sequencer declares: which keys, and the value of each. Shared by every version |
 | `sequencer/v3/factory` | Milestone factory and own-milestone bookkeeping |
 | `sequencer/txbuilder_seq` | Sequencer-side transaction construction |
 | `sequencer/seqdata` | Sequencer chain data helpers |

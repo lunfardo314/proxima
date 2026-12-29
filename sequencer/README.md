@@ -131,7 +131,9 @@ restated here:
 Under `sequencer:` in `proxima.yaml`: `enable`, `version`, `name`, `chain_id`,
 `controller_key_file`, `pace`, `max_branches`, `tag_along_drain_rate`,
 `backlog_tag_along_ttl_slots`, `backlog_delegation_ttl_slots`,
-`milestones_ttl_slots`, and the logging switches. See
+`milestones_ttl_slots`, `oracle` and `declare_version` (what the sequencer
+declares as oracle data where its sequencer data says nothing), and the logging
+switches. See
 `participate/run_sequencer.md` on the documentation site for the operator's
 view.
 
@@ -170,6 +172,7 @@ differ in strategy, never in what the ledger accepts.
 | `sequencer/backlog` | The tag-along backlog: collection, expiry and blacklisting of tag-along outputs, and the queries for milestones to endorse (`CandidatesToEndorseSorted`/`Shuffled`). A version wanting another endorsement order writes its own query |
 | `sequencer/mine` | The canonical winner rule for competing mine transits (`kb/mine_conflict_rule.md`, `kb/mine_settlement_upgrade.md`): the transit order, the registry of received transits, the deviation check behind the endorsement refusal. Network policy, so every version applies the same one; each version's `task` keeps only the adapter to its candidates (`settleMineTransits`) |
 | `sequencer/delegationpool` | Bookkeeping of the delegations aimed at the sequencer: discovered from the latest reliable branch, transitions in own milestones settled or voided. Shared: where and what to freeze is the version's decision (its `task`) |
+| `sequencer/oracle` | The oracle values a sequencer declares (`kb/oracle_data.md`): the built-in keys, the configured ones, and the value of each from the sequencer data and the node config. New kinds of values go here; the transaction builder collects and serializes them |
 | `sequencer/v2/` | Version `v2`, the first released reference sequencer (`v1`, removed 2026-11-08) with the strategy by zone of the coverage adjustment, stage 1. The default from v1.3.9 to v1.4.0. [`v2/README.md`](v2/README.md) |
 | `sequencer/v3/` | Version `v3`, `v2` ranking by the adjusted coverage from an activation slot, the coverage adjustment, stage 2, from slot 138000. The default from v1.4.0. [`v3/README.md`](v3/README.md) |
 | `sequencer/seqdata`, `sequencer/txbuilder_seq` | Sequencer chain data and sequencer transaction building. Used by the ledger, the core, the API and `proxi`, so they are not part of any version |

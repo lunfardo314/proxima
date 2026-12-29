@@ -1,6 +1,7 @@
 package seq_cmd
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/lunfardo314/proxima/api"
@@ -9,6 +10,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/ledger/txbuildercore"
 	"github.com/lunfardo314/proxima/proxi/glb"
+	"github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/lunfardo314/proxima/sequencer/seqdata"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/spf13/cobra"
@@ -196,6 +198,8 @@ func printSequencerData(seqUTXO *ledger.OutputWithChainID) {
 		for _, k := range oracleKeys {
 			v, until, ok := seqdata.OracleEntryValue(sd.Oracle[k])
 			switch {
+			case oracle.IsBuiltin(k):
+				glb.Infof("        %-8s (ignored, the sequencer provides this value itself)", k)
 			case !ok:
 				glb.Infof("        %-8s (not understood by this build, not declared): %s", k, string(sd.Oracle[k]))
 			case until != nil:
@@ -205,6 +209,12 @@ func printSequencerData(seqUTXO *ledger.OutputWithChainID) {
 			}
 		}
 	}
+
+	declareVersion := "not set, left to the node config (on by default)"
+	if sd.DeclareVersion != nil {
+		declareVersion = fmt.Sprintf("%v", *sd.DeclareVersion)
+	}
+	glb.Infof("    declare_version  node version declared:   %s", declareVersion)
 
 	unknown := sd.UnknownKeys()
 	if len(unknown) == 0 {

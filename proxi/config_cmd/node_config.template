@@ -308,6 +308,9 @@ sequencer:
   # bonus competition without adding security. Opting in costs CPU and latency headroom.
   # The bootstrap sequencer always branches regardless of this flag.
   # produce_branches: false
+  # declare_version: declare the version of this node as oracle data, under the key 'ver', every
+  # slot (default: true). The same setting in the sequencer data, on the ledger, takes precedence.
+  # declare_version: true
     # chain ID of the sequencer
     # Sequencer chain is created by 'proxi node mkchain' command
   chain_id: {{.SeqChainID}}

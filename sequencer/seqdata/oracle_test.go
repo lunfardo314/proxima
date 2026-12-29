@@ -4,34 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/stretchr/testify/require"
 )
-
-// The oracle configuration: a plain string is declared at every slot, an until_slot entry up to that
-// slot inclusive, hex values decode to raw bytes, and an entry of an unknown shape is kept but not
-// declared.
-func TestOracleDeclaration(t *testing.T) {
-	sd := New()
-	require.NoError(t, sd.SetOracleValue("vote1", "y", nil))
-	until := uint32(100)
-	require.NoError(t, sd.SetOracleValue("vote2", "0x01", &until))
-	sd.Oracle["BTC/USD"] = []byte(`{"source":"https://example.org/btcusd","max_age":6}`)
-
-	back, err := FromBytes(sd.Bytes())
-	require.NoError(t, err)
-	require.Len(t, back.Oracle, 3, "every entry survives a round trip, the unknown shape too")
-
-	at100 := oracle.DeclaredSet(back.OracleDeclaration(100, nil))
-	require.Equal(t, []oracle.Pair{{Key: []byte("vote1"), Value: []byte("y")}, {Key: []byte("vote2"), Value: []byte{1}}}, at100)
-	at101 := oracle.DeclaredSet(back.OracleDeclaration(101, nil))
-	require.Equal(t, []oracle.Pair{{Key: []byte("vote1"), Value: []byte("y")}}, at101)
-
-	back.RemoveOracleValue("vote1")
-	back.RemoveOracleValue("BTC/USD")
-	require.Nil(t, back.OracleDeclaration(101, nil))
-	require.NotNil(t, back.OracleDeclaration(100, nil))
-}
 
 // SetOracleValue refuses what the canonical rule would drop.
 func TestSetOracleValueRefuses(t *testing.T) {
@@ -53,20 +27,21 @@ func TestOracleClone(t *testing.T) {
 	require.Len(t, sd.Oracle, 1)
 }
 
-// The node config's oracle section applies to the keys the sequencer data does not configure; a key
-// set in both is declared with the sequencer data's value.
-func TestOracleDeclarationNodeConfig(t *testing.T) {
-	sd := New()
-	require.NoError(t, sd.SetOracleValue("vote1", "y", nil))
-	nodeCfg := map[string]json.RawMessage{
-		"vote1": json.RawMessage(`"n"`),
-		"vote2": json.RawMessage(`{"value":"0x02","until_slot":50}`),
+// The switch of the version declaration has three states, which survive a round trip; the clone's is its own.
+func TestDeclareVersion(t *testing.T) {
+	on, off := true, false
+	for _, v := range []*bool{nil, &on, &off} {
+		sd := New()
+		sd.DeclareVersion = v
+		back, err := FromBytes(sd.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, v, back.DeclareVersion)
+		require.Empty(t, back.UnknownKeys())
 	}
-	require.Equal(t, []oracle.Pair{{Key: []byte("vote1"), Value: []byte("y")}, {Key: []byte("vote2"), Value: []byte{2}}},
-		oracle.DeclaredSet(sd.OracleDeclaration(50, nodeCfg)))
-	require.Equal(t, []oracle.Pair{{Key: []byte("vote1"), Value: []byte("y")}},
-		oracle.DeclaredSet(sd.OracleDeclaration(51, nodeCfg)))
-	require.Len(t, sd.Oracle, 1, "the node config is not written into the sequencer data")
+	sd := New()
+	sd.DeclareVersion = &on
+	*sd.Clone().DeclareVersion = false
+	require.True(t, *sd.DeclareVersion)
 }
 
 // OracleEntryValue reads the three shapes an entry may have, as proxi node seq info shows them: a plain

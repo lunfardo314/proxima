@@ -14,6 +14,7 @@ import (
 	"github.com/lunfardo314/proxima/ledger/oracle"
 	"github.com/lunfardo314/proxima/ledger/transaction"
 	"github.com/lunfardo314/proxima/ledger/utxodb"
+	seqoracle "github.com/lunfardo314/proxima/sequencer/oracle"
 	"github.com/lunfardo314/proxima/sequencer/txbuilder_seq"
 	"github.com/lunfardo314/proxima/util"
 	"github.com/stretchr/testify/require"
@@ -85,13 +86,14 @@ func (d *sharedScoreData) declaring(key string, extend *ledger.OutputWithChainID
 	for _, o := range extra {
 		ts = base.MaximumTime(ts, o.Timestamp())
 	}
+	noVersion := false
 	txb, err := txbuilder_seq.New(txbuilder_seq.Params{
 		Timestamp:     notBeforePostBranch(ts.AddTicks(int(ledger.L(0).TransactionPaceSequencer))),
 		Predecessor:   extend,
 		SignatureType: base.SignatureTypeED25519,
 		PrivateKey:    d.privKeyAux,
 		PublicKey:     d.privKeyAux.Public().(ed25519.PublicKey),
-		OracleConfig:  map[string]json.RawMessage{key: json.RawMessage(`"y"`)},
+		OracleConfig:  &seqoracle.NodeConfig{Values: map[string]json.RawMessage{key: json.RawMessage(`"y"`)}, DeclareVersion: &noVersion},
 	})
 	require.NoError(d.t, err)
 	for _, id := range endorse {
