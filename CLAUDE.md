@@ -481,6 +481,7 @@ Unset on a ledger with no mine chain.
 | `proxima_seq_backlog_size` | gauge | Tag-along outputs in sequencer backlog |
 | `proxima_seq_own_milestones` | gauge | Own milestones in tippool |
 | `proxima_seq_endorsements_N` | counter | Txs with N endorsements (N=0..8) |
+| `proxima_seq_branches_early_base` | counter | Branches submitted without the slot's final milestone (built on an own milestone before tick 117) in slots where the closing milestone was left out, which a sequencer drawn for the next branch does from v1.9.10. About 1% of its branches in normal running; a rising share means finals are being missed, and such a branch almost never wins |
 
 **Validation & storage:**
 
