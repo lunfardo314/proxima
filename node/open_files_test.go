@@ -33,6 +33,18 @@ func TestCheckOpenFiles(t *testing.T) {
 	}
 }
 
+// TestCheckDiskSpace checks when the watch warns and when it stops the node, a full disk included.
+func TestCheckDiskSpace(t *testing.T) {
+	for _, c := range []struct {
+		availableGB float64
+		warn, stop  bool
+	}{{500, false, false}, {9.9, true, false}, {2, true, false}, {1.99, true, true}, {0, true, true}} {
+		warn, stop := checkDiskSpace(c.availableGB)
+		require.Equal(t, c.warn, warn, "%+v", c)
+		require.Equal(t, c.stop, stop, "%+v", c)
+	}
+}
+
 // TestNumOpenFiles checks the count and the limit read from /proc: opening files raises the count
 // by as many.
 func TestNumOpenFiles(t *testing.T) {

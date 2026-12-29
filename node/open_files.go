@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/lunfardo314/proxima/util/diskusage"
 )
 
 const (
@@ -17,6 +19,9 @@ const (
 	// enough for the largest compactions of all databases at once, and for closing them. Badger
 	// loses data, without an error, when a compaction cannot create one of its tables.
 	openFilesReserve = 2000
+	// free space on the disk of the databases, in GB
+	diskSpaceWarnGB = 10
+	diskSpaceStopGB = 2
 )
 
 const (
@@ -74,6 +79,33 @@ func (p *ProximaNode) startOpenFilesWatch() {
 // of the limit, so that a small limit leaves room to run.
 func checkOpenFiles(n, limit int) (warn, stop bool) {
 	return n >= limit*4/5, n >= limit-min(openFilesReserve, limit/10)
+}
+
+// startDiskSpaceWatch warns when the disk of the databases is nearly full and stops the node before
+// they fail to write. Does nothing where the system does not tell the numbers (Windows).
+func (p *ProximaNode) startDiskSpaceWatch() {
+	var lastWarning time.Time
+	p.RepeatInBackground("disk_space_watch", openFilesCheckPeriod, func() bool {
+		total, available, _ := diskusage.GetDiskUsage(".") // the databases are in the working directory
+		if total == 0 {
+			return true
+		}
+		availableGB := float64(available) / (1 << 30)
+		warn, stop := checkDiskSpace(availableGB)
+		if stop {
+			p.GracefulShutdown(fmt.Sprintf("%.2f GB of disk space left, the node needs at least %d GB: free some space", availableGB, diskSpaceStopGB))
+			return false
+		}
+		if warn && time.Since(lastWarning) >= openFilesWarnPeriod {
+			lastWarning = time.Now()
+			p.Log().Warnf("[disk space] %.2f GB left. The node stops below %d GB: free some space", availableGB, diskSpaceStopGB)
+		}
+		return true
+	})
+}
+
+func checkDiskSpace(availableGB float64) (warn, stop bool) {
+	return availableGB < diskSpaceWarnGB, availableGB < diskSpaceStopGB
 }
 
 // maxMemoryMappings returns the limit of memory mappings of a process, 0 if unknown.

@@ -213,6 +213,7 @@ func (p *ProximaNode) Start() {
 	p.readInTraceTags()
 	p.readInHealthRelief()
 	p.startOpenFilesWatch() // before the databases are opened: they start compacting at once
+	p.startDiskSpaceWatch()
 
 	var initStep string
 
