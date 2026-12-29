@@ -1,5 +1,5 @@
 // Package oracledata serves the oracle data page (kb/oracle_page.md): the oracle keys of a branch,
-// each unfolded into its declarations or into its distinct values with the capital behind them. Its
+// each unfolded into its declarations or into its distinct values with the coverage behind them. Its
 // data are the get_oracle_keys and get_oracle_values endpoints.
 package oracledata
 

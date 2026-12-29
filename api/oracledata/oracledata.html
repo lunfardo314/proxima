@@ -89,7 +89,6 @@
   .dim { color: var(--ink-faint); }
   .warn { color: var(--warn); }
   .bad { color: var(--bad); }
-  .note { color: var(--ink-faint); font-size: 11px; margin: 0 0 8px; }
 </style>
 </head>
 <body>
@@ -98,7 +97,7 @@
     <span class="logo"><!--LOGO--></span>
     <div class="masthead">
       <h1>Oracle data</h1>
-      <div class="sub">Values declared by sequencers, as committed by a branch: one row per key, ranked by the capital declaring it. Open a key for its values.</div>
+      <div class="sub">Values declared by sequencers, as committed by a branch: one row per key, ranked by the coverage declaring it, with its share of the total supply. Coverage of a sequencer is its balance plus the coverage frozen to it. Open a key for its values.</div>
       <div class="sub" id="head-sub">loading…</div>
     </div>
     <div class="ident" id="ident"></div>
@@ -132,13 +131,17 @@ const $ = id => document.getElementById(id);
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-function prox(motes) {
-  const m = BigInt(motes || 0);
-  return (m / 1000000n).toLocaleString() + '.' + String(m % 1000000n).padStart(6, '0');
+// amounts are shown rounded to 1 PROX
+function prox(motes) { return ((BigInt(motes || 0) + 500000n) / 1000000n).toLocaleString(); }
+// share is the percentage of the total supply on the branch shown
+function share(motes) {
+  const s = BigInt(cur.supply || 0), m = BigInt(motes || 0);
+  if (s === 0n) return '-';
+  const p = (m * 10000n + s / 2n) / s;
+  return p === 0n && m > 0n ? '<0.01%' : (Number(p) / 100).toFixed(2) + '%';
 }
-function share(part, whole) {
-  const w = BigInt(whole || 0);
-  return w === 0n ? '-' : (Number(BigInt(part || 0) * 10000n / w) / 100).toFixed(2) + '%';
+function coverageMeta(n, motes) {
+  return '<span class="meta">' + sequencers(n) + ', coverage ' + prox(motes) + ' PROX, <b>' + esc(share(motes)) + '</b> of supply</span>';
 }
 function sequencers(n) { return n + ' sequencer' + (n === 1 ? '' : 's'); }
 
@@ -160,31 +163,32 @@ function shown(form) { return form === null ? '<span class="dim">-</span>' : esc
 function idCell(id) {
   return '<td class="left mono copy" data-copy="' + esc(id) + '" title="' + esc(id) + '">' + esc(id.slice(0, 12)) + '…</td>';
 }
-function capital(c) { return c === '' ? '-' : prox(c); }
+const coverageHead = '<th>coverage, PROX</th><th>% of supply</th>';
+// a sequencer which the state of the branch does not have comes without coverage
+function coverageCells(c) { return '<td>' + (c === '' ? '-' : prox(c)) + '</td><td>' + (c === '' ? '-' : esc(share(c))) + '</td>'; }
 
 function renderGeneric(v) {
-  let h = '<div class="scroll"><table><tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th>' +
+  let h = '<div class="scroll"><table><tr><th class="left">sequencer</th><th class="left">ID</th>' + coverageHead +
           '<th class="left">ASCII</th><th class="left">hex</th><th>integer</th><th>float</th></tr>';
-  for (const [id, name, value, cap] of v.values) {
+  for (const [id, name, value, cov] of v.values) {
     const d = decode(value);
-    h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(id) + '<td>' + capital(cap) + '</td>' +
+    h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(id) + coverageCells(cov) +
          '<td class="left mono">' + shown(d.ascii) + '</td><td class="left mono">' + esc(d.hex) + '</td>' +
          '<td class="mono">' + shown(d.int) + '</td><td class="mono">' + shown(d.float) + '</td></tr>';
   }
   return h + '</table></div>';
 }
 function renderFolded(key, v) {
-  let h = '<div class="note">Percentages are of the capital which declared this key, not of all capital.</div>';
+  let h = '';
   for (const g of v.by_value) {
     const d = decode(g.value), id = key + ' ' + g.value;
     const form = (name, x) => '<span class="form">' + name + ' <span class="mono">' + shown(x) + '</span></span>';
     h += '<details class="fold"' + (openValues.has(id) ? ' open' : '') + ' data-value="' + esc(id) + '"><summary>' +
          form('ASCII', d.ascii) + form('hex', d.hex) + form('integer', d.int) + form('float', d.float) +
-         '<span class="meta">' + sequencers(g.num_sequencers) + ', capital ' + prox(g.capital) + ' PROX, <b>' +
-         share(g.capital, v.capital) + '</b></span></summary><div class="body"><div class="scroll"><table>' +
-         '<tr><th class="left">sequencer</th><th class="left">ID</th><th>capital, PROX</th></tr>';
-    for (const [seqID, name, value, cap] of v.values) {
-      if (value === g.value) h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(seqID) + '<td>' + capital(cap) + '</td></tr>';
+         coverageMeta(g.num_sequencers, g.coverage) + '</summary><div class="body"><div class="scroll"><table>' +
+         '<tr><th class="left">sequencer</th><th class="left">ID</th>' + coverageHead + '</tr>';
+    for (const [seqID, name, value, cov] of v.values) {
+      if (value === g.value) h += '<tr><td class="left">' + esc(name) + '</td>' + idCell(seqID) + coverageCells(cov) + '</tr>';
     }
     h += '</table></div></div></details>';
   }
@@ -197,8 +201,8 @@ function renderKey(k) {
   else if (v.error) body = '<div class="bad">Values unavailable: ' + esc(v.error) + '</div>';
   else body = mode === 'folded' ? renderFolded(k.key, v) : renderGeneric(v);
   return '<details class="fold"' + (openKeys.has(k.key) ? ' open' : '') + ' data-key="' + esc(k.key) + '">' +
-         '<summary><span class="name">' + esc(k.key) + '</span><span class="meta">' + sequencers(k.num_sequencers) +
-         ', capital ' + prox(k.capital) + ' PROX</span></summary><div class="body"><div class="modes">' +
+         '<summary><span class="name">' + esc(k.key) + '</span>' + coverageMeta(k.num_sequencers, k.coverage) +
+         '</summary><div class="body"><div class="modes">' +
          ['generic', 'folded'].map(m => '<label><input type="radio" name="mode-' + esc(k.key) + '" value="' + m + '"' +
            (m === mode ? ' checked' : '') + ' data-mode="' + esc(k.key) + '">' + m + '</label>').join('') + '</div>' + body + '</div></details>';
 }

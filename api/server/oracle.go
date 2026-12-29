@@ -253,7 +253,7 @@ func (srv *server) getOracleData(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET request format: '/api/v1/get_oracle_keys?[branch=<hex txid>][&back=1]': the oracle keys of the
-// branch, each with the number of sequencers declaring it and their capital.
+// branch, each with the number of sequencers declaring it and their coverage.
 func (srv *server) getOracleKeys(w http.ResponseWriter, r *http.Request) {
 	srv.oracleAnswersFor(w, r, func(a *oracleAnswers) any { return a.keys })
 }
@@ -277,7 +277,8 @@ func (srv *server) getOracleValues(w http.ResponseWriter, r *http.Request) {
 			BranchID:  a.keys.BranchID,
 			Slot:      a.keys.Slot,
 			Committed: a.keys.Committed,
-			OracleKey: api.OracleKey{Key: key, Capital: "0"},
+			Supply:    a.keys.Supply,
+			OracleKey: api.OracleKey{Key: key, Coverage: "0"},
 			ByValue:   []api.OracleValue{},
 			Values:    [][4]string{},
 		}
@@ -297,7 +298,7 @@ func (srv *server) findBranch(branchID base.TransactionID) *multistate.BranchDat
 }
 
 // oracleAnswersOf reads a branch's commitment off its stem and the oracle data from the txstore, checks
-// one against the other, names each sequencer by its full chain ID, with its name and capital in the
+// one against the other, names each sequencer by its full chain ID, with its name and coverage in the
 // branch's state.
 func (srv *server) oracleAnswersOf(bd *multistate.BranchData) (*oracleAnswers, error) {
 	branchID := bd.Stem.ID.TransactionID()
@@ -307,7 +308,7 @@ func (srv *server) oracleAnswersOf(bd *multistate.BranchData) (*oracleAnswers, e
 	}
 	full := &api.OracleData{BranchID: branchID.StringHex(), Slot: branchID.Slot(), Committed: dd.HasOracleCommitment}
 	if !full.Committed || len(dd.OracleCommitment) == 0 {
-		return newOracleAnswers(full, &oracle.Data{}, nil, nil), nil // uncommitted, or committed to empty oracle data
+		return newOracleAnswers(full, bd.Supply, &oracle.Data{}, nil, nil), nil // uncommitted, or committed to empty oracle data
 	}
 	full.Commitment = hex.EncodeToString(dd.OracleCommitment)
 	data := srv.GetOracleData(branchID)
@@ -328,7 +329,7 @@ func (srv *server) oracleAnswersOf(bd *multistate.BranchData) (*oracleAnswers, e
 	}
 	rdr := multistate.MakeSugared(readable)
 	ids := make([]string, len(od.Dictionary))
-	capitals := make([]uint64, len(od.Dictionary))
+	coverages := make([]uint64, len(od.Dictionary))
 	full.Sequencers = make(map[string]api.OracleSequencer, len(od.Dictionary))
 	for i, p := range od.Dictionary {
 		chainID, err := srv.oracle.prefixes.resolve(p, rdr)
@@ -347,22 +348,22 @@ func (srv *server) oracleAnswersOf(bd *multistate.BranchData) (*oracleAnswers, e
 			if sd, err := ledger.ParseSequencerData(o.Output); err == nil {
 				info.Name = sd.Name()
 			}
-			capitals[i] = ledger.Coverage(o.Output, o.ID, o.ID.Timestamp())
-			info.Capital = strconv.FormatUint(capitals[i], 10)
+			coverages[i] = ledger.Coverage(o.Output, o.ID, o.ID.Timestamp())
+			info.Capital = strconv.FormatUint(coverages[i], 10)
 		} else if !errors.Is(err, multistate.ErrNotFound) {
 			return nil, err
 		}
 		full.Sequencers[ids[i]] = info
 	}
-	return newOracleAnswers(full, od, ids, capitals), nil
+	return newOracleAnswers(full, bd.Supply, od, ids, coverages), nil
 }
 
 // newOracleAnswers completes full with the values of od and derives the answers per key from it. ids
-// and capitals are those of the sequencers in the dictionary of od, in its order.
-func newOracleAnswers(full *api.OracleData, od *oracle.Data, ids []string, capitals []uint64) *oracleAnswers {
+// and coverages are those of the sequencers in the dictionary of od, in its order.
+func newOracleAnswers(full *api.OracleData, supply uint64, od *oracle.Data, ids []string, coverages []uint64) *oracleAnswers {
 	ret := &oracleAnswers{
 		full:   full,
-		keys:   &api.OracleKeys{BranchID: full.BranchID, Slot: full.Slot, Committed: full.Committed, Keys: []api.OracleKey{}},
+		keys:   &api.OracleKeys{BranchID: full.BranchID, Slot: full.Slot, Committed: full.Committed, Supply: strconv.FormatUint(supply, 10), Keys: []api.OracleKey{}},
 		values: make(map[string]*api.OracleValues, len(od.Keys)),
 	}
 	if od.IsEmpty() {
@@ -370,20 +371,20 @@ func newOracleAnswers(full *api.OracleData, od *oracle.Data, ids []string, capit
 	}
 	full.Values = make(map[string]map[string]string, len(od.Keys))
 	for _, k := range od.Keys {
-		// entries by capital descending; the dictionary, and so the index, is in the order of the IDs
+		// entries by coverage descending; the dictionary, and so the index, is in the order of the IDs
 		entries := slices.Clone(k.Entries)
 		slices.SortFunc(entries, func(a, b oracle.Entry) int {
-			return cmp.Or(cmp.Compare(capitals[b.Index], capitals[a.Index]), cmp.Compare(a.Index, b.Index))
+			return cmp.Or(cmp.Compare(coverages[b.Index], coverages[a.Index]), cmp.Compare(a.Index, b.Index))
 		})
 		type tally struct {
-			value   string
-			num     int
-			capital uint64
+			value    string
+			num      int
+			coverage uint64
 		}
 		byValue := make(map[string]*tally)
 		var total uint64
 		m := make(map[string]string, len(entries))
-		v := &api.OracleValues{BranchID: full.BranchID, Slot: full.Slot, Committed: true}
+		v := &api.OracleValues{BranchID: full.BranchID, Slot: full.Slot, Committed: true, Supply: ret.keys.Supply}
 		for _, e := range entries {
 			id, value := ids[e.Index], hex.EncodeToString(e.Value)
 			m[id] = "0x" + value
@@ -392,15 +393,15 @@ func newOracleAnswers(full *api.OracleData, od *oracle.Data, ids []string, capit
 				byValue[value] = &tally{value: value}
 			}
 			byValue[value].num++
-			byValue[value].capital += capitals[e.Index]
-			total += capitals[e.Index]
+			byValue[value].coverage += coverages[e.Index]
+			total += coverages[e.Index]
 		}
 		for _, t := range slices.SortedFunc(maps.Values(byValue), func(a, b *tally) int {
-			return cmp.Or(cmp.Compare(b.capital, a.capital), cmp.Compare(a.value, b.value))
+			return cmp.Or(cmp.Compare(b.coverage, a.coverage), cmp.Compare(a.value, b.value))
 		}) {
-			v.ByValue = append(v.ByValue, api.OracleValue{Value: t.value, NumSequencers: t.num, Capital: strconv.FormatUint(t.capital, 10)})
+			v.ByValue = append(v.ByValue, api.OracleValue{Value: t.value, NumSequencers: t.num, Coverage: strconv.FormatUint(t.coverage, 10)})
 		}
-		v.OracleKey = api.OracleKey{Key: string(k.Key), NumSequencers: len(entries), Capital: strconv.FormatUint(total, 10)}
+		v.OracleKey = api.OracleKey{Key: string(k.Key), NumSequencers: len(entries), Coverage: strconv.FormatUint(total, 10)}
 		ret.keys.Keys = append(ret.keys.Keys, v.OracleKey)
 		ret.values[v.Key] = v
 		full.Values[v.Key] = m

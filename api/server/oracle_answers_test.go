@@ -54,6 +54,9 @@ func (e *oracleEnv) GetOracleData(branch base.TransactionID) []byte {
 	return e.data[branch]
 }
 
+// testSupply is the total supply on the test branches.
+const testSupply = 5_000_000
+
 // testBranch is a branch on the given state whose stem carries the commitment, nil for a stem without
 // one, and names pred as its predecessor.
 func testBranch(slot uint32, root common.VCommitment, commitment []byte, committed bool, pred base.OutputID) *multistate.BranchData {
@@ -66,6 +69,7 @@ func testBranch(slot uint32, root common.VCommitment, commitment []byte, committ
 	id := base.RandomTransactionID(true, 1, base.T(slot, 0)) // two outputs, the stem at 1
 	return &multistate.BranchData{
 		RootRecord: multistate.RootRecord{Root: root},
+		Supply:     testSupply,
 		Stem:       &ledger.OutputWithID{ID: base.MustNewOutputID(id, 1), Output: stem},
 	}
 }
@@ -77,8 +81,8 @@ func getOracle(t *testing.T, handler http.HandlerFunc, query string, resp any) h
 	return rec.Header()
 }
 
-// The three endpoints on a real state: the bootstrap sequencer resolves to its ID, name and capital, a
-// sequencer the state does not have goes by its prefix with no capital, and a branch is read once
+// The three endpoints on a real state: the bootstrap sequencer resolves to its ID, name and coverage, a
+// sequencer the state does not have goes by its prefix with no coverage, and a branch is read once
 // however many requests there are.
 func TestOracleEndpoints(t *testing.T) {
 	ledger.InitWithTestingLedgerData()
@@ -87,7 +91,7 @@ func TestOracleEndpoints(t *testing.T) {
 	rdr := multistate.MakeSugared(multistate.MustNewReadable(store, root))
 	o, err := rdr.GetChainOutputWithID(bootstrapID)
 	require.NoError(t, err)
-	capital := strconv.FormatUint(ledger.Coverage(o.Output, o.ID, o.ID.Timestamp()), 10)
+	coverage := strconv.FormatUint(ledger.Coverage(o.Output, o.ID, o.ID.Timestamp()), 10)
 
 	const oddKey = "a&b%+#" // every character of a key is legal in it, URL syntax included
 	ghost := base.ChainID{0xFF, 1, 2, 3, 4, 5, 6, 7, 8}
@@ -114,17 +118,19 @@ func TestOracleEndpoints(t *testing.T) {
 	require.Equal(t, "no-store", h.Get("Cache-Control"), "the latest reliable branch changes")
 	require.Equal(t, tipID.StringHex(), keys.BranchID)
 	require.True(t, keys.Committed)
-	require.Equal(t, []api.OracleKey{{Key: "vote1", NumSequencers: 2, Capital: capital}, {Key: oddKey, NumSequencers: 1, Capital: capital}}, keys.Keys)
+	require.Equal(t, strconv.Itoa(testSupply), keys.Supply)
+	require.Equal(t, []api.OracleKey{{Key: "vote1", NumSequencers: 2, Coverage: coverage}, {Key: oddKey, NumSequencers: 1, Coverage: coverage}}, keys.Keys)
 
 	var values api.OracleValues
 	h = getOracle(t, srv.getOracleValues, "key=vote1&branch="+tipID.StringHex(), &values)
 	require.Empty(t, values.Error.Error)
 	require.Contains(t, h.Get("Cache-Control"), "max-age")
 	require.Equal(t, keys.Keys[0], values.OracleKey, "both endpoints give the same totals")
-	require.Equal(t, []api.OracleValue{{Value: "01", NumSequencers: 1, Capital: capital}, {Value: "00", NumSequencers: 1, Capital: "0"}}, values.ByValue)
+	require.Equal(t, keys.Supply, values.Supply)
+	require.Equal(t, []api.OracleValue{{Value: "01", NumSequencers: 1, Coverage: coverage}, {Value: "00", NumSequencers: 1, Coverage: "0"}}, values.ByValue)
 	sd, err := ledger.ParseSequencerData(o.Output)
 	require.NoError(t, err)
-	require.Equal(t, [][4]string{{bootstrapID.StringHex(), sd.Name(), "01", capital}, {hex.EncodeToString(ghost[:8]), "", "00", ""}}, values.Values)
+	require.Equal(t, [][4]string{{bootstrapID.StringHex(), sd.Name(), "01", coverage}, {hex.EncodeToString(ghost[:8]), "", "00", ""}}, values.Values)
 
 	values = api.OracleValues{}
 	getOracle(t, srv.getOracleValues, "key="+url.QueryEscape(oddKey), &values)
@@ -137,7 +143,7 @@ func TestOracleEndpoints(t *testing.T) {
 		"vote1": {bootstrapID.StringHex(): "0x01", hex.EncodeToString(ghost[:8]): "0x00"},
 		oddKey:  {bootstrapID.StringHex(): "0x78"},
 	}, full.Values)
-	require.Equal(t, capital, full.Sequencers[bootstrapID.StringHex()].Capital)
+	require.Equal(t, coverage, full.Sequencers[bootstrapID.StringHex()].Capital)
 
 	require.Equal(t, 2, env.dataRead, "once before the data was there, once after")
 	require.Equal(t, 1, env.lrbLookups, "looked up at most once a second")
@@ -148,6 +154,7 @@ func TestOracleEndpoints(t *testing.T) {
 	srv.getOracleValues(rec, httptest.NewRequest("GET", "/?key=nokey", nil))
 	require.Contains(t, rec.Body.String(), `"by_value": []`)
 	require.Contains(t, rec.Body.String(), `"values": []`)
+	require.Contains(t, rec.Body.String(), `"supply": "5000000"`)
 	for _, q := range []string{"", "key=", "key=123456789", "key=a+b"} {
 		values = api.OracleValues{}
 		getOracle(t, srv.getOracleValues, q, &values)
@@ -189,8 +196,8 @@ func TestOracleEndpoints(t *testing.T) {
 	require.Contains(t, keys.Error.Error, "not available")
 }
 
-// The consolidation of one key: values by capital, not by the number of sequencers, equal capital by
-// value bytes; declarations by capital, then by sequencer ID; the parts add up to the key.
+// The consolidation of one key: values by coverage, not by the number of sequencers, equal coverage by
+// value bytes; declarations by coverage, then by sequencer ID; the parts add up to the key.
 func TestOracleConsolidation(t *testing.T) {
 	entry := func(i uint16, v string) oracle.Entry { return oracle.Entry{Index: i, Value: []byte(v)} }
 	od := &oracle.Data{
@@ -203,19 +210,19 @@ func TestOracleConsolidation(t *testing.T) {
 		"a": {Name: "A", Capital: "10"}, "b": {Name: "B", Capital: "100"}, "c": {Name: "C", Capital: "10"},
 		"d": {Name: "D", Capital: "20"}, "e": {Name: "E", Capital: "1"},
 	}}
-	a := newOracleAnswers(full, od, []string{"a", "b", "c", "d", "e"}, []uint64{10, 100, 10, 20, 1})
+	a := newOracleAnswers(full, 1000, od, []string{"a", "b", "c", "d", "e"}, []uint64{10, 100, 10, 20, 1})
 	h := func(s string) string { return hex.EncodeToString([]byte(s)) }
 	v := a.values["k"]
 	require.Equal(t, []api.OracleValue{
-		{Value: h("yes"), NumSequencers: 1, Capital: "100"},
-		{Value: h("abs"), NumSequencers: 1, Capital: "20"},
-		{Value: h("no"), NumSequencers: 2, Capital: "20"},
-		{Value: h("0"), NumSequencers: 1, Capital: "1"},
+		{Value: h("yes"), NumSequencers: 1, Coverage: "100"},
+		{Value: h("abs"), NumSequencers: 1, Coverage: "20"},
+		{Value: h("no"), NumSequencers: 2, Coverage: "20"},
+		{Value: h("0"), NumSequencers: 1, Coverage: "1"},
 	}, v.ByValue)
 	require.Equal(t, [][4]string{
 		{"b", "B", h("yes"), "100"}, {"d", "D", h("abs"), "20"}, {"a", "A", h("no"), "10"}, {"c", "C", h("no"), "10"}, {"e", "E", h("0"), "1"},
 	}, v.Values)
-	require.Equal(t, api.OracleKey{Key: "k", NumSequencers: 5, Capital: "141"}, v.OracleKey)
+	require.Equal(t, api.OracleKey{Key: "k", NumSequencers: 5, Coverage: "141"}, v.OracleKey)
 	require.Equal(t, []api.OracleKey{v.OracleKey}, a.keys.Keys)
 }
 
