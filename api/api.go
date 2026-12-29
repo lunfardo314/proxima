@@ -49,7 +49,7 @@ const (
 	// PathGetOracleData returns the oracle data of a branch: ?branch=<hex txid>, or the latest
 	// reliable branch's without it; &back=1 the previous branch on its lineage (kb/oracle_data.md)
 	PathGetOracleData = PrefixAPIV1 + "/get_oracle_data"
-	// PathGetOracleKeys returns the oracle keys of a branch with the capital declaring each, and
+	// PathGetOracleKeys returns the oracle keys of a branch with the coverage declaring each, and
 	// PathGetOracleValues the values of one of them, ?key=<key>, consolidated by value and by
 	// sequencer. The branch is chosen as for PathGetOracleData (kb/oracle_page.md)
 	PathGetOracleKeys   = PrefixAPIV1 + "/get_oracle_keys"
@@ -388,42 +388,45 @@ type (
 		Capital string `json:"capital"`
 	}
 
-	// OracleKeys lists the oracle keys of a branch in the order of its oracle data.
+	// OracleKeys lists the oracle keys of a branch in the order of its oracle data. Supply is the
+	// total supply on the branch, in motes, as a decimal string.
 	OracleKeys struct {
 		Error
 		BranchID  string      `json:"branch_id"`
 		Slot      uint32      `json:"slot"`
 		Committed bool        `json:"committed"`
+		Supply    string      `json:"supply"`
 		Keys      []OracleKey `json:"keys"`
 	}
 
-	// OracleKey is one oracle key with the number of sequencers declaring it and their capital
-	// together, in motes, as a decimal string.
+	// OracleKey is one oracle key with the number of sequencers declaring it and their coverage
+	// (balance plus frozen coverage) together, in motes, as a decimal string.
 	OracleKey struct {
 		Key           string `json:"key"`
 		NumSequencers int    `json:"num_sequencers"`
-		Capital       string `json:"capital"`
+		Coverage      string `json:"coverage"`
 	}
 
 	// OracleValues is one oracle key of a branch. ByValue consolidates its distinct values, by
-	// capital descending; Values holds each sequencer's declaration as [sequencer ID, name, value,
-	// capital in motes], by capital descending. IDs and values are hex without 0x.
+	// coverage descending; Values holds each sequencer's declaration as [sequencer ID, name, value,
+	// coverage in motes], by coverage descending. IDs and values are hex without 0x.
 	OracleValues struct {
 		Error
 		BranchID  string `json:"branch_id"`
 		Slot      uint32 `json:"slot"`
 		Committed bool   `json:"committed"`
+		Supply    string `json:"supply"`
 		OracleKey
 		ByValue []OracleValue `json:"by_value"`
 		Values  [][4]string   `json:"values"`
 	}
 
 	// OracleValue is one distinct value of a key with the number of sequencers declaring it and
-	// their capital together.
+	// their coverage together.
 	OracleValue struct {
 		Value         string `json:"value"`
 		NumSequencers int    `json:"num_sequencers"`
-		Capital       string `json:"capital"`
+		Coverage      string `json:"coverage"`
 	}
 
 	LatestReliableBranch struct {

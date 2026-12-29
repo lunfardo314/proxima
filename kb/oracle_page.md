@@ -1,10 +1,10 @@
 # Oracle page and its API
 
-> **BUILT 2026-12-29 on `feat/oracle-page`, not released.** The page `/oracle`: the oracle data of one branch, keys folded, each key read in one of two ways, `generic` or `folded`. Behind it two API endpoints for drilling down, the keys of a branch and the values of one key, with the capital consolidated per key and per value by the node, and a cache that lets many viewers read them at once. Today's page and API are legacy, not used by anyone yet: the page is replaced, the endpoint for the full table stays. API and page only: no ledger rule, no change of the oracle data, its serialization or its commitment (`oracle_data.md`). Read before touching `api/server/oracle.go` or `api/oracledata`.
+> **BUILT 2026-12-29 on `feat/oracle-page`, not released.** The page `/oracle`: the oracle data of one branch, keys folded, each key read in one of two ways, `generic` or `folded`. Behind it two API endpoints for drilling down, the keys of a branch and the values of one key, with the coverage consolidated per key and per value by the node, and a cache that lets many viewers read them at once. Today's page and API are legacy, not used by anyone yet: the page is replaced, the endpoint for the full table stays. API and page only: no ledger rule, no change of the oracle data, its serialization or its commitment (`oracle_data.md`). Read before touching `api/server/oracle.go` or `api/oracledata`.
 
 ## 1. Purpose, and what changes
 
-Oracle data is meant to be watched: a vote by many people at once, over days, a price feed continuously. What a viewer needs first is consolidated: how much capital declared a key, and, in a vote, how much capital stands behind each value. The single declarations come after, for the one key being looked at. So the node serves the two levels separately, does the sums itself, once per branch, and answers from memory.
+Oracle data is meant to be watched: a vote by many people at once, over days, a price feed continuously. What a viewer needs first is consolidated: how much coverage declared a key, and, in a vote, how much coverage stands behind each value. The single declarations come after, for the one key being looked at. So the node serves the two levels separately, does the sums itself, once per branch, and answers from memory.
 
 Since v1.9.4 a node serves `/api/v1/get_oracle_data` (the whole table of a branch in one answer) and the page `/oracle_data` built on it. Neither needs backward compatibility.
 
@@ -13,17 +13,18 @@ Since v1.9.4 a node serves `/api/v1/get_oracle_data` (the whole table of a branc
 | Page | `/oracle_data`, a flat list of declarations per key | removed; `/oracle` with `generic` and `folded` views |
 | Full table | `get_oracle_data` | kept as it is, served through the cache |
 | Drill-down | none | `get_oracle_keys`, `get_oracle_values` |
-| Consolidated capital | per key only, summed in the browser | per key and per value, summed by the node |
+| Consolidated coverage | per key only, summed in the browser | per key and per value, summed by the node |
 | Prefix → sequencer ID | cached, dropped 24 h after last use | same |
-| Sequencer names, capital, the parsed table | read from the state and the txstore on every request | cached per branch |
+| Sequencer names, coverage, the parsed table | read from the state and the txstore on every request | cached per branch |
 | Latest reliable branch | looked up on every request | looked up at most once a second |
 
 ## 2. Terms
 
-- **Capital** of a sequencer: balance plus frozen coverage, `ledger.Coverage` of its chain output in the state of the branch shown, as `get_oracle_data` reports it. In motes in the API, in PROX on the page.
-- **Capital of a key**, or of a value: the sum of the capital of the sequencers that declared it.
+- **Coverage** of a sequencer: balance plus frozen coverage, `ledger.Coverage` of its chain output in the state of the branch shown. `get_oracle_data`, released before this page, reports the same number under the name `capital`. In motes in the API, in PROX on the page.
+- **Coverage of a key**, or of a value: the sum of the coverage of the sequencers that declared it.
+- **Supply**: the total supply on the branch shown, from its stem. The page gives every coverage as a percentage of it too.
 
-The order of keys in the oracle data was fixed when the branch was built, from each sequencer's output in the branch's delta. The capital shown is read from the branch's state and can differ slightly, for the sequencer that issued the branch in particular. Keys are therefore served and shown in the order of the table, not sorted again.
+The order of keys in the oracle data was fixed when the branch was built, from each sequencer's output in the branch's delta. The coverage shown is read from the branch's state and can differ slightly, for the sequencer that issued the branch in particular. Keys are therefore served and shown in the order of the table, not sorted again.
 
 ## 3. API
 
@@ -38,9 +39,10 @@ The two new endpoints are GET and choose the branch as `get_oracle_data` does, w
   "branch_id": "00094e58...",
   "slot": 609880,
   "committed": true,
+  "supply": "140000000000000",
   "keys": [
-    {"key": "vote1", "num_sequencers": 12, "capital": "48210339000000"},
-    {"key": "pxbtc", "num_sequencers": 3, "capital": "9120000000000"}
+    {"key": "vote1", "num_sequencers": 12, "coverage": "48210339000000"},
+    {"key": "pxbtc", "num_sequencers": 3, "coverage": "9120000000000"}
   ]
 }
 ```
@@ -54,26 +56,27 @@ The two new endpoints are GET and choose the branch as `get_oracle_data` does, w
   "branch_id": "00094e58...",
   "slot": 609880,
   "committed": true,
+  "supply": "140000000000000",
   "key": "vote1",
   "num_sequencers": 12,
-  "capital": "48210339000000",
+  "coverage": "48210339000000",
   "by_value": [
-    {"value": "01", "num_sequencers": 9, "capital": "39100339000000"},
-    {"value": "00", "num_sequencers": 3, "capital": "9110000000000"}
+    {"value": "01", "num_sequencers": 9, "coverage": "39100339000000"},
+    {"value": "00", "num_sequencers": 3, "coverage": "9110000000000"}
   ],
   "values": [
-    ["<sequencer ID, hex>", "<sequencer name>", "<value, hex>", "<capital, motes>"],
+    ["<sequencer ID, hex>", "<sequencer name>", "<value, hex>", "<coverage, motes>"],
     ["3f0a...", "hboot", "01", "11500000000000"]
   ]
 }
 ```
 
-- `by_value` is the consolidation: one element per distinct value, by capital descending, then by value bytes. For a vote this is the tally, and a program following one needs nothing else. Its numbers add up to `num_sequencers` and `capital` of the key.
+- `by_value` is the consolidation: one element per distinct value, by coverage descending, then by value bytes. For a vote this is the tally, and a program following one needs nothing else. Its numbers add up to `num_sequencers` and `coverage` of the key.
 - Values are the same when their bytes are the same: `1` as text (`31`) and `1` as a byte (`01`) are two values.
-- `values` is the array of arrays, four strings per sequencer in this fixed order, by capital descending, then by sequencer ID.
+- `values` is the array of arrays, four strings per sequencer in this fixed order, by coverage descending, then by sequencer ID.
 - The arrays sit in an object so that the answer names its branch, which the caller does not know when it asks for the latest reliable one, and so that errors keep the API's usual form.
 - Hex is without `0x`, for IDs and values alike, unlike the values of `get_oracle_data`.
-- Capital is a decimal string, as in `get_oracle_data`.
+- Coverage and supply are decimal strings, in motes.
 - A key may hold any printable ASCII character, `&`, `#`, `%` and `+` included, so the caller must URL-encode it.
 
 ### 3.3 Cases without data
@@ -86,7 +89,7 @@ The two new endpoints are GET and choose the branch as `get_oracle_data` does, w
 | `key` missing or not a valid key (`oracle.ValidKey`) | error |
 | Branch unknown to the node | error |
 | Committed, but the node does not hold the data, or its copy does not match the commitment | error, "not available on this node" |
-| A sequencer's prefix does not resolve to one sequencer | its row is served with the 8-byte prefix as ID, empty name and empty capital, counted as 0 in sums |
+| A sequencer's prefix does not resolve to one sequencer | its row is served with the 8-byte prefix as ID, empty name and empty coverage, counted as 0 in sums |
 
 Empty lists are `[]`, never `null` or absent.
 
@@ -102,9 +105,9 @@ One type in `api/server/oracle.go`, through which all three endpoints read. The 
 
 **Branch → resolved oracle data.** Key: the branch ID. Entry, built once:
 
-- the slot and whether the branch commits;
-- the sequencers, each with its full ID, name and capital: the relation (branch, sequencer ID, name, capital);
-- the finished answers of all three endpoints: the full table, the keys in its order with their number of sequencers and capital, and per key its values consolidated and its declarations sorted. A request only serializes one of them.
+- the slot, the supply and whether the branch commits;
+- the sequencers, each with its full ID, name and coverage: the relation (branch, sequencer ID, name, coverage);
+- the finished answers of all three endpoints: the full table, the keys in its order with their number of sequencers and coverage, and per key its values consolidated and its declarations sorted. A request only serializes one of them.
 
 The serialized table is at most 32 KiB, so an entry is small.
 
@@ -129,21 +132,21 @@ Rules:
 
 **Top.** The branch shown: ID, slot, number of keys. The choice of branch: the latest reliable one (default), the one before it, or a branch ID typed in; `/oracle?branch=<hex txid>` opens a given branch directly. Refresh every 10 seconds, on by default, not offered for a fixed branch.
 
-**First level, keys.** One folded row per key: name, number of sequencers, total capital. Loaded with one call of `get_oracle_keys`.
+**First level, keys.** One folded row per key: name, number of sequencers, total coverage and its share of the supply. Loaded with one call of `get_oracle_keys`.
 
 **Unfolding a key** loads its values with `get_oracle_values`, always with the `branch_id` the key list came with, so the two never show different branches. The unfolded key has a switch between the two interpretations. The switch is per key, since a vote and a price are read differently; `generic` is the default.
 
-**`generic`.** One row per sequencer, by capital:
+**`generic`.** One row per sequencer, by coverage:
 
-| name | sequencer ID | capital | ASCII | hex | integer | float |
-|---|---|---|---|---|---|---|
+| name | sequencer ID | coverage | % of supply | ASCII | hex | integer | float |
+|---|---|---|---|---|---|---|---|
 
 **`folded`.** One more level:
 
-1. one folded row per distinct value, from `by_value`: the value in the same four forms, number of sequencers, consolidated capital and its share of the key's capital in percent;
-2. unfolded, the sequencers that declared it: name, sequencer ID, capital; by capital descending.
+1. one folded row per distinct value, from `by_value`: the value in the same four forms, number of sequencers, consolidated coverage and its share of the supply;
+2. unfolded, the sequencers that declared it: name, sequencer ID, coverage, share of the supply; by coverage descending.
 
-The share is of the capital that declared the key, not of all capital, and the page says so: a vote's turnout cannot be read from it. Both interpretations come from the same answer, so switching makes no request.
+Every percentage on the page, of a key, a value or a sequencer, is of the total supply on the branch, to two decimals (`<0.01%` for less). So the share of a key is the turnout of a vote, and the shares of its values add up to it, not to 100%. Coverage is rounded to 1 PROX. Both interpretations come from the same answer, so switching makes no request.
 
 **Decoding**, done in the page:
 

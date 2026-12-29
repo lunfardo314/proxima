@@ -297,18 +297,20 @@ last_branch_txid, milestone_count, last_activity_unix_nano }`.
 
 ### get_oracle_keys
 
-The oracle keys declared in a branch, each with the capital of the sequencers declaring it
+The oracle keys declared in a branch, each with the coverage of the sequencers declaring it
 (`kb/oracle_page.md`). For the three oracle endpoints:
 
 - `branch` (optional, hex txid): the branch; default the latest reliable one.
 - `back=1` (optional): the previous branch on its lineage instead.
 - `committed` is false for a branch which does not commit to oracle data.
-- Capital is balance plus frozen coverage in the state of the branch, in motes, as a decimal string.
+- Coverage (`capital` in `get_oracle_data`) is balance plus frozen coverage in the state of the
+  branch, in motes, as a decimal string.
+- `supply`, in the first two, is the total supply on the branch, in the same form.
 
 `/api/v1/get_oracle_keys?branch=<hex>&back=1`
 
-Response: `error`, `branch_id`, `slot`, `committed`, `keys` — array of `{ key, num_sequencers,
-capital }`, in the order of the branch's oracle data.
+Response: `error`, `branch_id`, `slot`, `committed`, `supply`, `keys` — array of `{ key,
+num_sequencers, coverage }`, in the order of the branch's oracle data.
 
 ### get_oracle_values
 
@@ -316,10 +318,11 @@ The values of one oracle key in a branch, consolidated by value and by sequencer
 
 `/api/v1/get_oracle_values?key=<key>&branch=<hex>&back=1` — `key` required, URL-encoded.
 
-Response: `error`, `branch_id`, `slot`, `committed`, `key`, `num_sequencers`, `capital`, and
+Response: `error`, `branch_id`, `slot`, `committed`, `supply`, `key`, `num_sequencers`,
+`coverage`, and
 
-- `by_value` — array of `{ value, num_sequencers, capital }`, one per distinct value, by capital;
-- `values` — array of `[ sequencer ID, sequencer name, value, capital ]`, all strings, by capital.
+- `by_value` — array of `{ value, num_sequencers, coverage }`, one per distinct value, by coverage;
+- `values` — array of `[ sequencer ID, sequencer name, value, coverage ]`, all strings, by coverage.
 
 IDs and values are hex without `0x`. Both arrays are empty for a key the branch does not have.
 
