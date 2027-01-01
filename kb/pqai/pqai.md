@@ -110,6 +110,22 @@ The owner derives the key of any output from the output itself, with no stored s
 
 **Warnings to users.** Never use a one-time key, or the permanent key, to lock another account's output. Funds left under the permanent key's `sigLock` stay exposed. Two machines must not move the same account from one seed.
 
+**References** (checked 2027-01-01).
+
+- **The algorithm:** [SLIP-0010](https://github.com/satoshilabs/slips/blob/master/slip-0010.md), status Final, with test vectors for Ed25519. It generalises [BIP-32](https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki), the key derivation of Bitcoin wallets, to other curves; for Ed25519 it allows hardened derivation only.
+- **Go:** [anyproto/go-slip10](https://github.com/anyproto/go-slip10), Ed25519 only, MIT. The package `exp/crypto/derivation` of [stellar/go](https://github.com/stellar/go) does the same, but that repository is archived.
+- **Rust:** [slip10_ed25519](https://docs.rs/slip10_ed25519), the crate Sui uses; [ed25519-dalek-bip32](https://github.com/jpopesculian/ed25519-dalek-bip32), the same scheme under the name BIP-32.
+- **TypeScript:** [micro-key-producer](https://github.com/paulmillr/micro-key-producer) (`src/slip10.ts`), MIT; [ed25519-hd-key](https://github.com/alepop/ed25519-hd-key).
+
+| Project | Use for Ed25519 keys | Source |
+|---|---|---|
+| Stellar | `m/44'/148'/x'` | [SEP-0005](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0005.md) |
+| Sui | `m/44'/784'/0'/0'/x'`; its post-quantum ML-DSA-65 keys are derived the same way, under `m/94'` with another master key label | [`key_derive.rs`](https://github.com/MystenLabs/sui/blob/main/crates/sui-keys/src/key_derive.rs) |
+| Aptos | `m/44'/637'/x'/y'/z'` | [`hdKey.ts`](https://cdn.jsdelivr.net/npm/@aptos-labs/ts-sdk@6.3.1/src/core/crypto/hdKey.ts) and `ed25519.ts` of its TypeScript SDK |
+| Trezor | the derivation of its hardware wallets, for several coins | [derivation paths](https://github.com/trezor/trezor-firmware/blob/main/docs/misc/coins-bip44-paths.md) |
+
+These projects derive a few long-lived account keys from one seed. A new key for every output is our own use of the same function. Any implementation we use or write must pass the Ed25519 test vectors of SLIP-0010.
+
 ## 4. The key field in the chain constraint
 
 An owner can recognise its key by trying, but on a delegation the key's timestamp must be stored somewhere, and a visible flag lets every tool derive keys the same way for all chains.
