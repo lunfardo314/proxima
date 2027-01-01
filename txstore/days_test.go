@@ -191,6 +191,42 @@ func TestDayStoresEmptyMemtable(t *testing.T) {
 	require.Error(t, err)
 }
 
+// An unclean stop can leave the legacy store's memtable nearly full. The legacy store was written with
+// Badger's default memtable size, above the day stores' one: replayed into the smaller one it does not
+// fit, and Badger ends the process ("Arena too small"). The legacy store opens with the default size.
+func TestDayStoresLegacyFullMemtable(t *testing.T) {
+	root := t.TempDir()
+	liveDir, legacyDir, daysDir := filepath.Join(root, "live"), filepath.Join(root, "txstore"), filepath.Join(root, "txstores")
+	// a small value log keeps the copy below small; it does not affect the memtable
+	db, err := badger.Open(badger.DefaultOptions(liveDir).WithValueLogFileSize(1 << 20).WithLogger(nil))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	// about 50 MB: fits the default memtable of 64 MB, not one of 32 MB
+	const numTx, batchSize = 50_000, 500
+	single := NewSimpleTxBytesStore(badger_adaptor.New(db))
+	batch := make(map[base.TransactionID][]byte, batchSize)
+	var last base.TransactionID
+	for i := 0; i < numTx; i++ {
+		last = base.RandomTransactionID(false, 1, base.T(uint32(100+i/batchSize), 1))
+		batch[last] = bytes.Repeat([]byte{byte(i)}, 1000)
+		if len(batch) == batchSize {
+			require.NoError(t, single.PersistTxBytesBatch(batch))
+			clear(batch)
+		}
+	}
+	// the files as an unclean stop leaves them: copied while the store is open
+	require.NoError(t, os.CopyFS(legacyDir, os.DirFS(liveDir)))
+
+	d, err := OpenBadgerDayStores(daysDir, legacyDir, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+	require.NotNil(t, d.GetTxBytes(&last))
+	n := 0
+	d.Iterator(nil).IterateKeys(func([]byte) bool { n++; return true })
+	require.Equal(t, numTx, n)
+}
+
 // A legacy store holding one transaction stamped far ahead must not take the node's new writes: its
 // last slot is fixed at the first open, capped at the clock, and saved, so later writes go to day
 // stores, a reopen with a later clock keeps it, and the legacy store expires on schedule.

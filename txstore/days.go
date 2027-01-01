@@ -467,6 +467,11 @@ func OpenBadgerDayStores(dir, legacyDir string, nowSlot uint32, metrics global.M
 		opts.MemTableSize = 32 << 20
 		opts.ValueLogFileSize = 64 << 20
 		opts.NumCompactors = 2
+		if storeDir == legacyDir {
+			// Badger replays a memtable left by an unclean stop into one of MemTableSize and ends the
+			// process if it does not fit ("Arena too small"). The single store ran with the default size.
+			opts.MemTableSize = badger.DefaultOptions("").MemTableSize
+		}
 		if len(logger) > 0 {
 			opts.Logger = logger[0]
 		}
